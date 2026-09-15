@@ -1,0 +1,157 @@
+# Terraform — iam-catalog-events SNS topic + downstream SQS queues
+#
+# Gap-12 fix: provisions the messaging infrastructure for the
+# DepartmentCatalogChanged event so iam-catalog-admin can notify downstream
+# consumers (iam-org-membership, iam-group-mapping) immediately after a
+# department write instead of relying on TTL expiry (~10 min worst case).
+#
+# Apply order:
+#   1. SNS topic (iam-catalog-events)
+#   2. SQS queues + DLQs (catalog-orgm-q, catalog-groupmap-q)
+#   3. SNS subscriptions (topic → each queue with filter)
+#   4. Queue policies (allow SNS to publish)
+#   5. Set SNS_TOPIC_ARN in iam-catalog-admin Helm values
+#
+# This file is *illustrative*, not applied automatically.
+# Platform Terraform owns the authoritative version of these resources.
+
+# ── 1. SNS Topic ─────────────────────────────────────────────────────────
+
+resource "aws_sns_topic" "iam_catalog_events" {
+  name = "iam-catalog-events"
+  tags = {
+    service = "iam-catalog-admin"
+    purpose = "DepartmentCatalogChanged event notifications (Gap-12)"
+  }
+}
+
+# ── 2. SQS Queues + DLQs ─────────────────────────────────────────────────
+
+# Queue for iam-org-membership
+resource "aws_sqs_queue" "catalog_orgm_dlq" {
+  name                       = "catalog-orgm-q-dlq"
+  message_retention_seconds  = 345600   # 4 days
+}
+
+resource "aws_sqs_queue" "catalog_orgm_q" {
+  name                       = "catalog-orgm-q"
+  visibility_timeout_seconds = 30
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.catalog_orgm_dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+# Queue for iam-group-mapping (future — add consumer in group-mapping first)
+resource "aws_sqs_queue" "catalog_groupmap_dlq" {
+  name                       = "catalog-groupmap-q-dlq"
+  message_retention_seconds  = 345600   # 4 days
+}
+
+resource "aws_sqs_queue" "catalog_groupmap_q" {
+  name                       = "catalog-groupmap-q"
+  visibility_timeout_seconds = 30
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.catalog_groupmap_dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+# ── 3. SNS Subscriptions ──────────────────────────────────────────────────
+
+# iam-catalog-events → catalog-orgm-q (iam-org-membership)
+resource "aws_sns_topic_subscription" "catalog_orgm" {
+  topic_arn            = aws_sns_topic.iam_catalog_events.arn
+  protocol             = "sqs"
+  endpoint             = aws_sqs_queue.catalog_orgm_q.arn
+  filter_policy        = jsonencode({
+    EventType = ["DepartmentCatalogChanged"]
+  })
+  raw_message_delivery = false
+}
+
+# iam-catalog-events → catalog-groupmap-q (iam-group-mapping, future)
+resource "aws_sns_topic_subscription" "catalog_groupmap" {
+  topic_arn            = aws_sns_topic.iam_catalog_events.arn
+  protocol             = "sqs"
+  endpoint             = aws_sqs_queue.catalog_groupmap_q.arn
+  filter_policy        = jsonencode({
+    EventType = ["DepartmentCatalogChanged"]
+  })
+  raw_message_delivery = false
+}
+
+# ── 4. SQS Queue Policies ────────────────────────────────────────────────
+
+data "aws_iam_policy_document" "catalog_orgm_q_policy" {
+  statement {
+    sid    = "AllowSNSFromCatalogEvents"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.catalog_orgm_q.arn]
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_sns_topic.iam_catalog_events.arn]
+    }
+  }
+}
+
+resource "aws_sqs_queue_policy" "catalog_orgm_q" {
+  queue_url = aws_sqs_queue.catalog_orgm_q.url
+  policy    = data.aws_iam_policy_document.catalog_orgm_q_policy.json
+}
+
+data "aws_iam_policy_document" "catalog_groupmap_q_policy" {
+  statement {
+    sid    = "AllowSNSFromCatalogEvents"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.catalog_groupmap_q.arn]
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_sns_topic.iam_catalog_events.arn]
+    }
+  }
+}
+
+resource "aws_sqs_queue_policy" "catalog_groupmap_q" {
+  queue_url = aws_sqs_queue.catalog_groupmap_q.url
+  policy    = data.aws_iam_policy_document.catalog_groupmap_q_policy.json
+}
+
+# ── 5. IAM: allow iam-catalog-admin to publish ────────────────────────────
+# Add this statement to iam-catalog-admin's IRSA policy (deploy/iam/policy.json)
+
+# {
+#   "Sid": "PublishCatalogEvents",
+#   "Effect": "Allow",
+#   "Action": ["sns:Publish"],
+#   "Resource": "<iam_catalog_events_topic_arn>"
+# }
+
+# ── Outputs ───────────────────────────────────────────────────────────────
+
+output "iam_catalog_events_topic_arn" {
+  description = "Set this as SNS_TOPIC_ARN in iam-catalog-admin Helm values to activate real event publishing"
+  value       = aws_sns_topic.iam_catalog_events.arn
+}
+
+output "catalog_orgm_q_url" {
+  description = "Set as SQS_CATALOG_ORGM_QUEUE_URL in iam-org-membership Helm values"
+  value       = aws_sqs_queue.catalog_orgm_q.url
+}
+
+output "catalog_groupmap_q_url" {
+  description = "Set as SQS_CATALOG_GROUPMAP_QUEUE_URL in iam-group-mapping Helm values (future)"
+  value       = aws_sqs_queue.catalog_groupmap_q.url
+}

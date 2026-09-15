@@ -22,8 +22,10 @@ func NewDepartmentHandler(svc *service.DepartmentService) *DepartmentHandler {
 }
 
 func departmentToResponse(d *domain.Department) DepartmentResponse {
+	// Gap-10 fix: ID is now uuid.UUID in DepartmentResponse — assign directly,
+	// no .String() needed; json.Marshal still produces the same UUID string.
 	return DepartmentResponse{
-		ID: d.ID.String(), Code: d.Code, Name: d.Name,
+		ID: d.ID, Code: d.Code, Name: d.Name,
 		IsSystem: d.IsSystem, IsActive: d.IsActive, RecordVersion: d.RecordVersion,
 	}
 }

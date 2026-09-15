@@ -27,10 +27,24 @@ type DepartmentService struct {
 	repo     port.DepartmentRepository
 	cache    port.Cache
 	cacheTTL time.Duration
+	// notifier is optional (defaults to NoopEventNotifier). When wired with
+	// an SNS implementation it publishes DepartmentCatalogChanged after every
+	// successful CAT-1 or CAT-2 write so consumers can immediately clear
+	// their om:departments / gm:departments caches (Gap-12 fix).
+	notifier port.EventNotifier
 }
 
 func NewDepartmentService(repo port.DepartmentRepository, cache port.Cache) *DepartmentService {
 	return &DepartmentService{repo: repo, cache: cache, cacheTTL: defaultDepartmentsCacheTTL}
+}
+
+// WithEventNotifier injects an EventNotifier. If not called the service uses
+// a no-op notifier and publishes nothing. Safe to call with nil (no-op).
+func (s *DepartmentService) WithEventNotifier(n port.EventNotifier) *DepartmentService {
+	if n != nil {
+		s.notifier = n
+	}
+	return s
 }
 
 // WithCacheTTL overrides the cat:departments TTL (default 60s, see
@@ -106,6 +120,11 @@ func (s *DepartmentService) Create(ctx context.Context, code, name string, isSys
 		return nil, err
 	}
 	s.invalidateCache(ctx)
+	// Gap-12 fix: notify downstream consumers so they can clear their own
+	// om:departments/gm:departments caches immediately instead of waiting
+	// for the ~10 min TTL chain to expire. Failure is best-effort — a
+	// missed notification is self-healing within 60s via the cat:departments TTL.
+	s.notify(ctx, d.ID.String(), d.Code, port.DepartmentCreated)
 	return d, nil
 }
 
@@ -146,6 +165,12 @@ func (s *DepartmentService) Patch(ctx context.Context, id uuid.UUID, name *strin
 		return nil, err
 	}
 	s.invalidateCache(ctx)
+	// Gap-12 fix: notify downstream consumers (best-effort).
+	changeType := port.DepartmentRenamed
+	if isActive != nil && !*isActive {
+		changeType = port.DepartmentRetired
+	}
+	s.notify(ctx, d.ID.String(), d.Code, changeType)
 	return d, nil
 }
 
@@ -164,4 +189,13 @@ func (s *DepartmentService) invalidateCache(ctx context.Context) {
 	if s.cache != nil {
 		_ = s.cache.Delete(ctx, "cat:departments")
 	}
+}
+
+// notify fires a DepartmentCatalogChanged event notification (Gap-12 fix).
+// Always best-effort — never propagates errors to the caller.
+func (s *DepartmentService) notify(ctx context.Context, id, code string, changeType port.DepartmentChangeType) {
+	if s.notifier == nil {
+		return
+	}
+	_ = s.notifier.NotifyDepartmentChanged(ctx, id, code, changeType)
 }

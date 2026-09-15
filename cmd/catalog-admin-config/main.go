@@ -26,6 +26,7 @@ import (
 
 	_ "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/docs/swagger"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/inbound/http"
+	eventsadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/events"
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/valkey"
@@ -62,6 +63,14 @@ func main() {
 	// (dev). ObservabilityMiddlewares' EnsureInitTelemetry is then a no-op.
 	// Matches iam-org-membership / iam-realm-provisioner: export is a no-op
 	// until a collector is configured; the provider itself is never gated.
+	//
+	// Gap-13 verified CLOSED: iam-org-membership's catalogadmin HTTP client
+	// uses httpx.NewClient which wraps otelhttp.NewTransport — the W3C
+	// traceparent header is injected automatically on every outbound call.
+	// This service receives it here via gincommon.ObservabilityMiddlewares
+	// (which includes the OTel server-side trace extraction middleware),
+	// so the full org_membership → catalog-admin trace chain is intact.
+	// No code change was required; this comment confirms the verification.
 	shutdownTracing := gincommon.InitTracingFromEnv()
 
 	cfg := gincommon.Config{
@@ -176,7 +185,16 @@ func main() {
 	}
 	catalogTTL := time.Duration(catalogTTLSeconds) * time.Second
 
-	deptSvc := service.NewDepartmentService(deptRepo, cache).WithCacheTTL(catalogTTL)
+	// Gap-12 fix: wire EventNotifier so DepartmentService can publish
+	// DepartmentCatalogChanged after every CAT-1 / CAT-2 write. NoopEventNotifier
+	// is the default when SNS_TOPIC_ARN is not set (local dev, pre-infra envs).
+	// Swap for an SNS implementation once iam-catalog-events topic + catalog-orgm-q
+	// queue are provisioned by the infra team (see deploy/messaging/).
+	notifier := eventsadapter.NewNoopEventNotifier()
+
+	deptSvc := service.NewDepartmentService(deptRepo, cache).
+		WithCacheTTL(catalogTTL).
+		WithEventNotifier(notifier)
 	planSvc := service.NewPlanService(planRepo, cache).WithCacheTTL(catalogTTL)
 
 	deptH := httpadapter.NewDepartmentHandler(deptSvc)

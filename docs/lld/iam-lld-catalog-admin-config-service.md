@@ -1480,3 +1480,59 @@ Unlike every tenant-scoped IAM service, this service has no per-tenant hot path 
 ---
 
 *End of document. This LLD refines Document 1 (`01-hld-delta-decomposition.md`) and `org_membership_lld_5.md`'s `departments`/`plans` sections, and is the input to implementation of the `iam-catalog-admin` service. §1.1 records where each source document is refined; §16 tracks every remaining open item.*
+
+---
+
+## Appendix — Compatibility Gap Fixes (2026-09-15)
+
+Cross-service compatibility audit against `iam-org-membership` identified and resolved the following issues in this service.
+
+### Fix 1 — `DepartmentResponse.ID` Type Inconsistency (Gap 10)
+
+**Problem:** `DepartmentResponse.ID` was declared as Go `string` type in `dto.go`. org_membership's catalogadmin client decoded it into `uuid.UUID`. The wire format was always a valid UUID string so decoding worked, but the Go type mismatch was confusing and fragile — if a non-UUID value ever appeared in the field, org_membership would fail to decode the entire response.
+
+**Fix:** Changed `DepartmentResponse.ID` from `string` to `uuid.UUID`. `uuid.UUID` marshals to the same string format — no wire format change, no consumer update required.
+
+**Files changed:**
+- `internal/adapter/inbound/http/dto.go` — `ID string` → `ID uuid.UUID`; `import "github.com/google/uuid"` added
+- `internal/adapter/inbound/http/department_handler.go` — `departmentToResponse` changed from `d.ID.String()` to `d.ID`
+
+---
+
+### Fix 2 — Tracing Verified Working (Gap 13)
+
+**Problem:** There was a concern that org_membership's outbound HTTP calls to this service did not propagate the W3C `traceparent` header, breaking distributed traces.
+
+**Result:** Verified that org_membership's `httpx.NewClient` uses `otelhttp.NewTransport` which automatically injects `traceparent`. This service receives it via `gincommon.ObservabilityMiddlewares`. The full trace chain is intact — no code change was required.
+
+**Files changed:**
+- `cmd/catalog-admin-config/main.go` — added confirming comment at `gincommon.InitTracingFromEnv()` call
+
+---
+
+### Fix 3 — `DepartmentCatalogChanged` Event Architecture (Gap 12)
+
+**Problem:** When an operator creates, renames, or retires a department, consumers (org_membership, group_mapping) do not learn about the change until their local caches expire — up to 11 minutes (60s cat:departments TTL + 600s consumer TTL chain).
+
+**TL Decision:** Add a `DepartmentCatalogChanged` event published after every successful CAT-1 or CAT-2 write.
+
+**What was implemented:** A clean port-and-adapter architecture without requiring `platform-events` or AWS SDK immediately. `NoopEventNotifier` is the default (zero deps). Swap for `SNSEventNotifier` once infra provisions the SNS topic.
+
+**Files added:**
+- `internal/core/port/event_notifier.go` — `EventNotifier` port + `DepartmentChangeType` enum (`created`, `renamed`, `retired`)
+- `internal/adapter/outbound/events/noop_notifier.go` — default no-op implementation
+- `deploy/messaging/README.md` — full architecture diagram and status table
+- `deploy/messaging/sns_infrastructure.tf.example` — Terraform for `iam-catalog-events` SNS + `catalog-orgm-q` / `catalog-groupmap-q` SQS queues
+
+**Files changed:**
+- `internal/core/service/department_service.go` — `WithEventNotifier()` setter + `notify()` helper called after `Create()` (DepartmentCreated) and `Patch()` (DepartmentRenamed / DepartmentRetired)
+- `cmd/catalog-admin-config/main.go` — wired `NoopEventNotifier` by default; `eventsadapter` import added
+
+**Remaining (infra + one more code file):**
+
+| What | Who | Status |
+|------|-----|--------|
+| `SNSEventNotifier` real implementation | Developer | ⏳ Add once `SNS_TOPIC_ARN` provisioned |
+| Apply `deploy/messaging/sns_infrastructure.tf.example` | Infra team | ⏳ Pending |
+| Set `SNS_TOPIC_ARN` in Helm values | DevOps | ⏳ After infra |
+| Set `SQS_CATALOG_ORGM_QUEUE_URL` in org_membership | DevOps | ⏳ After infra |

@@ -40,8 +40,8 @@ func TestDepartmentHandler_CreateThenGet(t *testing.T) {
 	assert.Equal(t, "LEGAL", created.Code)
 
 	// CAT-7 — public read, any authenticated caller.
-	getC, getW := newTestContext(t, http.MethodGet, "/api/v1/departments/"+created.ID, nil, nil)
-	setParams(getC, gin.Params{{Key: "id", Value: created.ID}})
+	getC, getW := newTestContext(t, http.MethodGet, "/api/v1/departments/"+created.ID.String(), nil, nil)
+	setParams(getC, gin.Params{{Key: "id", Value: created.ID.String()}})
 	h.Get(getC)
 	require.Equal(t, http.StatusOK, getW.Code)
 	var got DepartmentResponse
@@ -60,8 +60,8 @@ func TestDepartmentHandler_Patch_RejectsImmutableCodeField(t *testing.T) {
 	require.NoError(t, json.Unmarshal(wCreate.Body.Bytes(), &created))
 
 	patchBody := []byte(`{"code":"NEWCODE","record_version":1}`)
-	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID, patchBody, []string{"platform_operator"})
-	setParams(c, gin.Params{{Key: "id", Value: created.ID}})
+	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID.String(), patchBody, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "id", Value: created.ID.String()}})
 	h.Patch(c)
 
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
