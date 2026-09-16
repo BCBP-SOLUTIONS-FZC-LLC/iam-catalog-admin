@@ -15,6 +15,7 @@ exclude:
   - test
   - scripts
   - deploy
+  - api
 
 excludeFiles:
   - '.*_test\.go$'
@@ -45,6 +46,7 @@ components:
     in:
       - internal/adapter/outbound/postgres
       - internal/adapter/outbound/valkey
+      - internal/adapter/outbound/events
 
   # Generated Swagger docs — output of `make swag` (swaggo/swag). Declared as
   # a component so arch-lint doesn't fail on the blank import in
