@@ -15,6 +15,17 @@ history (§ "Revision history").
 
 ### Added
 
+- **Gap-12 fix — `DepartmentCatalogChanged` event publishing:** `port.EventNotifier` interface
+  (`internal/core/port/event_notifier.go`); `NoopEventNotifier` default
+  (`internal/adapter/outbound/events/noop_notifier.go`); `SNSEventNotifier` real implementation
+  publishing to `iam-catalog-events` SNS topic with `EventType` MessageAttribute for SQS filter
+  policies (`internal/adapter/outbound/events/sns_notifier.go`). `DepartmentService.notify()`
+  called after every successful CAT-1 and CAT-2 write (best-effort, fail-open). `main.go`
+  auto-selects `SNSEventNotifier` when `SNS_TOPIC_ARN` is set, else falls back to noop with a
+  warning log. Downstream consumers (`iam-org-membership` via `catalog-orgm-q`,
+  `iam-group-mapping` via `catalog-groupmap-q`) drop worst-case propagation from ~11 minutes to
+  <1 second once infra provisions the topic and queues. See `deploy/messaging/README.md`.
+
 - Initial extraction of the Catalog / Admin Config Service from `iam-org-membership`
   (ADR-0007) — global `departments` and `plans` reference tables, with no `tenant_id`
   and no RLS (LLD §10).

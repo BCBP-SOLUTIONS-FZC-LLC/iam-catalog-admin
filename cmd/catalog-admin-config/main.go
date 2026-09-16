@@ -30,6 +30,7 @@ import (
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/valkey"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
@@ -186,11 +187,24 @@ func main() {
 	catalogTTL := time.Duration(catalogTTLSeconds) * time.Second
 
 	// Gap-12 fix: wire EventNotifier so DepartmentService can publish
-	// DepartmentCatalogChanged after every CAT-1 / CAT-2 write. NoopEventNotifier
-	// is the default when SNS_TOPIC_ARN is not set (local dev, pre-infra envs).
-	// Swap for an SNS implementation once iam-catalog-events topic + catalog-orgm-q
-	// queue are provisioned by the infra team (see deploy/messaging/).
-	notifier := eventsadapter.NewNoopEventNotifier()
+	// DepartmentCatalogChanged after every CAT-1 / CAT-2 write.
+	// SNSEventNotifier is used when SNS_TOPIC_ARN is set (staging/production
+	// after infra provisions iam-catalog-events + catalog-orgm-q).
+	// NoopEventNotifier is the safe default for local dev and pre-infra envs —
+	// a missed notification self-heals within the cat:departments 60s TTL.
+	var notifier port.EventNotifier = eventsadapter.NewNoopEventNotifier()
+	if topicARN := os.Getenv("SNS_TOPIC_ARN"); topicARN != "" {
+		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(ctx, topicARN)
+		if snsErr != nil {
+			log.Warn("SNS event notifier init failed, falling back to noop", map[string]interface{}{
+				"error":     snsErr.Error(),
+				"topic_arn": topicARN,
+			})
+		} else {
+			notifier = snsNotifier
+			log.Info("SNS event notifier configured", map[string]interface{}{"topic_arn": topicARN})
+		}
+	}
 
 	deptSvc := service.NewDepartmentService(deptRepo, cache).
 		WithCacheTTL(catalogTTL).

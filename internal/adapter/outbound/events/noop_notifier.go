@@ -2,19 +2,17 @@
 // service. Two implementations exist:
 //
 //   - NoopEventNotifier — default; does nothing. Used when SNS_TOPIC_ARN is
-//     unset (local dev, environments without the iam-catalog-events topic).
-//     No external dependencies; safe to use before infra provisions the SNS
-//     topic.
+//     unset (local dev, pre-infra environments). No external dependencies.
 //
-//   - SNSEventNotifier (to be added once iam-catalog-events SNS topic and
-//     catalog-orgm-q SQS queue are provisioned by infra) — publishes a
-//     DepartmentCatalogChanged message so iam-org-membership and
-//     iam-group-mapping can immediately clear their om:departments /
-//     gm:departments caches instead of waiting ~10 minutes for TTL expiry
-//     (Gap-12 fix).
+//   - SNSEventNotifier — publishes a DepartmentCatalogChanged CloudEvent to
+//     the iam-catalog-events SNS topic so downstream consumers
+//     (iam-org-membership via catalog-orgm-q, iam-group-mapping via
+//     catalog-groupmap-q) can immediately clear their om:departments /
+//     gm:departments caches instead of waiting up to 10 minutes for TTL
+//     expiry (Gap-12 fix). Active when SNS_TOPIC_ARN is set.
 //
-// Wire the right implementation in cmd/catalog-admin-config/main.go based on
-// whether SNS_TOPIC_ARN is set.
+// main.go selects the implementation automatically based on SNS_TOPIC_ARN —
+// no code change needed once infra provisions the topic and queues.
 package events
 
 import (
