@@ -14,14 +14,16 @@ RLS-protected, or participated in Core's I-8 hot-path SQL join.
 
 ## Mental model
 
-Two tables, no tenants, no events. `departments` is the operator-managed list of departments a
+Two tables, no tenants. `departments` is the operator-managed list of departments a
 tenant may activate (Engineering, Design, Procurement, Finance, Legal, plus operator-added
 entries). `plans` is the per-tier baseline entitlement catalog (`starter`/`pro`/`enterprise`) that
 every tenant's *effective* feature set is computed against — this service owns the baseline only;
 Core Org & Membership owns the per-tenant override delta (`tenants.feature_flags`) and performs the
 merge at its own I-8 read time. This service never sees tenant data and is not on any hot path —
 writes are rare and operator-driven; reads are cached and served from a snapshot that is always
-allowed to be briefly stale (LLD §6, §9).
+allowed to be briefly stale (LLD §6, §9). A successful CAT-1/CAT-2 write publishes a
+`DepartmentCatalogChanged` event to `iam-catalog-events` (SNS) best-effort, dropping worst-case
+downstream propagation from ~11 minutes to <1 second when consumers are subscribed (Gap-12).
 
 | This service owns | It does NOT own |
 |---|---|
@@ -163,7 +165,8 @@ iam-catalog-admin/
 
 See `ARCHITECTURE.md` for the full layer diagram, package dependency graph, request/write flows,
 cache strategy, and the explicit list of things this service deliberately does **not** have (RLS,
-tenant context, outbox, events) and why.
+tenant context, transactional outbox, inbound SQS consumer) and why, plus the "Event and outbox
+flow" section on `DepartmentCatalogChanged` best-effort SNS publishing.
 
 ### Dependency rules (enforced by `go-arch-lint` in CI)
 
@@ -196,8 +199,9 @@ trigger-blocked, defense in depth). Advisory-only Valkey cache (`cat:departments
 | `platform-gincommon` | v1.3.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics |
 | `platform-pgcommon` | v1.3.0 | pgx/v5 pool, migrations, structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
 
-**Not used, deliberately:** `platform-events` (no outbox/SNS/SQS — this service publishes and
-consumes no events, LLD §7).
+**Not used, deliberately:** `platform-events` (no transactional outbox, no Glue codec — SNS
+publishing is done directly via `aws-sdk-go-v2/service/sns`, not via the platform outbox pattern).
+No SQS consumer anywhere in this service.
 
 ---
 
@@ -329,17 +333,39 @@ check); it is always mounted outside production.
 
 ## Testing domain events locally
 
-**Not applicable.** This service publishes no events and consumes no events (LLD §7, invariants
-CAT-EVT-1..5) — there is no outbox, no SNS topic, no SQS queue, and nothing to trigger or inspect
-locally. A write becomes visible to consumers purely through the `cat:*`/`om:*`/`gm:*` cache-TTL
-mechanism described in `CACHE_DESIGN.md`.
+`make docker-up` starts Floci (`floci/floci:2.1.0-compat`) alongside Postgres and Valkey.
+`scripts/init-floci.sh` provisions the `iam-catalog-events` SNS topic and the
+`catalog-orgm-q`/`catalog-groupmap-q` SQS queues automatically on container start.
+
+To activate `SNSEventNotifier` locally, uncomment the AWS vars in `.env-example` (or copy them to
+`.env`):
+```bash
+CATALOG_SNS_TOPIC_ARN=arn:aws:sns:ap-south-1:000000000000:iam-catalog-events
+AWS_REGION=ap-south-1
+AWS_ACCESS_KEY_ID=test
+AWS_SECRET_ACCESS_KEY=test
+AWS_ENDPOINT_URL=http://localhost:4568
+```
+
+Then `make run` and create/patch a department (CAT-1/CAT-2). Inspect messages in the queue:
+```bash
+aws --endpoint-url http://localhost:4568 --region ap-south-1 \
+  sqs receive-message \
+  --queue-url http://localhost:4568/000000000000/catalog-orgm-q
+```
+
+Browse the full SNS/SQS topology visually at **http://localhost:4501** (Floci-UI).
+
+Without `CATALOG_SNS_TOPIC_ARN` set, `NoopEventNotifier` is used — writes still succeed; consumers
+propagate via the TTL chain instead (see `CACHE_DESIGN.md`).
 
 ---
 
 ## Testing
 
 Three tiers, matching `iam-org-membership`'s layout exactly (scaled down — no cross-service
-integration tier, since this service has no events to test):
+integration tier, since this service has no inbound SQS consumer or outbox to cross-service-test;
+outbound SNS publishing is unit-tested via a stub `snsPublisher` interface):
 
 - **`test/unit/`** (package `unit_test`) — hand-rolled fakes implementing `port.DepartmentRepository`
   / `port.PlanRepository` / `port.Cache` directly, no mocking library, no DB.
@@ -503,13 +529,14 @@ Five workflow files:
 
 | Container | Image | Host port(s) | Purpose |
 |---|---|---|---|
-| `postgres` | `postgres:16-alpine` | `5535 → 5432` | Primary store |
+| `postgres` | `postgres:17-alpine` | `5535 → 5432` | Primary store |
 | `valkey` | `valkey/valkey:8-alpine` | `6381 → 6379` | Advisory cache |
+| `floci` | `floci/floci:2.1.0-compat` | `4568 → 4566` | SNS/SQS emulator — provisions `iam-catalog-events` topic + consumer queues via `scripts/init-floci.sh` |
+| `floci-ui` | `floci/floci-ui:0.5.0` | `4501 → 4500` | Web console for browsing SNS/SQS resources |
 
-Unlike `iam-org-membership`'s compose file, there is no `app` service here at all — local dev
-always runs the service itself via `make run`, not `docker compose up`, since there's no PgBouncer
-or event-bus emulator dependency this compose file would otherwise need to also provision. Host
-ports are deliberately offset from sibling services so multiple stacks can run side by side.
+There is no `app` service — local dev runs the service itself via `make run`. Host ports are
+deliberately offset from sibling services (`iam-org-membership` uses 5534/6380/4567, `iam-user-profile2`
+uses 4566) so multiple stacks can run side by side.
 
 ### Building the service image
 
@@ -564,7 +591,8 @@ service makes.
 | Usage metering against this service's own entitlement ceilings | Usage & Metering Service |
 | I-8 hot-path entitlement resolution | AuthZ Enrichment, via Core |
 | Tenant-facing department/plan *management* (`GET /api/v1/tenants/:id/departments`) | Core Org & Membership |
-| Event publishing of any kind | Nobody — this service publishes and consumes no events (LLD §7) |
+| Inbound SQS consumers of any kind | Nobody — this service consumes no events (CAT-EVT-2) |
+| Transactional outbox / at-least-once SNS delivery | Cache TTL is the correctness backstop (CAT-D7) — best-effort fire-and-forget publish only |
 
 ---
 
@@ -579,7 +607,7 @@ the same tier the equivalent existing test lives in (see **Testing** above) befo
 |---|---|
 | [`.claude/CLAUDE.md`](.claude/CLAUDE.md) | Top-level guidance for Claude Code working in this repo |
 | [`.claude/database.md`](.claude/database.md) | Tables, roles/grants, migrations, triggers |
-| [`.claude/api-and-events.md`](.claude/api-and-events.md) | Endpoints, cache keys, why this service has no events |
+| [`.claude/api-and-events.md`](.claude/api-and-events.md) | Endpoints, cache keys, `DepartmentCatalogChanged` SNS event contract |
 | [`.claude/flows-and-concurrency.md`](.claude/flows-and-concurrency.md) | Write flows, optimistic locking, the Wave-1 migration history |
 | [`.claude/operations.md`](.claude/operations.md) | Security, observability, configuration, CI/CD |
 | [`.claude/development-guide.md`](.claude/development-guide.md) | Design decisions, extending, workflow, troubleshooting, error codes |

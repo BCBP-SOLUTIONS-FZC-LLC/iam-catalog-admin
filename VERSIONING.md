@@ -2,7 +2,7 @@
 
 This repository is a **deployed Go microservice**, not a library other services `go get` — `pkg/requestctx` is an internal helper for this process, and the `go.mod` module path exists so this repo's own code compiles, not for import by sibling repos (contrast [`platform-events`](https://github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events)'s `VERSIONING.md`, which this document is modeled on but differs from for that reason). What gets versioned here is the **container image** (`ghcr.io/bcbp-solutions-fzc-llc/iam-catalog-admin`) and the **Helm chart** (`deploy/helm/`) that deploys it, plus the runtime contract Core Org & Membership (`iam-org-membership`), the Group Mapping Service (once ADR-0007 Wave 2 ships), and operators depend on. Versions are published with **Git tags** and described in [CHANGELOG.md](./CHANGELOG.md).
 
-This document follows the same SemVer / image-tag / maintainer-process layout as [`iam-org-membership/VERSIONING.md`](https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-org-membership/blob/main/VERSIONING.md), scaled down for a single-binary, no-events leaf service.
+This document follows the same SemVer / image-tag / maintainer-process layout as [`iam-org-membership/VERSIONING.md`](https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-org-membership/blob/main/VERSIONING.md), scaled down for a single-binary leaf service (no transactional outbox, no SQS consumer, best-effort SNS publishing only).
 
 ## Semantic versioning (SemVer)
 
@@ -27,11 +27,11 @@ This service has no Go package for another service to import — its "public API
 | Prometheus metric **names** (`internal/adapter/outbound/metrics/metrics.go`) — `catalog_admin_requests_total`, `catalog_admin_request_duration_seconds` (a Histogram — CAT-D13, LLD §16), `catalog_admin_writes_total`, `catalog_admin_optimistic_lock_conflicts_total`, `catalog_admin_cache_hits_total`, `catalog_admin_cache_misses_total` — dashboards and `deploy/monitoring/slo-rules.yml`'s burn-rate alerts key off these exact names | Metric **label cardinality** beyond what's documented, histogram bucket boundaries; passthrough `http_*`/`pgcommon_*` names owned by `platform-gincommon`/`platform-pgcommon` |
 | `GET /healthz` / `/readyz` (HTTP) — existence and meaning (`/readyz` checks Postgres and Valkey independently, CAT-D11) | `GET /swagger/*any` content shape — a documentation surface, not a contract a caller must hold stable. `METRICS_PORT`'s default value is a Helm default, not a SemVer surface |
 
-**No event contract exists to version.** This service publishes no events and consumes no events (LLD §7, invariants CAT-EVT-1..5) — there is no `api/asyncapi.yaml`, no event `type` name, and no `platform-schemagov` registration in scope here, unlike every sibling service that carries a transactional outbox.
+**Event contract — advisory cache-invalidation only (not schema-governed).** This service publishes `DepartmentCatalogChanged` to SNS (`iam-catalog-events` topic) after CAT-1/CAT-2 writes when `CATALOG_SNS_TOPIC_ARN` is set — best-effort, fire-and-forget, no transactional outbox. The event contract is documented in `api/asyncapi.yaml` (embedded into the binary, served at `GET /asyncapi.yaml`) but is **not** registered with `platform-schemagov`. This means there is no schema-gov gate blocking a change — a breaking change to the event shape (removing a required field, changing a field type) requires coordinated consumer updates before the producer deploys. The service consumes no events (no inbound SQS). Unlike sibling services that carry a transactional outbox, there is no event `type` registered in the schema-gov registry, no Glue Schema Registry entry, and no GlueCodec wire format.
 
 **Retired IDs:** none yet in this service's own `CAT-*` numbering — CAT-1 through CAT-I2 have all shipped and none has been removed. (The `O-1`/`O-2`/`O-3`/`O-5`/`O-6` IDs these routes replaced were retired in `iam-org-membership`'s own numbering when ADR-0007 moved them here — that retirement belongs to that repo's `VERSIONING.md`, not this one.) Should a `CAT-*` ID ever be retired, it is permanently unregistered here, never reused for a new endpoint, matching the platform-wide convention.
 
-This service has no third-party admin-API client (no Keycloak Admin API, no AWS SDK) to track in a compatibility row the way `iam-realm-provisioner` tracks `gocloak` — it is a pure leaf with zero outbound synchronous calls to any other service (LLD §3, §18).
+This service has no Keycloak Admin API client to track in a compatibility row the way `iam-realm-provisioner` tracks `gocloak`. It does use `aws-sdk-go-v2` (SNS publishing, Gap-12), but the AWS SDK version is an implementation detail — a bump with no behavioral change is a PATCH, not a MINOR. It is a pure leaf with zero outbound synchronous calls to any other IAM service (LLD §3, §18).
 
 ### Guarantees
 
@@ -47,7 +47,7 @@ This service has no third-party admin-API client (no Keycloak Admin API, no AWS 
 | *(none tagged)* | **Unreleased** | — | [CHANGELOG.md](CHANGELOG.md) lives entirely under `[Unreleased]` — no version-numbered section exists yet, since nothing has actually released. `deploy/helm/Chart.yaml` already carries `version: 0.1.0`/`appVersion: "0.1.0"` as a pre-staged value, not a claim that `0.1.0` shipped. No live deployment yet, so no support window has started |
 | `< v0.1.0` | — | — | No tagged Git releases |
 
-Unlike some sibling services' `CHANGELOG.md`, this repo's `[Unreleased]` section carries no known cross-repo contract blocker today — this service publishes no events, so there is no consumer-side subscription that could have drifted out from under a rename the way an event-name change would elsewhere. Cutting the first tag is a matter of following the maintainer process below, not resolving an outstanding cross-service dependency first.
+Unlike some sibling services' `CHANGELOG.md`, this repo's `[Unreleased]` section carries no known cross-repo contract blocker today — the `DepartmentCatalogChanged` event is advisory cache-invalidation (not schema-governed), so there is no platform-schemagov gate to pass before cutting a release. Cutting the first tag is a matter of following the maintainer process below, not resolving an outstanding cross-service dependency first.
 
 This service has no formal support-window policy yet, since nothing is running in production against a tagged release. Once a `v1.0.0` ships to a real environment, this section will define how long a superseded major line receives security-only fixes (expect the same platform convention `iam-org-membership`/`iam-realm-provisioner` use: security fixes only, for a period the platform team sets).
 
@@ -165,9 +165,9 @@ Both should match a `v[0-9]*.[0-9]*.[0-9]*-*` tag trigger and produce a signed, 
 
 | iam-catalog-admin | Go (`go.mod`) | Shared platform libraries | `platform-schemagov` (`schema-gov` CLI) |
 |---|---|---|---|
-| Unreleased (`main`) | `1.26.6` | `platform-gincommon` v1.3.0, `platform-pgcommon` v1.3.0 | N/A — this service has no events to govern (LLD §7) |
+| Unreleased (`main`) | `1.26.6` | `platform-gincommon` v1.3.0, `platform-pgcommon` v1.3.0 | N/A — `DepartmentCatalogChanged` is not registered with `platform-schemagov` (advisory cache-invalidation only, no Glue codec; see `api/asyncapi.yaml`) |
 
-`platform-events` is deliberately not in this table — it is not a dependency of this service at all, unlike every sibling that carries a transactional outbox. None of the libraries above is re-exported — a consumer of this *service* never needs them as a direct dependency of *this* module. Callers depend on the HTTP contract, not on any Go package here. This service has no Keycloak Admin API dependency of its own (see the note above the Guarantees section) — Keycloak server version is entirely Realm Provisioner's and Keycloak ops' concern, invisible to this compatibility matrix.
+`platform-events` is deliberately not in this table — this service does not use the transactional-outbox pattern; SNS publishing goes directly via `aws-sdk-go-v2/service/sns`. None of the libraries above is re-exported — a consumer of this *service* never needs them as a direct dependency of *this* module. Callers depend on the HTTP contract, not on any Go package here. This service has no Keycloak Admin API dependency of its own — Keycloak server version is entirely Realm Provisioner's and Keycloak ops' concern, invisible to this compatibility matrix.
 
 ## Related files
 

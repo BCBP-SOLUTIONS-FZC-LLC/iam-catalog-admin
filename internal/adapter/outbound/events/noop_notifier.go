@@ -1,7 +1,7 @@
 // Package events provides EventNotifier implementations for the catalog-admin
 // service. Two implementations exist:
 //
-//   - NoopEventNotifier — default; does nothing. Used when SNS_TOPIC_ARN is
+//   - NoopEventNotifier — default; does nothing. Used when CATALOG_SNS_TOPIC_ARN is
 //     unset (local dev, pre-infra environments). No external dependencies.
 //
 //   - SNSEventNotifier — publishes a DepartmentCatalogChanged CloudEvent to
@@ -9,9 +9,9 @@
 //     (iam-org-membership via catalog-orgm-q, iam-group-mapping via
 //     catalog-groupmap-q) can immediately clear their om:departments /
 //     gm:departments caches instead of waiting up to 10 minutes for TTL
-//     expiry (Gap-12 fix). Active when SNS_TOPIC_ARN is set.
+//     expiry (Gap-12 fix). Active when CATALOG_SNS_TOPIC_ARN is set.
 //
-// main.go selects the implementation automatically based on SNS_TOPIC_ARN —
+// main.go selects the implementation automatically based on CATALOG_SNS_TOPIC_ARN —
 // no code change needed once infra provisions the topic and queues.
 package events
 
@@ -22,7 +22,7 @@ import (
 )
 
 // NoopEventNotifier satisfies port.EventNotifier without publishing anything.
-// Used as the default when SNS_TOPIC_ARN is not configured.
+// Used as the default when CATALOG_SNS_TOPIC_ARN is not configured.
 type NoopEventNotifier struct{}
 
 var _ port.EventNotifier = (*NoopEventNotifier)(nil)

@@ -166,7 +166,7 @@ implemented in this repository; documented here only for the full propagation pi
 | `om:departments:stale` / `om:plans:stale` / `gm:departments:stale` | same as above | 24 h | Refreshed opportunistically on every successful CAT-I1/CAT-I2 call; served **only** when the primary key has expired **and** the live call to this service fails |
 
 **Cross-service propagation — Gap-12 fix applied, infra pending:**
-When `SNS_TOPIC_ARN` is set and the SNS/SQS infra is provisioned, a write here publishes
+When `CATALOG_SNS_TOPIC_ARN` is set and the SNS/SQS infra is provisioned, a write here publishes
 `DepartmentCatalogChanged` (see Events section below) and consumers clear their caches
 immediately — propagation drops to **<1 second**. Until then (noop mode), propagation is
 TTL-only: expected ~5 min average, 600s worst case, or up to 24h under the stale-if-error
@@ -179,7 +179,7 @@ See `CACHE_DESIGN.md` and `deploy/messaging/README.md`.
 
 ## Outbound — `DepartmentCatalogChanged` (Gap-12 fix)
 
-This service **publishes one event type** when `SNS_TOPIC_ARN` is set: `DepartmentCatalogChanged`.
+This service **publishes one event type** when `CATALOG_SNS_TOPIC_ARN` is set: `DepartmentCatalogChanged`.
 
 | Field | Value |
 |---|---|
@@ -188,7 +188,7 @@ This service **publishes one event type** when `SNS_TOPIC_ARN` is set: `Departme
 | SNS topic | `iam-catalog-events` |
 | Triggered by | Every successful CAT-1 (create) and CAT-2 (rename/retire) write |
 | Delivery | Best-effort, fire-and-forget — a publish failure is logged but never fails the HTTP response |
-| Fallback | `NoopEventNotifier` when `SNS_TOPIC_ARN` is unset (local dev, pre-infra envs) — cache TTL self-heals within 60s |
+| Fallback | `NoopEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is unset (local dev, pre-infra envs) — cache TTL self-heals within 60s |
 
 **Downstream consumers:**
 
@@ -217,13 +217,13 @@ This service **publishes one event type** when `SNS_TOPIC_ARN` is set: `Departme
 
 SQS filter policy on both queues matches `MessageAttribute["EventType"] = "DepartmentCatalogChanged"`.
 
-**Infra status:** SNS topic + SQS queues not yet provisioned. Code is complete and `main.go` auto-selects the real notifier when `SNS_TOPIC_ARN` is set — no code change needed after provisioning. See `deploy/messaging/README.md`.
+**Infra status:** SNS topic + SQS queues not yet provisioned. Code is complete and `main.go` auto-selects the real notifier when `CATALOG_SNS_TOPIC_ARN` is set — no code change needed after provisioning. See `deploy/messaging/README.md`.
 
 ## Inbound — None
 
 - **No inbound SQS consumers.** This service has nothing tenant-scoped to scrub — no `TenantOffboarded`-style subscription, no `processed_events` table.
-- **No `api/asyncapi.yaml`** and not registered with `platform-schemagov` — the `DepartmentCatalogChanged` event is a best-effort cache-invalidation signal, not a durable platform-event-catalogue entry. If it ever needs formal governance (HLD §9.4 catalogue entry, schema-gov registration, Glue codec), that must be added explicitly.
-- **No AWS Glue Schema Registry** — this service publishes plain JSON with no Glue header. Consumers must **not** use `stripGlueHeader()` on messages from this service.
+- **`api/asyncapi.yaml`** documents the `DepartmentCatalogChanged` event contract (embedded into the binary via `api/embed.go`, served at `GET /asyncapi.yaml`). Not registered with `platform-schemagov` — the event is a best-effort cache-invalidation signal, not a formal lifecycle event. If it ever needs governance (schema-gov registration, Glue codec), that must be added explicitly.
+- **No AWS Glue Schema Registry** — this service publishes plain CloudEvents 1.0 JSON with no Glue header. Consumers must **not** use `stripGlueHeader()` on messages from this topic.
 
 **Audit:** every write (CAT-1/CAT-2/CAT-5) is audit-relevant by the same convention the platform
 applies to other direct (non-bus-event) admin actions, but **no durable, queryable audit record

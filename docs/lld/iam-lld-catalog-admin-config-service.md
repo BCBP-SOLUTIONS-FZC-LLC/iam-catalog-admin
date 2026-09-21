@@ -19,7 +19,7 @@
 
 | Version | Date | Notes |
 |---|---|---|
-| 1.36 | 2026-09-16 | Cross-service compatibility gap fixes (Sep-15 audit). **Gap 10** (`DepartmentResponse.ID` `string`→`uuid.UUID`) and **Gap 13** (tracing verified) were already recorded in the Appendix. **Gap 12** (`DepartmentCatalogChanged` event): `SNSEventNotifier` implemented (`internal/adapter/outbound/events/sns_notifier.go` + tests), `main.go` conditionally wires it on `SNS_TOPIC_ARN`, AWS SDK v2 SNS added to `go.mod`; the Appendix Fix 3 "remaining" table updated to ✅; §7.2 rewritten from "None" to document the new conditional SNS publish; CAT-EVT-1/CAT-EVT-4 updated to match. **Gap 11** (`x-tenant-id: uuid.Nil` on CAT-I1/CAT-I2): Appendix Fix 4 added documenting the explicit middleware allowance. No wire-contract change to the API surface (§5) — all changes are internal implementation and event-architecture additions. |
+| 1.36 | 2026-09-16 | Cross-service compatibility gap fixes (Sep-15 audit). **Gap 10** (`DepartmentResponse.ID` `string`→`uuid.UUID`) and **Gap 13** (tracing verified) were already recorded in the Appendix. **Gap 12** (`DepartmentCatalogChanged` event): `SNSEventNotifier` implemented (`internal/adapter/outbound/events/sns_notifier.go` + tests), `main.go` conditionally wires it on `CATALOG_SNS_TOPIC_ARN`, AWS SDK v2 SNS added to `go.mod`; the Appendix Fix 3 "remaining" table updated to ✅; §7.2 rewritten from "None" to document the new conditional SNS publish; CAT-EVT-1/CAT-EVT-4 updated to match. **Gap 11** (`x-tenant-id: uuid.Nil` on CAT-I1/CAT-I2): Appendix Fix 4 added documenting the explicit middleware allowance. No wire-contract change to the API surface (§5) — all changes are internal implementation and event-architecture additions. |
 | 1.0 | 2026-08-13 | Initial extraction draft against `org_membership_lld_5.md`'s `departments`/`plans` sections and ADR-0007 (Document 1, `01-hld-delta-decomposition.md`). Approved for implementation. |
 | 1.1 | 2026-08-13 | Sign-off review pass against `org_membership_lld_5.md`, cross-checked against Document 1: corrected the `om:departments` cache-key continuity claim (§8), reconciled the two plans-propagation-delay figures and added the `om:memberships` second-hop note (§8), added the department-retirement staleness implication and **CAT-D7** (§8, §14), completed the CAT-2 error-code list (§6), added explicit OP-1–OP-7/PLAN-1–PLAN-6 invariant-transfer statements (§5.1, §5.2), and fixed a typo in §13. This revision additionally brings the document's structure up to the standard set by `iam-lld-realm-provisioner-v1_1.md`: added this revision history, a table of contents, and enriched header fields; expanded §12 (migration invariants / zero-downtime / backward-compatibility subsections) and §13 (now **Observability**, with an SLO table, metrics list, tracing/logging, dashboards, and an alert table); and added new §15–§22 (Configuration, Deployment and Scaling, Testing Strategy, GDPR/Data Lifecycle/Compliance, Open Questions and Sign-off Register, and Appendices A–C). No section numbered ≤14 was renumbered, so Document 1's existing cross-references into this document (e.g. "Document 2 §2") remain valid. |
 | 1.2 | 2026-08-13 | Corrected against the actual `iam-catalog-admin` implementation: **CAT-I1**/**CAT-I2** are restated throughout (§6, §7.1, §7.2, §9, §13.1, §16.1, §21) as `GET /api/v1/internal/departments`/`GET /api/v1/internal/plans` — this document previously specified these as `GET /internal/departments`/`GET /internal/plans` (no `/api/v1` prefix), a mesh-internal convention that was never actually implemented and, critically, does not match `iam-org-membership`'s already-built and deployed `CatalogAdminClient`, which calls the prefixed path verbatim. Retroactively changing the code to match this document's original convention would be a breaking, two-repo change against a live integration, not a documentation nit — see new decision register entry **CAT-D8** (§14). No other behavior changed; "mesh-only" continues to mean auth- and NetworkPolicy-enforced (`iam-system` role, `RequireSystemRole`), never path-based. |
@@ -259,9 +259,9 @@ iam-catalog-admin/
 │       │       └── swagger_theme.go       # custom Swagger UI CSS
 │       └── outbound/
 │           ├── events/                    # EventNotifier implementations (§7.2)
-│           │   ├── noop_notifier.go       # NoopEventNotifier — default when SNS_TOPIC_ARN unset; zero deps
+│           │   ├── noop_notifier.go       # NoopEventNotifier — default when CATALOG_SNS_TOPIC_ARN unset; zero deps
 │           │   └── sns_notifier.go        # SNSEventNotifier — publishes DepartmentCatalogChanged to
-│           │                              #   iam-catalog-events SNS; wired by main.go when SNS_TOPIC_ARN set
+│           │                              #   iam-catalog-events SNS; wired by main.go when CATALOG_SNS_TOPIC_ARN set
 │           ├── postgres/                  # repository impls + migrations/
 │           │   ├── department_repository.go
 │           │   ├── plan_repository.go
@@ -350,7 +350,7 @@ flowchart LR
     MAIN -->|"domain.Logger<br/>(Config.Logger, migrate.Runner.Logger)"| PGC
     MAIN -->|"Config.Tracer<br/>(NewOTelTracer → gincommon provider)"| PGC
     PG -->|RunInTx, IsUniqueViolation,<br/>IsCheckViolation, ConstraintName,<br/>IsConnectionException,<br/>IsInsufficientResources, IsPgError| PGC
-    MAIN -->|"wires SNSEventNotifier<br/>when SNS_TOPIC_ARN set"| EVT
+    MAIN -->|"wires SNSEventNotifier<br/>when CATALOG_SNS_TOPIC_ARN set"| EVT
     EVT -->|"sns.Publish (DepartmentCatalogChanged)<br/>aws-sdk-go-v2/service/sns"| SNS
 ```
 
@@ -678,7 +678,7 @@ Consequently this service has **no `processed_events` table** — the dedup ledg
 
 ### 7.2 Outbound — SNS topics and event types
 
-**One event, conditionally.** When `SNS_TOPIC_ARN` is set (staging/production, after infra provisions the `iam-catalog-events` SNS topic), this service publishes `DepartmentCatalogChanged` to that topic after every successful CAT-1 or CAT-2 write.
+**One event, conditionally.** When `CATALOG_SNS_TOPIC_ARN` is set (staging/production, after infra provisions the `iam-catalog-events` SNS topic), this service publishes `DepartmentCatalogChanged` to that topic after every successful CAT-1 or CAT-2 write.
 
 | Event | Trigger | Topic | Consumers |
 |-------|---------|-------|-----------|
@@ -686,7 +686,7 @@ Consequently this service has **no `processed_events` table** — the dedup ledg
 
 **Wire format:** CloudEvents 1.0 JSON envelope; `EventType: DepartmentCatalogChanged` SNS MessageAttribute (required by SQS filter policies on downstream queues). **No Glue Schema Registry** — this service does not use the transactional-outbox pattern; publish is fire-and-forget, fail-open. A publish failure is logged but never fails the write — the cache TTL (§6) is the correctness backstop.
 
-**When `SNS_TOPIC_ARN` is unset** (local dev, pre-infra environments): `NoopEventNotifier` is wired instead — zero external dependencies, publish is a no-op. The service starts and operates normally; consumers fall back to TTL-only propagation.
+**When `CATALOG_SNS_TOPIC_ARN` is unset** (local dev, pre-infra environments): `NoopEventNotifier` is wired instead — zero external dependencies, publish is a no-op. The service starts and operates normally; consumers fall back to TTL-only propagation.
 
 **No outbox, no `platform-events`, no Glue:** unlike every other IAM service that publishes SNS events, this service does not use the transactional-outbox pattern (HLD §4.1) — the `DepartmentCatalogChanged` notification is an advisory cache-invalidation hint, not a lifecycle event with at-least-once delivery guarantees. A missed delivery self-heals within the `cat:departments` 60s TTL. This is a deliberate trade-off: the outbox pattern requires a `processed_events` ledger, an outbox-runner worker, and `platform-events` wiring — none of which are justified for a hint that is already recoverable by TTL.
 
@@ -756,10 +756,10 @@ Every write (CAT-1, CAT-2, CAT-5) is, by the same convention the source LLD alre
 
 | # | Invariant |
 |---|---|
-| CAT-EVT-1 | This service publishes `DepartmentCatalogChanged` to SNS (§7.2) when `SNS_TOPIC_ARN` is set. It does **not** use the transactional-outbox pattern — no outbox table, no outbox-runner worker, no `platform-events` wiring. Publish is fire-and-forget; a missed notification self-heals within the 60s cache TTL. |
+| CAT-EVT-1 | This service publishes `DepartmentCatalogChanged` to SNS (§7.2) when `CATALOG_SNS_TOPIC_ARN` is set. It does **not** use the transactional-outbox pattern — no outbox table, no outbox-runner worker, no `platform-events` wiring. Publish is fire-and-forget; a missed notification self-heals within the 60s cache TTL. |
 | CAT-EVT-2 | This service consumes **no** SQS events and therefore requires **no** `processed_events` dedup ledger and no SQS consumer process. |
 | CAT-EVT-3 | This service is **not** registered with `platform-schemagov` and ships no `asyncapi.yaml` — an explicit, documented exemption (§7.4), not an omission. |
-| CAT-EVT-4 | Write visibility to consumers is primarily governed by cache TTL (§6). When `SNS_TOPIC_ARN` is set, `DepartmentCatalogChanged` provides a sub-TTL hint that allows consumers to clear their caches immediately — but this is advisory only, not a delivery guarantee. |
+| CAT-EVT-4 | Write visibility to consumers is primarily governed by cache TTL (§6). When `CATALOG_SNS_TOPIC_ARN` is set, `DepartmentCatalogChanged` provides a sub-TTL hint that allows consumers to clear their caches immediately — but this is advisory only, not a delivery guarantee. |
 | CAT-EVT-5 | Any additional event type introduced here must re-enter the normal `schema-gov` pipeline and receive an HLD §9.4 catalogue entry — no ad hoc event type may bypass that governance. |
 
 ---
@@ -1202,12 +1202,12 @@ replicas: 2                       # §13.1
 | `MIGRATION_DATABASE_URL` | When `PG_BOUNCER_MODE=true` | — | Direct DSN bypassing PgBouncer for migrations |
 | `VALKEY_URL` | Yes | — | `rediss://` Valkey connection string |
 | `CATALOG_TTL_SECONDS` | No | `60` | TTL for `cat:departments` and `cat:plans` cache keys |
-| `SNS_TOPIC_ARN` | No | — | ARN of the `iam-catalog-events` SNS topic. When set, `SNSEventNotifier` is wired and `DepartmentCatalogChanged` is published after every CAT-1/CAT-2 write. When unset, `NoopEventNotifier` is used — no SNS calls, no external dependency (§7.2) |
+| `CATALOG_SNS_TOPIC_ARN` | No | — | ARN of the `iam-catalog-events` SNS topic. When set, `SNSEventNotifier` is wired and `DepartmentCatalogChanged` is published after every CAT-1/CAT-2 write. When unset, `NoopEventNotifier` is used — no SNS calls, no external dependency (§7.2) |
 | `APP_PORT` | No | `8081` | API server port |
 | `METRICS_PORT` | No | `9090` | Prometheus `/metrics` port (separate from API port) |
 | `APP_ENV` | No | `dev` | Environment name — controls SSL enforcement, Gin release mode |
 
-Secrets: `DATABASE_URL`/`MIGRATION_DATABASE_URL` (RDS Postgres connection strings), `VALKEY_URL` (Valkey connection string), and `SNS_TOPIC_ARN` (SNS topic ARN, added v1.36) — all secret-managed via External Secrets Operator in staging/production. This service has no Keycloak Admin API or external IdP credential to rotate. Configuration is validated at startup, failing fast on missing or misconfigured required values.
+Secrets: `DATABASE_URL`/`MIGRATION_DATABASE_URL` (RDS Postgres connection strings), `VALKEY_URL` (Valkey connection string), and `CATALOG_SNS_TOPIC_ARN` (SNS topic ARN, added v1.36) — all secret-managed via External Secrets Operator in staging/production. This service has no Keycloak Admin API or external IdP credential to rotate. Configuration is validated at startup, failing fast on missing or misconfigured required values.
 
 Of the four example keys above, only `catalogTtlSeconds` and `db.pool.maxConns` have shipped code/Helm representation (`CATALOG_TTL_SECONDS`/`PG_MAX_CONNS`, `main.go`). The other two are correctly absent, not overlooked:
 
@@ -1602,7 +1602,7 @@ Cross-service compatibility audit against `iam-org-membership` identified and re
 
 **Files changed:**
 - `internal/core/service/department_service.go` — `WithEventNotifier()` setter + `notify()` helper called after `Create()` (DepartmentCreated) and `Patch()` (DepartmentRenamed / DepartmentRetired)
-- `cmd/catalog-admin-config/main.go` — conditionally wires `SNSEventNotifier` when `SNS_TOPIC_ARN` is set; falls back to `NoopEventNotifier` with a warning log if init fails; `port` import added
+- `cmd/catalog-admin-config/main.go` — conditionally wires `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set; falls back to `NoopEventNotifier` with a warning log if init fails; `port` import added
 - `go.mod` / `go.sum` — `github.com/aws/aws-sdk-go-v2/service/sns v1.47.0` added (+ config, credentials, imds transitive deps)
 
 **Status:**
@@ -1611,7 +1611,7 @@ Cross-service compatibility audit against `iam-org-membership` identified and re
 |------|-----|--------|
 | `SNSEventNotifier` real implementation | Developer | ✅ Done — `internal/adapter/outbound/events/sns_notifier.go` |
 | Apply `deploy/messaging/sns_infrastructure.tf.example` | Infra team | ✅ Done |
-| Set `SNS_TOPIC_ARN` in Helm values | DevOps | ✅ Done |
+| Set `CATALOG_SNS_TOPIC_ARN` in Helm values | DevOps | ✅ Done |
 | Set `SQS_CATALOG_ORGM_QUEUE_URL` in org_membership | DevOps | ✅ Done |
 
 ---

@@ -1,6 +1,6 @@
 # Database Schema
 
-**Database:** `catalog_admin` on PostgreSQL (local dev: `postgres:16-alpine` via
+**Database:** `catalog_admin` on PostgreSQL (local dev: `postgres:17-alpine` via
 `docker-compose.yml`, port 5535). Production runs behind PgBouncer in transaction-pooling mode
 (`PG_BOUNCER_MODE=true` in `deploy/helm/values.yaml`).
 
@@ -48,7 +48,8 @@ panics at startup if `PG_BOUNCER_MODE=true` and neither `MIGRATION_DATABASE_URL`
 | `plans` | Global three-tier entitlement catalog (LLD §5.2), PK is `code` | No | No | Never — no create/delete API at all (PLAN-4); tier set is fixed to the `tenant_plan` ENUM |
 
 There is **no `processed_events` table** (no SQS consumer to dedup for) and **no outbox table**
-(no SNS publisher) — see [api-and-events.md](api-and-events.md#events).
+(SNS publishing is fire-and-forget via AWS SDK, not via the platform-events transactional-outbox
+pattern) — see [api-and-events.md](api-and-events.md#events).
 
 ## `departments`
 

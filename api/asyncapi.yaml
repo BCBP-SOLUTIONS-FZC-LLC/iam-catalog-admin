@@ -62,7 +62,7 @@ info:
 
     ## Conditional activation
 
-    `SNSEventNotifier` is wired only when `SNS_TOPIC_ARN` is set in the
+    `SNSEventNotifier` is wired only when `CATALOG_SNS_TOPIC_ARN` is set in the
     environment. When unset (local dev, pre-infra environments),
     `NoopEventNotifier` is used — the publish call is a no-op and no SNS
     dependency exists at runtime.

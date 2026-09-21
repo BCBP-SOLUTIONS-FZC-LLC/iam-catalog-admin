@@ -62,7 +62,7 @@ help:
 	@echo "  make ci              - tidy + fmt-check + vet + lint + validate-metrics + test-ci + build"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
-	@echo "  make docker-up       - start local Postgres + Valkey"
+	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"
 	@echo "  make docker-down     - stop local containers"
 	@echo "  make install-hooks   - install local git hooks (.githooks -> .git/hooks); also run by make setup"
 	@echo "  make clean           - remove build artefacts"

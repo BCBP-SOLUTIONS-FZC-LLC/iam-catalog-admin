@@ -24,8 +24,11 @@ tables; Core's local `departments`/`plans` tables and O-1/O-2/O-3/O-5/O-6 handle
 dropped entirely (LLD §12).
 
 **This is a pure leaf service** (LLD §4): no outbound synchronous call to any other IAM service, no
-outbox/SNS/SQS, no RLS/tenant-context GUC (neither table has a `tenant_id`), no PII. Writes are
-rare and operator-driven; reads are cached and always allowed to be briefly stale (LLD §8, §11).
+transactional outbox, no SQS consumer, no RLS/tenant-context GUC (neither table has a `tenant_id`),
+no PII. Writes are rare and operator-driven; reads are cached and always allowed to be briefly stale
+(LLD §8, §11). A successful department write (CAT-1/CAT-2) publishes a `DepartmentCatalogChanged`
+event best-effort to `iam-catalog-events` (SNS) via `SNSEventNotifier` — no outbox, no Glue codec,
+plain CloudEvents JSON. When `CATALOG_SNS_TOPIC_ARN` is unset, `NoopEventNotifier` is used.
 
 **Does NOT own:** the per-tenant feature-flag override delta (Core owns it), any tenant data, any
 event/audit trail beyond structured request logging (LLD §10.7/CAT-D10 — no Audit Log Service
@@ -62,7 +65,7 @@ make cover-func      # Merged coverage summary by function (terminal)
 make ci              # tidy + fmt-check + vet + lint + test-ci + build
 make swag            # Regenerate docs/swagger/ from handler annotations
 make swag-check      # Fail if Swagger regeneration would change docs/swagger/ (CI drift gate)
-make docker-up       # Start local Postgres (port 5535) + Valkey (port 6381)
+make docker-up       # Start local Postgres (port 5535) + Valkey (port 6381) + Floci (port 4568)
 make docker-down     # Stop local containers
 make install-hooks   # Install local git hooks (.githooks -> .git/hooks); also run by make setup
 make clean           # Remove bin/, .coverage/, coverage.out, coverage.html
@@ -76,7 +79,8 @@ go test ./test/e2e/... -tags=e2e -run TestDepartmentCreate -v
 ```
 
 **Test package groups** (mirrors `iam-org-membership`'s tiered layout, scaled down — no
-`test/integration` tier at all, since this service has no events/outbox to cross-service-test):
+`test/integration` tier at all, since this service has no inbound SQS consumer or outbox to
+cross-service-test; outbound SNS publishing is unit-tested via the `snsPublisher` stub interface):
 - `test/unit/` — fast unit tests (mocks, no Docker), plus **white-box tests** living directly
   alongside the production packages they exercise (`internal/adapter/inbound/http/*_test.go`,
   `internal/adapter/outbound/postgres/*_test.go`, `internal/adapter/outbound/valkey/*_test.go`,
@@ -132,7 +136,8 @@ iam-catalog-admin/
 │   │   ├── port/                      # interfaces required by the core
 │   │   │   ├── department_repository.go
 │   │   │   ├── plan_repository.go
-│   │   │   └── cache.go               # Cache — advisory-only (CAT-FAIL-1); nil is a valid config
+│   │   │   ├── cache.go               # Cache — advisory-only (CAT-FAIL-1); nil is a valid config
+│   │   │   └── event_notifier.go      # EventNotifier — DepartmentChangeType (Gap-12)
 │   │   └── service/                   # use cases
 │   │       ├── department_service.go  # CAT-1/2/3/6/7 + CAT-I1's listing half; cat:departments cache
 │   │       └── plan_service.go        # CAT-4/5 + CAT-I2's listing half; cat:plans cache
@@ -161,8 +166,13 @@ iam-catalog-admin/
 │           │   └── migrations/        # 000001_init_schema (single consolidated migration; pre-prod)
 │           ├── valkey/                # cache impl (go-redis/v9)
 │           │   └── cache.go           # DepartmentsKey/PlansKey constants, hit/miss metrics
-│           └── metrics/                # custom Prometheus counters/summary (catalog_admin_* prefix)
-│               └── metrics.go
+│           ├── metrics/               # custom Prometheus counters/summary (catalog_admin_* prefix)
+│           │   └── metrics.go
+│           └── events/                # SNS event publishing (Gap-12)
+│               ├── noop_notifier.go   # NoopEventNotifier — default when CATALOG_SNS_TOPIC_ARN unset
+│               ├── sns_notifier.go    # SNSEventNotifier — publishes DepartmentCatalogChanged to
+│               │                      #   iam-catalog-events; plain CloudEvents JSON, no Glue header
+│               └── sns_notifier_test.go
 ├── pkg/
 │   └── requestctx/
 │       └── context.go                 # RequestContext{UserID, TenantID, Roles, ClientIP, UserAgent},
@@ -174,11 +184,19 @@ iam-catalog-admin/
 │   │   └── mermaid/                   # layer-model.mmd, write-flow.mmd, cache-strategy.mmd
 │   └── lld/
 │       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.35)
+├── api/
+│   ├── asyncapi.yaml                  # DepartmentCatalogChanged event contract (CloudEvents 1.0)
+│   └── embed.go                       # embeds asyncapi.yaml into the binary; served at GET /asyncapi.yaml
 ├── scripts/                           # local dev + build tooling only
+│   ├── init-floci.sh                  # Floci ready-hook — provisions iam-catalog-events SNS topic,
+│   │                                  #   catalog-orgm-q / catalog-groupmap-q SQS queues + DLQs
 │   ├── merge_coverage.py              # merges per-suite coverage profiles for the CI gate
 │   └── patch-swagger-extensions.py    # post-processes docs/swagger during `make swag`
 ├── deploy/
 │   ├── helm/                          # Helm chart + values.yaml (2 replicas, no reconciler CronJob)
+│   ├── messaging/                     # SNS/SQS infra reference (Gap-12)
+│   │   ├── README.md                  # Floci local dev guide + infra provisioning steps
+│   │   └── sns_infrastructure.tf.example  # illustrative Terraform for iam-catalog-events + queues
 │   └── monitoring/
 │       ├── app-alerts.yml             # PrometheusRule — IAMCatalogAdminDown, etc.
 │       └── dashboards/
@@ -212,8 +230,10 @@ require (
   `IsConnectionException`/`IsInsufficientResources`/`IsPgError` helpers,
   `pgmetrics.InitWithRegisterer`, `Config.Tracer` via `NewOTelTracer`.
 
-**Not a dependency:** `platform-events` (no outbox/SNS/SQS — LLD §10, CAT-EVT-1/2), any AWS SDK
-package (no S3/SNS/SQS/Glue — LLD §10.5), `iam-keycloakclient`.
+**Not a dependency:** `platform-events` (no transactional outbox — SNS is published directly via
+`aws-sdk-go-v2/service/sns`, not via the platform outbox pattern; no Glue codec; no SQS consumer),
+`iam-keycloakclient`. AWS SDK v2 (`aws-sdk-go-v2/config` + `aws-sdk-go-v2/service/sns`) is a
+**direct** dependency for Gap-12's `SNSEventNotifier`.
 
 ### Dependency rules (enforced in CI via `go-arch-lint`, see `.go-arch-lint.yml`)
 
@@ -244,9 +264,12 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   default 8081) so NetworkPolicy can grant scrape access without also granting API access.
   Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingFromEnv()`
   always, `ObservabilityMiddlewares` primed before `catmetrics.Register` /
-  `pgmetrics.InitWithRegisterer`, `pgCfg.Tracer = NewOTelTracer`. Shutdown order: HTTP `Shutdown` →
-  metrics server `Shutdown` → `cancelBackground` → `shutdownTracing` → `gincommon.Shutdown` — no
-  outbox/SQS-consumer drain step (this service has neither).
+  `pgmetrics.InitWithRegisterer`, `pgCfg.Tracer = NewOTelTracer`. EventNotifier wiring:
+  `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set (AWS SDK v2 credential chain —
+  `AWS_ENDPOINT_URL` routes to Floci in local dev), else `NoopEventNotifier`; init failures fall
+  back to noop with a warning log. Shutdown order: HTTP `Shutdown` → metrics server `Shutdown` →
+  `cancelBackground` → `shutdownTracing` → `gincommon.Shutdown` — no outbox/SQS-consumer drain
+  step (no outbox, no in-process SQS consumer; SNS publish completes inside the HTTP request).
 - **`internal/adapter/inbound/http/router.go`** — single source of truth for every route,
   method, and middleware (`NewRouter`); both `main.go` and `test/e2e`'s harness call this same
   function, so route drift between them is structurally impossible. Disables
@@ -330,6 +353,16 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   `{service, version}` labels as `http_requests_total`). `Register` is idempotent via
   `sync.Once` — needed because `test/e2e` builds a fresh `RouterConfig` per test via the same
   composition-root call path.
+- **`internal/adapter/outbound/events/sns_notifier.go`** — `SNSEventNotifier` publishes a
+  `DepartmentCatalogChanged` CloudEvents 1.0 JSON envelope to `iam-catalog-events` after every
+  successful CAT-1/CAT-2 write. Uses `aws-sdk-go-v2/service/sns` directly (no outbox, no Glue).
+  `NotifyDepartmentChanged` sets the `EventType` MessageAttribute (required by the SQS filter
+  policy on both downstream queues). `snsPublisher` is an extracted interface for unit-test
+  injection. `NewSNSEventNotifier` uses `awsconfig.LoadDefaultConfig` — env vars (`AWS_ENDPOINT_URL`
+  for Floci, `AWS_REGION`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`) or IRSA in Kubernetes.
+- **`internal/adapter/outbound/events/noop_notifier.go`** — `NoopEventNotifier` satisfies
+  `port.EventNotifier` with a no-op. Default when `CATALOG_SNS_TOPIC_ARN` is unset — no AWS
+  dependency exists at runtime; writes succeed and consumers propagate via TTL only.
 - **`pkg/requestctx/context.go`** — `RequestContext{UserID, TenantID, Roles, ClientIP, UserAgent}`,
   `HasRole`, `IsOperator()` (`platform_operator` role), `IsSystem()` (`iam-system` role).
 - **`docs/lld/iam-lld-catalog-admin-config-service.md`** — the authoritative LLD (currently v1.35).
@@ -340,7 +373,7 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
 
 Detailed reference docs in `.claude/`:
 - [Database Schema](database.md) — tables, roles/grants, migrations, triggers
-- [API, Caching & Events](api-and-events.md) — endpoints, cache keys, why this service has no events
+- [API, Caching & Events](api-and-events.md) — endpoints, cache keys, `DepartmentCatalogChanged` SNS event contract
 - [Request Flows & Concurrency](flows-and-concurrency.md) — write flows, optimistic locking, the Wave-1 migration history
 - [Operations](operations.md) — security, observability, configuration, CI/CD
 - [Development Guide](development-guide.md) — design decisions, extending, workflow, troubleshooting, error codes

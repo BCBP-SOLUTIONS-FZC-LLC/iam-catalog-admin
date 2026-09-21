@@ -169,14 +169,22 @@ growth is a manual "add replicas" decision, not an automated scale target.
 | `OTEL_SERVICE_NAME` | — | Service name for OTel |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP collector — provider always installed; export no-op until set |
 
-No outbox/SNS/SQS/S3/Glue vars exist — this service has no events (LLD §10). No RLS/GUC vars
-exist — no tenant context (LLD §9).
+No RLS/GUC vars exist — no tenant context (LLD §9).
+
+**SNS vars** (Gap-12 fix — conditional, see events section above):
+
+| Variable | Default | Notes |
+|---|---|---|
+| `CATALOG_SNS_TOPIC_ARN` | — | When set, switches from `NoopEventNotifier` to `SNSEventNotifier` (AWS SDK v2). In Kubernetes the pod must have an IRSA role with `sns:Publish`. For local dev use Floci (see `.env-example`). |
+| `AWS_REGION` | — | Required when `CATALOG_SNS_TOPIC_ARN` is set |
+| `AWS_ENDPOINT_URL` | — | Override for local dev with Floci (`http://localhost:4568`); unset in staging/production |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | Dummy values (`test`) for local dev with Floci; IRSA-provided in Kubernetes |
 
 **Secrets** (`deploy/helm/values.yaml`'s `envFromSecret`): `DATABASE_URL`,
 `MIGRATION_DATABASE_URL`, `VALKEY_URL` — three connection-string secrets, managed via the
 platform's External Secrets Operator convention (or the chart's own `Secret` template as a
-fallback). This service has **no third-party credential to rotate** in the sense every other IAM
-service means it (no Keycloak Admin API, no external IdP secret, no AWS SDK dependency at all).
+fallback). `CATALOG_SNS_TOPIC_ARN` is also a secret value in staging/production (set via Helm
+values alongside the IRSA annotation on the `ServiceAccount`).
 
 Startup validation fails fast (panics) rather than starting in a partially-configured state — see
 `validateRequiredEnv`/`validatePostgresConfig` in `cmd/catalog-admin-config/main.go`.
@@ -188,9 +196,12 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
   (`minAvailable: 1`). No public ingress by default (`ingress.enabled: false`) — every route is
   either `platform_operator`-gated operator tooling or mesh-internal `iam-system`-gated; CAT-6/7
   (public department reads) can be exposed via HTTPRoute if/when needed.
-- **No IRSA role** — no AWS SDK dependency to authorize (LLD §15).
+- **IRSA role required when `CATALOG_SNS_TOPIC_ARN` is set** — the service uses AWS SDK v2 for
+  SNS publishing (Gap-12); in Kubernetes, IRSA provides the pod identity for `sns:Publish`. For
+  local dev, Floci (`AWS_ENDPOINT_URL=http://localhost:4568`) is used instead.
 - **Termination:** `terminationGracePeriodSeconds: 45` — 30 s HTTP drain (`main.go`'s shutdown
-  timeout) + 15 s buffer. No outbox/SQS-consumer drain step, since this service has neither.
+  timeout) + 15 s buffer. No outbox/SQS-consumer drain step — there is no outbox and no in-process
+  SQS consumer; SNS publishing is fire-and-forget and completes inside the HTTP request lifetime.
 - **Scaling triggers** (LLD §16.3): CPU > 70% or memory > 75% (the shipped HPA targets); a
   sustained `cat:*` cache-hit-ratio drop should prompt investigating Valkey health *before* adding
   replicas (a cache-layer problem, not a compute one, given the small, highly-cacheable payload
@@ -203,10 +214,10 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
 
 # CI/CD
 
-GitHub Actions (`.github/workflows/`). Trimmed from `iam-user-profile`'s pipeline: **no Swagger
-staleness check** in `validate-test.yml` (this repo's own `make swag-check` exists but isn't yet
-wired as a separate CI step the way the sibling repo's is), and **no event-schema/AsyncAPI sync
-step anywhere** — this service publishes no events (LLD §10).
+GitHub Actions (`.github/workflows/`). Trimmed from `iam-user-profile`'s pipeline but otherwise
+aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `validate-test.yml`.
+`api/asyncapi.yaml` documents the `DepartmentCatalogChanged` event contract; no automated sync
+step exists yet — update manually when the event schema changes.
 
 1. **`ci.yml`** (push/PR) — parallel: `validate-test` + `validate-quality` + `build-image`
    (Hadolint + `.dockerignore` check as its first steps, fail-fast before the expensive build) →

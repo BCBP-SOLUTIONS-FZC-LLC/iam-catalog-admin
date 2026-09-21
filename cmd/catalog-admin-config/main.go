@@ -188,12 +188,12 @@ func main() {
 
 	// Gap-12 fix: wire EventNotifier so DepartmentService can publish
 	// DepartmentCatalogChanged after every CAT-1 / CAT-2 write.
-	// SNSEventNotifier is used when SNS_TOPIC_ARN is set (staging/production
+	// SNSEventNotifier is used when CATALOG_SNS_TOPIC_ARN is set (staging/production
 	// after infra provisions iam-catalog-events + catalog-orgm-q).
 	// NoopEventNotifier is the safe default for local dev and pre-infra envs —
 	// a missed notification self-heals within the cat:departments 60s TTL.
 	var notifier port.EventNotifier = eventsadapter.NewNoopEventNotifier()
-	if topicARN := os.Getenv("SNS_TOPIC_ARN"); topicARN != "" {
+	if topicARN := os.Getenv("CATALOG_SNS_TOPIC_ARN"); topicARN != "" {
 		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(ctx, topicARN)
 		if snsErr != nil {
 			log.Warn("SNS event notifier init failed, falling back to noop", map[string]interface{}{

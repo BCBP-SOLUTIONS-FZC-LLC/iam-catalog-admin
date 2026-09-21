@@ -10,7 +10,7 @@
 #   2. SQS queues + DLQs (catalog-orgm-q, catalog-groupmap-q)
 #   3. SNS subscriptions (topic → each queue with filter)
 #   4. Queue policies (allow SNS to publish)
-#   5. Set SNS_TOPIC_ARN in iam-catalog-admin Helm values
+#   5. Set CATALOG_SNS_TOPIC_ARN in iam-catalog-admin Helm values
 #
 # This file is *illustrative*, not applied automatically.
 # Platform Terraform owns the authoritative version of these resources.
@@ -42,7 +42,7 @@ resource "aws_sqs_queue" "catalog_orgm_q" {
   })
 }
 
-# Queue for iam-group-mapping (future — add consumer in group-mapping first)
+# Queue for iam-group-mapping (consumer implemented in group-mapping Sep-19)
 resource "aws_sqs_queue" "catalog_groupmap_dlq" {
   name                       = "catalog-groupmap-q-dlq"
   message_retention_seconds  = 345600   # 4 days
@@ -70,7 +70,7 @@ resource "aws_sns_topic_subscription" "catalog_orgm" {
   raw_message_delivery = false
 }
 
-# iam-catalog-events → catalog-groupmap-q (iam-group-mapping, future)
+# iam-catalog-events → catalog-groupmap-q (iam-group-mapping)
 resource "aws_sns_topic_subscription" "catalog_groupmap" {
   topic_arn            = aws_sns_topic.iam_catalog_events.arn
   protocol             = "sqs"
@@ -142,7 +142,7 @@ resource "aws_sqs_queue_policy" "catalog_groupmap_q" {
 # ── Outputs ───────────────────────────────────────────────────────────────
 
 output "iam_catalog_events_topic_arn" {
-  description = "Set this as SNS_TOPIC_ARN in iam-catalog-admin Helm values to activate real event publishing"
+  description = "Set this as CATALOG_SNS_TOPIC_ARN in iam-catalog-admin Helm values to activate real event publishing"
   value       = aws_sns_topic.iam_catalog_events.arn
 }
 
@@ -152,6 +152,6 @@ output "catalog_orgm_q_url" {
 }
 
 output "catalog_groupmap_q_url" {
-  description = "Set as SQS_CATALOG_GROUPMAP_QUEUE_URL in iam-group-mapping Helm values (future)"
+  description = "Set as CATALOG_SQS_QUEUE_URL in iam-group-mapping Helm values"
   value       = aws_sqs_queue.catalog_groupmap_q.url
 }

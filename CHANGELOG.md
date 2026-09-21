@@ -15,13 +15,21 @@ history (§ "Revision history").
 
 ### Added
 
+- **Floci local dev emulator** (`floci/floci:2.1.0-compat`): replaces the previous LocalStack
+  reference in `.env-example` comments. `docker-compose.yml` now includes `floci` (host port 4568)
+  and `floci-ui` (host port 4501) services; `scripts/init-floci.sh` provisions the
+  `iam-catalog-events` SNS topic, `catalog-orgm-q`/`catalog-groupmap-q` SQS queues + DLQs, and
+  both SNS→SQS subscriptions on container start. No Glue Schema Registry needed — this service
+  publishes plain CloudEvents JSON (no Glue wire format). Set the AWS vars in `.env-example` to
+  activate `SNSEventNotifier` against Floci during local dev.
+
 - **Gap-12 fix — `DepartmentCatalogChanged` event publishing:** `port.EventNotifier` interface
   (`internal/core/port/event_notifier.go`); `NoopEventNotifier` default
   (`internal/adapter/outbound/events/noop_notifier.go`); `SNSEventNotifier` real implementation
   publishing to `iam-catalog-events` SNS topic with `EventType` MessageAttribute for SQS filter
   policies (`internal/adapter/outbound/events/sns_notifier.go`). `DepartmentService.notify()`
   called after every successful CAT-1 and CAT-2 write (best-effort, fail-open). `main.go`
-  auto-selects `SNSEventNotifier` when `SNS_TOPIC_ARN` is set, else falls back to noop with a
+  auto-selects `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set, else falls back to noop with a
   warning log. Downstream consumers (`iam-org-membership` via `catalog-orgm-q`,
   `iam-group-mapping` via `catalog-groupmap-q`) drop worst-case propagation from ~11 minutes to
   <1 second once infra provisions the topic and queues. See `deploy/messaging/README.md`.

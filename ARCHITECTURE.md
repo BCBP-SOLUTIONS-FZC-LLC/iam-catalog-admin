@@ -346,7 +346,7 @@ is logged and discarded; it never causes the originating CAT-1/CAT-2 response to
   this service has no `platform-events` dependency. `SNSEventNotifier` calls `sns:Publish` directly.
 - **No Glue wire-format header** — the SNS message body is plain CloudEvents 1.0 JSON. Consumers
   must NOT call `stripGlueHeader()` on these messages.
-- **Conditional activation** — `SNSEventNotifier` is wired only when `SNS_TOPIC_ARN` is set.
+- **Conditional activation** — `SNSEventNotifier` is wired only when `CATALOG_SNS_TOPIC_ARN` is set.
   When unset, `NoopEventNotifier` is used — no SNS dependency exists at runtime.
 
 **SNS/SQS topology:**
@@ -466,8 +466,10 @@ retry-storm or a tooling bug, not expected contention (LLD §9.1).
 **Failure invariants:**
 - **CAT-FAIL-1** — Cache is advisory; Postgres is the source of truth. A cache miss or Valkey
   outage falls through, never to a wrong answer.
-- **CAT-FAIL-4** — No outbox, no SNS publisher, no SQS consumer — the entire "outbox
-  crash/redelivery/DLQ" failure class that applies elsewhere in the IAM stack does not exist here.
+- **CAT-FAIL-4** — No transactional outbox, no SQS consumer — the "outbox crash/redelivery/DLQ"
+  failure class that applies to sibling services does not exist here. `DepartmentCatalogChanged` is
+  published best-effort via `SNSEventNotifier` directly after the DB commit; a publish failure is
+  logged and discarded (cache TTL is the correctness backstop — CAT-D7).
 - **`/readyz` fails on a Valkey-only outage** (CAT-D11) even though the cache is otherwise
   advisory — a *sustained* outage, unmonitored, would otherwise silently amplify load onto
   Postgres with no external signal until it too degrades; `readyz` failing fast surfaces the
@@ -511,8 +513,10 @@ consumers** take on a call *to* this service:
 Single binary (`bin/catalog-admin-config`), one process, no second process to give a background
 job to (there is nothing here to reconcile). Distroless final stage (`Dockerfile`, non-root UID
 65532), same base-image-pinning convention as `iam-org-membership`. `docker-compose.yml` is
-local-dev-only (plain Postgres + Valkey containers, no PgBouncer/LocalStack — this service needs
-neither).
+local-dev-only: Postgres + Valkey + Floci (`floci/floci:2.1.0-compat` — SNS/SQS emulator for the
+`iam-catalog-events` topic and the `catalog-orgm-q`/`catalog-groupmap-q` queues, no Glue needed).
+No PgBouncer — `PG_BOUNCER_MODE=false` in local dev. `scripts/init-floci.sh` provisions the full
+topology on container start via Floci's ready-hook mount.
 
 ### Helm chart
 

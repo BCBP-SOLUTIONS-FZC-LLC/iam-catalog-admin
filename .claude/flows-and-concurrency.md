@@ -19,6 +19,10 @@ round-trip).
    the repository and the handler increment `catalog_admin_writes_total`. Worth knowing when
    reading this metric or its Grafana panel; treat it as a rate/trend signal, not an exact count.
 5. `cat:departments` cache key deleted (post-commit, best-effort).
+6. `DepartmentService.notify()` calls `port.EventNotifier.NotifyDepartmentChanged` (Gap-12,
+   best-effort fire-and-forget). When `CATALOG_SNS_TOPIC_ARN` is set, `SNSEventNotifier` publishes
+   a `DepartmentCatalogChanged` CloudEvent to `iam-catalog-events` — a publish error is logged and
+   discarded, never returned to the caller. When unset, `NoopEventNotifier` does nothing.
 
 ## CAT-2 — Patch department (`PATCH /operator/departments/:id`)
 
@@ -42,6 +46,8 @@ round-trip).
      `422 system_name_immutable{field:"name"}` respectively.
 5. On success: `catalog_admin_writes_total{table="departments",op="update"}` incremented,
    `cat:departments` invalidated.
+6. `DepartmentService.notify()` publishes `DepartmentCatalogChanged` (same as CAT-1 step 6 above —
+   fire-and-forget, error discarded).
 
 ## CAT-3 — Delete department (`DELETE /operator/departments/:id`)
 
@@ -126,7 +132,7 @@ never rolls back or fails the write (CAT-FAIL-1) — the 60 s TTL self-heals reg
 | CAT-FAIL-1 | This service's own cache (`cat:*`) is advisory; Postgres is the source of truth. A cache miss or Valkey outage falls through to Postgres, never to a wrong answer. |
 | CAT-FAIL-2 | A Catalog Service outage never produces an *incorrect* authorization/entitlement decision downstream — at worst a **stale** one, bounded by TTL then the 24 h stale-if-error ceiling, because every consumer treats this service's data as a cached snapshot, never a live dependency of the request path it protects. |
 | CAT-FAIL-3 | Writes are all-or-nothing per row (`RunInTx`, single-table); there is no multi-row transaction anywhere in this service's write surface, so no partial-write failure mode beyond standard Postgres transaction semantics. |
-| CAT-FAIL-4 | This service has no outbox, no SNS publisher, no SQS consumer — the entire "outbox crash/redelivery/DLQ" failure class that exists elsewhere in the IAM stack does not exist here. |
+| CAT-FAIL-4 | This service has no transactional outbox and no SQS consumer. SNS publishing is fire-and-forget (`SNSEventNotifier` calls `sns:Publish` directly after the DB commit; a publish failure is logged and discarded — cache TTL is the correctness backstop). The "outbox crash/redelivery/DLQ" failure class that applies to sibling services does not exist here. |
 
 ## Failure matrix (LLD §11.1)
 
