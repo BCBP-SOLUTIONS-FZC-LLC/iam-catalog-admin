@@ -32,10 +32,21 @@ type DepartmentService struct {
 	// successful CAT-1 or CAT-2 write so consumers can immediately clear
 	// their om:departments / gm:departments caches (Gap-12 fix).
 	notifier port.EventNotifier
+	// logger is optional. When set, cache-write failures are surfaced as
+	// WARN-level structured log lines so operators can detect a degraded
+	// write-path without waiting for cache-miss rate to spike in dashboards.
+	logger port.Logger
 }
 
 func NewDepartmentService(repo port.DepartmentRepository, cache port.Cache) *DepartmentService {
 	return &DepartmentService{repo: repo, cache: cache, cacheTTL: defaultDepartmentsCacheTTL}
+}
+
+// WithLogger injects the structured logger used to surface advisory cache
+// write failures. Safe to call with nil (no-op).
+func (s *DepartmentService) WithLogger(l port.Logger) *DepartmentService {
+	s.logger = l
+	return s
 }
 
 // WithEventNotifier injects an EventNotifier. If not called the service uses
@@ -92,7 +103,10 @@ func (s *DepartmentService) listAllCached(ctx context.Context) ([]domain.Departm
 	}
 	if s.cache != nil {
 		if raw, jerr := json.Marshal(all); jerr == nil {
-			_ = s.cache.Set(ctx, "cat:departments", raw, s.cacheTTL)
+			if setErr := s.cache.Set(ctx, "cat:departments", raw, s.cacheTTL); setErr != nil && s.logger != nil {
+				s.logger.Warn("cat:departments cache set failed — next read will fall through to Postgres",
+					map[string]interface{}{"error": setErr.Error()})
+			}
 		}
 	}
 	return all, nil
@@ -136,6 +150,12 @@ func (s *DepartmentService) Patch(ctx context.Context, id uuid.UUID, name *strin
 	}
 	if name != nil && strings.TrimSpace(*name) == "" {
 		return nil, domain.NewError(domain.ErrValidation, "name must not be empty")
+	}
+	// record_version starts at 1 in the DB (DEFAULT 1 in DDL). A zero value
+	// means the client omitted the field; rather than silently returning a
+	// misleading 409 optimistic_lock_conflict, surface a clear 400 instead.
+	if expectedVersion == 0 {
+		return nil, domain.NewError(domain.ErrValidation, "record_version is required and must be >= 1")
 	}
 	// D-7/D-9 (system dept retirement) is blocked at the DB level by
 	// chk_system_department_active — surfaces as a CHECK violation which

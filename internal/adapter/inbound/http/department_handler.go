@@ -3,11 +3,9 @@ package http
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 	"github.com/gin-gonic/gin"
@@ -114,7 +112,6 @@ func (h *DepartmentHandler) Create(c *gin.Context) {
 		HandleError(c, err)
 		return
 	}
-	metrics.WritesTotal.WithLabelValues("departments", "insert").Inc()
 	c.JSON(http.StatusCreated, departmentToResponse(d))
 }
 
@@ -149,7 +146,11 @@ func (h *DepartmentHandler) Patch(c *gin.Context) {
 	}
 	// CAT-2 (LLD §5.3): reject `code`/`is_system` in the body with
 	// 422 field_immutable — the DTO struct would silently drop them.
-	body, _ := io.ReadAll(c.Request.Body)
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		HandleError(c, domain.NewError(domain.ErrValidation, "could not read request body"))
+		return
+	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	var raw map[string]json.RawMessage
 	if len(body) > 0 {
@@ -175,13 +176,9 @@ func (h *DepartmentHandler) Patch(c *gin.Context) {
 	}
 	d, err := h.svc.Patch(c.Request.Context(), id, req.Name, req.IsActive, req.RecordVersion)
 	if err != nil {
-		if errors.Is(err, domain.ErrOptimisticLockConflict) {
-			metrics.OptimisticLockConflicts.WithLabelValues("departments").Inc()
-		}
 		HandleError(c, err)
 		return
 	}
-	metrics.WritesTotal.WithLabelValues("departments", "update").Inc()
 	c.JSON(http.StatusOK, departmentToResponse(d))
 }
 

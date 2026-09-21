@@ -35,6 +35,9 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 		HandleError(c, err)
 		return
 	}
+	// Record query start time before hitting the service so as_of reflects
+	// when the catalog data was fetched (not when the response was assembled).
+	fetchedAt := time.Now().UTC()
 	depts, err := h.depts.List(c.Request.Context(), false)
 	if err != nil {
 		HandleError(c, err)
@@ -46,7 +49,7 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, InternalDepartmentsResponse{
 		Departments: items,
-		AsOf:        time.Now().UTC().Format(time.RFC3339),
+		AsOf:        fetchedAt.Format(time.RFC3339),
 	})
 }
 

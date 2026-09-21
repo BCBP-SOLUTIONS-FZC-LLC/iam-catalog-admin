@@ -334,18 +334,19 @@ rename/retire) write. It consumes zero events.
 
 **Design: best-effort, fire-and-forget (no transactional outbox)**
 
-The notification is published directly via `aws-sdk-go-v2/service/sns` after the DB write commits,
-inside `DepartmentService.notify()` → `SNSEventNotifier.NotifyDepartmentChanged()`. A publish error
-is logged and discarded; it never causes the originating CAT-1/CAT-2 response to fail. This is an
-**advisory cache-invalidation hint**, not a durable lifecycle event:
+The notification is published via `platform-events.Publisher` (backed by `events.NewSNSPublisher`)
+after the DB write commits, inside `DepartmentService.notify()` →
+`SNSEventNotifier.NotifyDepartmentChanged()`. A publish error is logged and discarded; it never
+causes the originating CAT-1/CAT-2 response to fail. This is an **advisory cache-invalidation
+hint**, not a durable lifecycle event:
 
 - **No at-least-once guarantee** — if the service crashes between the DB commit and the SNS publish
   the event is lost. This is acceptable: the cache TTL (`cat:departments` 60s, `gm:departments`
   up to 600s) self-heals consumers within ~11 minutes.
 - **No transactional outbox** — unlike sibling services that use `platform-events`' outbox pattern,
-  this service has no `platform-events` dependency. `SNSEventNotifier` calls `sns:Publish` directly.
-- **No Glue wire-format header** — the SNS message body is plain CloudEvents 1.0 JSON. Consumers
-  must NOT call `stripGlueHeader()` on these messages.
+  this service uses `platform-events.Publisher` for SNS publishing only, not the outbox.
+- **No Glue wire-format header** — the SNS message body is a platform-events envelope JSON (no Glue
+  header). Consumers must NOT call `stripGlueHeader()` on these messages.
 - **Conditional activation** — `SNSEventNotifier` is wired only when `CATALOG_SNS_TOPIC_ARN` is set.
   When unset, `NoopEventNotifier` is used — no SNS dependency exists at runtime.
 
@@ -468,7 +469,7 @@ retry-storm or a tooling bug, not expected contention (LLD §9.1).
   outage falls through, never to a wrong answer.
 - **CAT-FAIL-4** — No transactional outbox, no SQS consumer — the "outbox crash/redelivery/DLQ"
   failure class that applies to sibling services does not exist here. `DepartmentCatalogChanged` is
-  published best-effort via `SNSEventNotifier` directly after the DB commit; a publish failure is
+  published best-effort via `platform-events.Publisher` after the DB commit; a publish failure is
   logged and discarded (cache TTL is the correctness backstop — CAT-D7).
 - **`/readyz` fails on a Valkey-only outage** (CAT-D11) even though the cache is otherwise
   advisory — a *sustained* outage, unmonitored, would otherwise silently amplify load onto
@@ -494,8 +495,8 @@ consumers** take on a call *to* this service:
 |---|---|
 | Cache is never the source of truth (CAT-FAIL-1) | Every read path falls through to Postgres on a miss/timeout/outage |
 | Every write is single-row, single-table (CAT-FAIL-3) | No multi-row transaction, no partial-write failure mode beyond standard Postgres semantics |
-| `DepartmentCatalogChanged` published best-effort after CAT-1/CAT-2 (CAT-EVT-1) | Fire-and-forget via `SNSEventNotifier`; publish error never fails the write; cache TTL is the correctness backstop (see "Event and outbox flow") |
-| No events consumed (CAT-EVT-2) | No SQS consumer, no `processed_events` table, no `platform-events` dependency |
+| `DepartmentCatalogChanged` published best-effort after CAT-1/CAT-2 (CAT-EVT-1) | Fire-and-forget via `platform-events.Publisher` (`SNSEventNotifier`); publish error never fails the write; cache TTL is the correctness backstop (see "Event and outbox flow") |
+| No events consumed (CAT-EVT-2) | No SQS consumer, no `processed_events` table. Uses `platform-events.Publisher` for SNS publishing only (no outbox, no Glue, no consumer). |
 | Department `code` is globally unique and immutable after creation (D-2/D-10) | Enforced by DB trigger (`prevent_department_code_change`), not Go |
 | Departments are never hard-deleted (D-4/OP-3) | `DELETE` always returns `405`; retirement is `is_active=false` only |
 | `plans` is PATCH-only — no create/delete API (PLAN-4) | The tier set is fixed to the `tenant_plan` ENUM |
@@ -607,13 +608,13 @@ check itself against.
 
 ## Schema lifecycle
 
-This service publishes `DepartmentCatalogChanged` as plain CloudEvents 1.0 JSON — no AWS Glue
+This service publishes `DepartmentCatalogChanged` as a platform-events envelope JSON — no AWS Glue
 Schema Registry entry, no `platform-schemagov` registration, no GlueCodec. The event contract is
 documented in `api/asyncapi.yaml` (embedded into the binary via `api/embed.go`, served at
 `GET /asyncapi.yaml`). Consumers decode the body directly as JSON without a Glue client.
 
-Schema evolution follows the CloudEvents forward-compatibility convention: consumers must tolerate
-additional properties. `change_type` (`created` / `renamed` / `retired`) is the discriminator field
+Schema evolution follows the platform-events forward-compatibility convention: consumers must
+tolerate additional properties. `change_type` (`created` / `renamed` / `retired`) is the discriminator field
 downstream consumers may use to decide how to react, though a plain cache clear on any `change_type`
 is always safe. No schema-gov gate exists for this event — a breaking change (removing a required
 field, changing a field type) requires coordinated consumer updates before the producer deploys.
@@ -718,9 +719,9 @@ LLD's own Decision Register (`docs/lld/iam-lld-catalog-admin-config-service.md` 
 Architecture diagrams live as standalone Mermaid source files under `docs/architecture/mermaid/`
 and are embedded into this document as fenced code blocks; each section above carries a
 `> Source:` link back to its `.mmd` file. Keep both in sync by hand when either changes — there is
-no automated sync script for a repo this size. (Unlike `iam-org-membership`'s `docs-sync` Makefile
-target, which syncs a checked-in AsyncAPI spec — this service also has an `api/asyncapi.yaml` but
-no Makefile target for it yet; update it manually when the event contract changes.)
+no automated sync script for a repo this size. `api/asyncapi.yaml` is embedded into the binary
+via `api/embed.go` and served unauthenticated at `GET /asyncapi.yaml`; update it manually when
+the event contract changes (no automated sync target).
 
 > Source: [`docs/architecture/README.md`](docs/architecture/README.md)
 

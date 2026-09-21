@@ -719,7 +719,7 @@ This service consumes **no** inbound events — no serialization format applies 
 
 ### 7.4 AsyncAPI / schema governance participation
 
-This service ships **no `api/asyncapi.yaml`** and is **not registered** with the `platform-schemagov` pipeline — the `DepartmentCatalogChanged` event is an advisory cache-invalidation hint, not a domain lifecycle event, and has not been submitted for formal HLD §9.4 catalogue registration (tracked as a future step per CAT-EVT-5). This is a documented gap, not an oversight. When the event is formally catalogued, an `api/asyncapi.yaml` must be created and wired into the `schema-gov` CI pipeline at that time.
+This service ships `api/asyncapi.yaml` (embedded into the binary at compile time via `api/embed.go` and served unauthenticated at `GET /asyncapi.yaml`) but is **not registered** with the `platform-schemagov` pipeline — the `DepartmentCatalogChanged` event is an advisory cache-invalidation hint, not a domain lifecycle event, and has not been submitted for formal HLD §9.4 catalogue registration (tracked as a future step per CAT-EVT-5). The spec is maintained manually; update it when the event contract changes.
 
 **Event contract (interim, pre-registration):**
 
@@ -756,9 +756,9 @@ Every write (CAT-1, CAT-2, CAT-5) is, by the same convention the source LLD alre
 
 | # | Invariant |
 |---|---|
-| CAT-EVT-1 | This service publishes `DepartmentCatalogChanged` to SNS (§7.2) when `CATALOG_SNS_TOPIC_ARN` is set. It does **not** use the transactional-outbox pattern — no outbox table, no outbox-runner worker, no `platform-events` wiring. Publish is fire-and-forget; a missed notification self-heals within the 60s cache TTL. |
+| CAT-EVT-1 | This service publishes `DepartmentCatalogChanged` to SNS (§7.2) when `CATALOG_SNS_TOPIC_ARN` is set via `platform-events.Publisher` (`events.NewSNSPublisher` + `config.LoadSNS()`). No transactional outbox — publish is fire-and-forget; a missed notification self-heals within the 60s cache TTL. |
 | CAT-EVT-2 | This service consumes **no** SQS events and therefore requires **no** `processed_events` dedup ledger and no SQS consumer process. |
-| CAT-EVT-3 | This service is **not** registered with `platform-schemagov` and ships no `asyncapi.yaml` — an explicit, documented exemption (§7.4), not an omission. |
+| CAT-EVT-3 | This service ships `api/asyncapi.yaml` (embedded in the binary, served at `GET /asyncapi.yaml`) but is **not** registered with `platform-schemagov` — an explicit, documented exemption (§7.4), not an omission. |
 | CAT-EVT-4 | Write visibility to consumers is primarily governed by cache TTL (§6). When `CATALOG_SNS_TOPIC_ARN` is set, `DepartmentCatalogChanged` provides a sub-TTL hint that allows consumers to clear their caches immediately — but this is advisory only, not a delivery guarantee. |
 | CAT-EVT-5 | Any additional event type introduced here must re-enter the normal `schema-gov` pipeline and receive an HLD §9.4 catalogue entry — no ad hoc event type may bypass that governance. |
 

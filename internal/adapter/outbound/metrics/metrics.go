@@ -8,8 +8,10 @@
 // LLD §11.2 metrics — exact status code and a real bucketed histogram, not
 // status_class/generic le buckets.
 //
-// Required labels (service, environment) are injected as ConstLabels via
-// Register so instrumentation code cannot omit or misspell them.
+// Required labels (domain, service, environment) are injected as ConstLabels via
+// Register so instrumentation code cannot omit or misspell them. The domain label
+// ("iam") enables cross-domain PromQL filtering even for Tier 3 metrics whose
+// domain is also encoded in the metric name prefix.
 //
 // Backward compatibility: the deprecated catalog_admin_* series are emitted in
 // parallel during the sunset period. Remove the Deprecated* vars and their
@@ -183,17 +185,17 @@ func build(constLabels prometheus.Labels) {
 	)
 }
 
-// legacyConstLabels returns a copy of constLabels with the "environment" key
-// stripped. The deprecated catalog_admin_* series preserve their original label
-// set so existing Prometheus queries without an environment selector continue to
-// work during the sunset window without a label cardinality change.
+// legacyConstLabels returns a copy of constLabels with "environment" and "domain"
+// stripped. The deprecated catalog_admin_* series preserve their original label set
+// ({service, version}) so existing Prometheus queries without environment/domain
+// selectors continue to work during the sunset window without a cardinality change.
 func legacyConstLabels(constLabels prometheus.Labels) prometheus.Labels {
 	if len(constLabels) == 0 {
 		return constLabels
 	}
 	out := make(prometheus.Labels, len(constLabels))
 	for k, v := range constLabels {
-		if k != "environment" {
+		if k != "environment" && k != "domain" {
 			out[k] = v
 		}
 	}
@@ -207,11 +209,12 @@ func init() {
 var registerOnce sync.Once
 
 // Register (re)builds this package's collectors with constLabels and installs
-// them on reg. constLabels must include at minimum "service" and "environment"
-// (Enterprise Platform Observability Standard Tier 3 required labels) so that
-// these iam_catalog_admin_* collectors carry the same base labels as
-// gincommon's own http_requests_total/etc. Pass gincommon.MetricsRegisterer()
-// and a merged map of gincommon.MetricsConstLabels() + {"environment": appEnv}.
+// them on reg. constLabels must include at minimum "domain", "service", and
+// "environment" (Enterprise Platform Observability Standard Tier 3 required
+// labels) so that these iam_catalog_admin_* collectors carry the same base
+// labels as gincommon's own http_requests_total/etc. Pass
+// gincommon.MetricsRegisterer() and a merged map of
+// gincommon.MetricsConstLabels() + {"domain": "iam", "environment": appEnv}.
 //
 // Idempotent via sync.Once: the first caller wins. Needed because the e2e test
 // suite builds a fresh RouterConfig per test via the same composition-root call

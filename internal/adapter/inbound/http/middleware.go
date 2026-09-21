@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 
@@ -32,8 +31,8 @@ type Logger interface {
 }
 
 // pkgLogger is nil until SetLogger is called (e.g. from main.go); nil means
-// "fall back to stdlib log" so package tests that never call SetLogger
-// still see output somewhere instead of silently discarding it.
+// the unhandled-500 log line is silently dropped — all output must go
+// through platform-gincommon, never stdlib log.
 var pkgLogger Logger
 
 // SetLogger installs the structured logger used by this package's own
@@ -236,8 +235,6 @@ func HandleError(c *gin.Context, err error) {
 			fields["trace_id"] = tid
 		}
 		pkgLogger.Error("unhandled 500 error", fields)
-	} else {
-		log.Printf("[DEBUG] unhandled 500 error type=%T value=%v", err, err)
 	}
 	er := newErrorResponse(c, "internal_error", "an unexpected error occurred")
 	er.Status = http.StatusInternalServerError

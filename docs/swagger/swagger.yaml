@@ -146,7 +146,7 @@ definitions:
           $ref: '#/definitions/http.PlanResponse'
         type: array
     type: object
-host: localhost:8080
+host: localhost:8081
 info:
   contact:
     email: sharmila.dayalan@bcbpsolutions.com

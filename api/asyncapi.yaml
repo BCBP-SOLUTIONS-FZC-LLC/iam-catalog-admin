@@ -30,16 +30,16 @@ info:
     - **Fire-and-forget** — a publish error is logged but never fails the
       originating CAT-1/CAT-2 write. The cache TTL is the correctness
       backstop; a missed delivery self-heals within 60 seconds.
-    - **No transactional outbox** — unlike every other IAM service that
-      publishes events, this service does not use the `platform-events`
-      transactional-outbox pattern. The notification is published directly
-      via `aws-sdk-go-v2/service/sns` after the DB write commits.
+    - **No transactional outbox** — this service does not use the
+      `platform-events` transactional-outbox pattern. The notification is
+      published directly via `platform-events.Publisher` (backed by SNS)
+      after the DB write commits.
     - **No at-least-once guarantee** — if the service crashes between the
       DB commit and the SNS publish, the event is lost. This is acceptable
       because the cache TTL recovers the consumer within 60 seconds.
     - **No Glue wire-format header** — the SNS message body is plain
-      CloudEvents 1.0 JSON, not Glue-encoded. Consumers do not need a
-      Glue client to decode it.
+      platform-events envelope JSON, not Glue-encoded. Consumers do not
+      need a Glue client to decode it.
 
     ## SNS / SQS topology
 
@@ -151,10 +151,14 @@ operations:
       any `change_type`.
 
       Processing order in `SNSEventNotifier`:
-        1. Build CloudEvents 1.0 JSON envelope with a fresh UUID `id`.
-        2. Add `EventType: DepartmentCatalogChanged` SNS MessageAttribute
-           (required for SQS filter policies on downstream queues).
-        3. Call `sns:Publish` — fail-open on error (error returned to
+        1. Build a `platform-events.Envelope` with a fresh UUID v7 `id` via
+           `events.NewEnvelope` (SystemTenant, subject=departments,
+           specversion=1.0).
+        2. The `platform-events` SNS publisher sets the `EventType:
+           DepartmentCatalogChanged` MessageAttribute automatically
+           (configured at publisher construction; required for SQS filter
+           policies on downstream queues).
+        3. Call `publisher.Publish` — fail-open on error (error returned to
            `DepartmentService.notify()`, which discards it).
     messages:
       - $ref: "#/channels/iam-catalog-events/messages/DepartmentCatalogChanged"
@@ -189,7 +193,7 @@ components:
   messageTraits:
     cloudEventsJsonEnvelope:
       description: |
-        Message body is a CloudEvents 1.0 JSON envelope — plain UTF-8 JSON,
+        Message body is a `platform-events.Envelope` — plain UTF-8 JSON,
         no AWS Glue Schema Registry wire-format header, no compression.
         Consumers decode the body directly as JSON without a Glue client.
         This differs from sibling services (e.g. iam-org-membership) that
@@ -214,12 +218,11 @@ components:
         - name: DepartmentRetiredExample
           summary: An operator retired the ENGINEERING department.
           payload:
-            id: "550e8400-e29b-41d4-a716-446655440000"
+            id: "019432de-2d5b-7000-8000-ef1234567890"
             type: "DepartmentCatalogChanged"
             source: "iam-catalog-admin"
             specversion: "1.0"
-            datacontenttype: "application/json"
-            time: "2026-09-16T10:30:00Z"
+            time: "2026-09-16T10:30:00.000000000Z"
             subject: "departments"
             data:
               department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
@@ -228,12 +231,11 @@ components:
         - name: DepartmentCreatedExample
           summary: An operator added a new department to the catalog.
           payload:
-            id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+            id: "019432de-2d5b-7001-8000-123456789abc"
             type: "DepartmentCatalogChanged"
             source: "iam-catalog-admin"
             specversion: "1.0"
-            datacontenttype: "application/json"
-            time: "2026-09-16T11:00:00Z"
+            time: "2026-09-16T11:00:00.000000000Z"
             subject: "departments"
             data:
               department_id: "a1b2c3d4-e5f6-7890-abcd-123456789abc"
@@ -242,12 +244,11 @@ components:
         - name: DepartmentRenamedExample
           summary: An operator renamed an existing department.
           payload:
-            id: "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+            id: "019432de-2d5b-7002-8000-e07fc1f90ae7"
             type: "DepartmentCatalogChanged"
             source: "iam-catalog-admin"
             specversion: "1.0"
-            datacontenttype: "application/json"
-            time: "2026-09-16T12:00:00Z"
+            time: "2026-09-16T12:00:00.000000000Z"
             subject: "departments"
             data:
               department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
@@ -258,7 +259,7 @@ components:
     DepartmentCatalogChangedPayload:
       type: object
       description: >-
-        CloudEvents 1.0 envelope published by iam-catalog-admin to
+        `platform-events.Envelope` published by iam-catalog-admin to
         iam-catalog-events. Consumers only need to read `type` to confirm
         event type and then clear their department caches — the `data` payload
         provides additional context (which department changed and how) but is
@@ -268,7 +269,6 @@ components:
         - type
         - source
         - specversion
-        - datacontenttype
         - time
         - subject
         - data
@@ -277,18 +277,18 @@ components:
           type: string
           format: uuid
           description: >-
-            UUID v4 uniquely identifying this event occurrence, generated by
-            `SNSEventNotifier` at publish time via `uuid.New()`. Not used
-            for consumer-side idempotency (this event does not require
+            UUID v7 uniquely identifying this event occurrence, generated by
+            `platform-events.NewEnvelope` at publish time. Not used for
+            consumer-side idempotency (this event does not require
             exactly-once processing — clearing a cache twice is always safe).
-          examples: ["550e8400-e29b-41d4-a716-446655440000"]
+          examples: ["019432de-2d5b-7000-8000-123456789abc"]
         type:
           type: string
           const: DepartmentCatalogChanged
           description: >-
-            CloudEvents event type discriminator. Always
-            `DepartmentCatalogChanged` — also set as the SNS MessageAttribute
-            `EventType` so SQS filter policies can route selectively.
+            Event type discriminator. Always `DepartmentCatalogChanged` —
+            also set as the SNS MessageAttribute `EventType` so SQS filter
+            policies can route selectively.
         source:
           type: string
           const: iam-catalog-admin
@@ -296,29 +296,26 @@ components:
         specversion:
           type: string
           const: "1.0"
-          description: CloudEvents specification version.
-        datacontenttype:
-          type: string
-          const: application/json
-          description: MIME type of the `data` field.
+          description: >-
+            Platform-events schema version (maps to CloudEvents specversion).
+            Set to "1.0" by all messages from this service.
         time:
           type: string
           format: date-time
           description: >-
-            UTC time the envelope was created, formatted as RFC 3339.
-            Set by `SNSEventNotifier` at the moment of publish, not at the
-            moment the DB write committed — the two are typically within
-            milliseconds of each other.
-          examples: ["2026-09-16T10:30:00Z"]
+            UTC time the envelope was created, formatted as RFC 3339Nano.
+            Set by `platform-events.NewEnvelope` at the moment of publish,
+            not at the moment the DB write committed — the two are typically
+            within milliseconds of each other.
+          examples: ["2026-09-16T10:30:00.123456789Z"]
         subject:
           type: string
           const: departments
           description: >-
-            CloudEvents subject — always `departments` for this event type,
-            identifying the resource category that changed.
+            Platform-events subject — always `departments` for this event
+            type, identifying the resource category that changed.
         data:
           $ref: "#/components/schemas/DepartmentCatalogChangedData"
-      additionalProperties: false
 
     DepartmentCatalogChangedData:
       type: object

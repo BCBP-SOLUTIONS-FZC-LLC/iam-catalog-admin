@@ -391,13 +391,15 @@ func TestPatchPlan_UppercaseCode_Returns404(t *testing.T) {
 }
 
 // Scenario CA5-OL-02: record_version=0 when seeded version is ≥1 → 409
-func TestPatchPlan_VersionZero_Returns409(t *testing.T) {
+func TestPatchPlan_VersionZero_Returns400Validation(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
+	// record_version=0 means the client omitted it; service returns 400
+	// validation_error, not 409 optimistic_lock_conflict.
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": "X", "record_version": 0})
-	require.Equal(t, http.StatusConflict, status, string(raw))
-	assert.Equal(t, "optimistic_lock_conflict", decodeMap(t, raw)["code"])
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
 }
 
 // Scenario CA5-OL-03: correct record_version → 200 with version incremented
@@ -509,11 +511,12 @@ func TestPatchPlan_ConcurrentSameVersion_ExactlyOneWins(t *testing.T) {
 }
 
 // Scenario CA-BL-02: record_version missing from plan PATCH body → decoded as 0 → 409 (not 400)
-func TestPatchPlan_MissingRecordVersion_Returns409NotBadRequest(t *testing.T) {
+func TestPatchPlan_MissingRecordVersion_Returns400Validation(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
+	// Omitting record_version → 0 from JSON binding → 400 validation_error.
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": "No Version"}) // record_version absent → 0
-	require.Equal(t, http.StatusConflict, status, string(raw))
-	assert.Equal(t, "optimistic_lock_conflict", decodeMap(t, raw)["code"])
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
 }

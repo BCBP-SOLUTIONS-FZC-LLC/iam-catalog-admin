@@ -54,7 +54,7 @@ dependency-direction ruleset CI checks on every PR.
 
 ## API overview
 
-**9 active endpoints** across three route prefixes. Source of truth: `internal/adapter/inbound/http/router.go`; the generated REST contract is `docs/swagger/swagger.yaml` (`make swag`), not hand-authored. This service's own `CAT-*` ID space has had no retirements yet — see [VERSIONING.md](VERSIONING.md) for what happens once one does.
+**10 active API endpoints** (CAT-1 through CAT-I2) across three route prefixes, plus two unauthenticated infra routes (`GET /asyncapi` — interactive HTML viewer, `GET /asyncapi.yaml` — raw event contract) that are served independently of the Swagger docs gate. Source of truth: `internal/adapter/inbound/http/router.go`; the generated REST contract is `docs/swagger/swagger.yaml` (`make swag`), not hand-authored. This service's own `CAT-*` ID space has had no retirements yet — see [VERSIONING.md](VERSIONING.md) for what happens once one does.
 
 **Middleware chain:** `ProtectedMiddlewares` (gateway identity headers) → `IdentityBridgeMiddleware` (role parse) → a route-group role gate (`RequireOperatorRole`/`RequireSystemRole`, where applicable) → an in-handler defense-in-depth re-check before any business logic runs. The service trusts gateway-injected headers (`x-user-id`, `x-tenant-id`, `x-tenant-roles`) under mesh mTLS — no JWT parsing.
 
@@ -198,10 +198,12 @@ trigger-blocked, defense in depth). Advisory-only Valkey cache (`cat:departments
 |---|---|---|
 | `platform-gincommon` | v1.3.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics |
 | `platform-pgcommon` | v1.3.0 | pgx/v5 pool, migrations, structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
+| `platform-events` | v1.4.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()` (no outbox, no Glue, no SQS consumer) |
 
-**Not used, deliberately:** `platform-events` (no transactional outbox, no Glue codec — SNS
-publishing is done directly via `aws-sdk-go-v2/service/sns`, not via the platform outbox pattern).
-No SQS consumer anywhere in this service.
+**Direct dependency: `platform-events` v1.4.0** — SNS publishing goes through
+`platform-events.Publisher` (`events.NewSNSPublisher`). No transactional outbox, no Glue codec,
+no SQS consumer. `aws-sdk-go-v2` is an **indirect** dependency (transitive through
+platform-events, not imported directly).
 
 ---
 
@@ -326,8 +328,14 @@ Interactive Swagger UI (custom BCBP theme) is served at `/swagger/*any`.
 open http://localhost:8081/swagger/index.html
 ```
 
-`DOCS_ENABLED`/`DOCS_AUTH_TOKEN` gate the docs surface in production (constant-time bearer-token
-check); it is always mounted outside production.
+`DOCS_ENABLED`/`DOCS_AUTH_TOKEN` gate the Swagger UI (`/swagger/*any`) in production. The
+`/asyncapi` (interactive HTML viewer) and `/asyncapi.yaml` (raw YAML) routes are **not** gated —
+they are served unauthenticated at all times, like `/healthz` and `/readyz`.
+
+```bash
+open http://localhost:8081/asyncapi        # interactive event catalog
+open http://localhost:8081/asyncapi.yaml   # raw AsyncAPI 3.0 YAML
+```
 
 ---
 

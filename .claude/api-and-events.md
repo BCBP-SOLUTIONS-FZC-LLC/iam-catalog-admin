@@ -43,19 +43,23 @@ overridden to return the standard JSON error envelope (`405 method_not_allowed`)
 header preserved. This is the same wire shape CAT-3 (below) uses, just with a wider trigger
 surface — any route hit with a disallowed verb, not only `DELETE /operator/departments/:id`.
 
-**Key endpoints (9 total):**
+**Key endpoints (10 active API + 4 infra):**
 
 | ID | Method | Path | Auth | Notes |
 |---|---|---|---|---|
 | CAT-1 | `POST` | `/operator/departments` | `platform_operator` | Create a department. `code`/`name` required; `is_system` optional (default `false`). |
-| CAT-2 | `PATCH` | `/operator/departments/:id` | `platform_operator` | Rename and/or retire (`name`/`is_active`); `code`/`is_system` rejected in the body with `422 field_immutable`. Optimistic-locked on `record_version`. |
+| CAT-2 | `PATCH` | `/operator/departments/:id` | `platform_operator` | Rename and/or retire (`name`/`is_active`); `code`/`is_system` rejected in the body with `422 field_immutable`. Optimistic-locked on `record_version` (must be ≥ 1; `0` returns `400 validation_error`). |
 | CAT-3 | `DELETE` | `/operator/departments/:id` | `platform_operator` | **Always `405`** — hard delete is blocked forever; retire via CAT-2 `is_active=false` instead (D-4/OP-3). |
 | CAT-4 | `GET` | `/operator/plans` / `/operator/plans/:code` | `platform_operator` | List or single-tier read. `:code` must be `starter`/`pro`/`enterprise`, else `404 plan_not_found`. |
-| CAT-5 | `PATCH` | `/operator/plans/:code` | `platform_operator` | PATCH-only (PLAN-4) — no create/delete, the tier set is fixed to the `tenant_plan` ENUM. Optimistic-locked on `record_version`. |
+| CAT-5 | `PATCH` | `/operator/plans/:code` | `platform_operator` | PATCH-only (PLAN-4) — no create/delete, the tier set is fixed to the `tenant_plan` ENUM. Optimistic-locked on `record_version` (must be ≥ 1). |
 | CAT-6 | `GET` | `/departments` | any authenticated caller | Public catalog listing. `?active_only=true` filters in-memory after the cache read. |
 | CAT-7 | `GET` | `/departments/:id` | any authenticated caller | Public single-department read. Not cache-fronted. |
 | CAT-I1 | `GET` | `/internal/departments` | mesh-only (`iam-system`) | Bulk read for Core's `om:departments` / Group Mapping's `gm:departments` cache population. |
 | CAT-I2 | `GET` | `/internal/plans` | mesh-only (`iam-system`) | Bulk read for Core's `om:plans` cache population. |
+| — | `GET` | `/asyncapi` | none (infra) | BCBP-themed interactive HTML event catalog viewer (`asyncapi_handler.go`). Not gated by `DOCS_ENABLED`. |
+| — | `GET` | `/asyncapi.yaml` | none (infra) | Raw embedded AsyncAPI 3.0 YAML contract. Not gated by `DOCS_ENABLED`. |
+| — | `GET` | `/healthz` | none (infra) | Liveness probe — always `200 {"status":"ok"}`. |
+| — | `GET` | `/readyz` | none (infra) | Readiness — Postgres + Valkey both checked; `503` if either fails. |
 
 Both internal endpoints are **read-only, side-effect-free, and idempotent** by construction — no
 ordering, retry, or idempotency-key concern on either.
@@ -222,7 +226,7 @@ SQS filter policy on both queues matches `MessageAttribute["EventType"] = "Depar
 ## Inbound — None
 
 - **No inbound SQS consumers.** This service has nothing tenant-scoped to scrub — no `TenantOffboarded`-style subscription, no `processed_events` table.
-- **`api/asyncapi.yaml`** documents the `DepartmentCatalogChanged` event contract (embedded into the binary via `api/embed.go`, served at `GET /asyncapi.yaml`). Not registered with `platform-schemagov` — the event is a best-effort cache-invalidation signal, not a formal lifecycle event. If it ever needs governance (schema-gov registration, Glue codec), that must be added explicitly.
+- **`api/asyncapi.yaml`** documents the `DepartmentCatalogChanged` event contract (embedded into the binary via `api/embed.go`). Served at two infra routes: `GET /asyncapi.yaml` (raw YAML) and `GET /asyncapi` (BCBP-themed interactive HTML viewer rendered by `asyncapi_handler.go` using `go.yaml.in/yaml/v3`). Not registered with `platform-schemagov` — the event is a best-effort cache-invalidation signal, not a formal lifecycle event. If it ever needs governance (schema-gov registration, Glue codec), that must be added explicitly.
 - **No AWS Glue Schema Registry** — this service publishes plain CloudEvents 1.0 JSON with no Glue header. Consumers must **not** use `stripGlueHeader()` on messages from this topic.
 
 **Audit:** every write (CAT-1/CAT-2/CAT-5) is audit-relevant by the same convention the platform

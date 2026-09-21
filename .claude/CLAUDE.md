@@ -27,8 +27,9 @@ dropped entirely (LLD §12).
 transactional outbox, no SQS consumer, no RLS/tenant-context GUC (neither table has a `tenant_id`),
 no PII. Writes are rare and operator-driven; reads are cached and always allowed to be briefly stale
 (LLD §8, §11). A successful department write (CAT-1/CAT-2) publishes a `DepartmentCatalogChanged`
-event best-effort to `iam-catalog-events` (SNS) via `SNSEventNotifier` — no outbox, no Glue codec,
-plain CloudEvents JSON. When `CATALOG_SNS_TOPIC_ARN` is unset, `NoopEventNotifier` is used.
+event best-effort to `iam-catalog-events` (SNS) via `platform-events.Publisher` (backed by
+`SNSEventNotifier`) — no outbox, no Glue codec, platform-events envelope JSON. When
+`CATALOG_SNS_TOPIC_ARN` is unset, `NoopEventNotifier` is used.
 
 **Does NOT own:** the per-tenant feature-flag override delta (Core owns it), any tenant data, any
 event/audit trail beyond structured request logging (LLD §10.7/CAT-D10 — no Audit Log Service
@@ -137,7 +138,8 @@ iam-catalog-admin/
 │   │   │   ├── department_repository.go
 │   │   │   ├── plan_repository.go
 │   │   │   ├── cache.go               # Cache — advisory-only (CAT-FAIL-1); nil is a valid config
-│   │   │   └── event_notifier.go      # EventNotifier — DepartmentChangeType (Gap-12)
+│   │   │   ├── event_notifier.go      # EventNotifier — DepartmentChangeType (Gap-12)
+│   │   │   └── logger.go              # Logger interface for service-layer advisory WARN logging
 │   │   └── service/                   # use cases
 │   │       ├── department_service.go  # CAT-1/2/3/6/7 + CAT-I1's listing half; cat:departments cache
 │   │       └── plan_service.go        # CAT-4/5 + CAT-I2's listing half; cat:plans cache
@@ -147,6 +149,7 @@ iam-catalog-admin/
 │       │       ├── department_handler.go  # CAT-1/2/3/6/7
 │       │       ├── plan_handler.go        # CAT-4/5
 │       │       ├── internal_handler.go    # CAT-I1/I2 — mesh-only bulk reads
+│       │       ├── asyncapi_handler.go    # GET /asyncapi — BCBP-themed HTML event catalog viewer
 │       │       ├── router.go              # single source of truth for routes/middleware (LLD-aligned)
 │       │       ├── middleware.go          # IdentityBridgeMiddleware, RequireOperatorRole,
 │       │       │                          #   RequireSystemRole, RequireJSONContentType,
@@ -171,7 +174,7 @@ iam-catalog-admin/
 │           └── events/                # SNS event publishing (Gap-12)
 │               ├── noop_notifier.go   # NoopEventNotifier — default when CATALOG_SNS_TOPIC_ARN unset
 │               ├── sns_notifier.go    # SNSEventNotifier — publishes DepartmentCatalogChanged to
-│               │                      #   iam-catalog-events; plain CloudEvents JSON, no Glue header
+│               │                      #   iam-catalog-events via platform-events.Publisher; no Glue header
 │               └── sns_notifier_test.go
 ├── pkg/
 │   └── requestctx/
@@ -185,8 +188,9 @@ iam-catalog-admin/
 │   └── lld/
 │       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.35)
 ├── api/
-│   ├── asyncapi.yaml                  # DepartmentCatalogChanged event contract (CloudEvents 1.0)
-│   └── embed.go                       # embeds asyncapi.yaml into the binary; served at GET /asyncapi.yaml
+│   ├── asyncapi.yaml                  # DepartmentCatalogChanged event contract (platform-events envelope)
+│   └── embed.go                       # embeds asyncapi.yaml; served at GET /asyncapi.yaml (raw YAML)
+│                                      #   and GET /asyncapi (HTML viewer via asyncapi_handler.go)
 ├── scripts/                           # local dev + build tooling only
 │   ├── init-floci.sh                  # Floci ready-hook — provisions iam-catalog-events SNS topic,
 │   │                                  #   catalog-orgm-q / catalog-groupmap-q SQS queues + DLQs
@@ -219,7 +223,8 @@ iam-catalog-admin/
 ```go
 require (
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.3.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon   v1.3.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon  v1.3.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events    v1.4.0
 )
 ```
 
@@ -230,10 +235,11 @@ require (
   `IsConnectionException`/`IsInsufficientResources`/`IsPgError` helpers,
   `pgmetrics.InitWithRegisterer`, `Config.Tracer` via `NewOTelTracer`.
 
-**Not a dependency:** `platform-events` (no transactional outbox — SNS is published directly via
-`aws-sdk-go-v2/service/sns`, not via the platform outbox pattern; no Glue codec; no SQS consumer),
-`iam-keycloakclient`. AWS SDK v2 (`aws-sdk-go-v2/config` + `aws-sdk-go-v2/service/sns`) is a
-**direct** dependency for Gap-12's `SNSEventNotifier`.
+**Direct dependency: `platform-events` v1.4.0** — SNS publishing goes through
+`platform-events.Publisher` (`events.NewSNSPublisher`); no transactional outbox, no Glue codec,
+no SQS consumer. `aws-sdk-go-v2` and its sub-modules (`aws-sdk-go-v2/service/sns`,
+`aws-sdk-go-v2/service/sqs`) are **indirect** dependencies (transitive through platform-events).
+`iam-keycloakclient` is not a dependency.
 
 ### Dependency rules (enforced in CI via `go-arch-lint`, see `.go-arch-lint.yml`)
 
@@ -265,9 +271,9 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingFromEnv()`
   always, `ObservabilityMiddlewares` primed before `catmetrics.Register` /
   `pgmetrics.InitWithRegisterer`, `pgCfg.Tracer = NewOTelTracer`. EventNotifier wiring:
-  `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set (AWS SDK v2 credential chain —
-  `AWS_ENDPOINT_URL` routes to Floci in local dev), else `NoopEventNotifier`; init failures fall
-  back to noop with a warning log. Shutdown order: HTTP `Shutdown` → metrics server `Shutdown` →
+  `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set (platform-events `NewSNSPublisher`
+  via `config.LoadSNS()` — `AWS_REGION` + `AWS_ENDPOINT_URL` routes to Floci in local dev),
+  else `NoopEventNotifier`; init failures fall back to noop with a warning log. Shutdown order: HTTP `Shutdown` → metrics server `Shutdown` →
   `cancelBackground` → `shutdownTracing` → `gincommon.Shutdown` — no outbox/SQS-consumer drain
   step (no outbox, no in-process SQS consumer; SNS publish completes inside the HTTP request).
 - **`internal/adapter/inbound/http/router.go`** — single source of truth for every route,
@@ -285,19 +291,20 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   two-aggregate error catalogue.
 - **`internal/core/service/department_service.go`** — `List` serves both CAT-6 (public,
   `active_only` filtering applied **in-memory after** the cache read) and CAT-I1 (internal bulk,
-  `activeOnly=false`) off the **same** `cat:departments` cache entry. `Patch` translates two
-  distinct Postgres CHECK-violation constraint names
-  (`chk_system_department_active` → `system_department_cannot_be_retired`,
-  `chk_system_department_name_immutable` → `system_name_immutable`) into domain errors via
-  `pgcommon.IsCheckViolation`/`ConstraintName` — never a raw-message substring search.
-  `DeleteBlocked` unconditionally returns `405 method_not_allowed` (CAT-3) — departments are
-  **never** physically deletable, retire via `is_active=false` instead.
-- **`internal/core/service/plan_service.go`** — `Patch` mirrors every DB-level `CHECK` constraint
-  at the service layer (non-negative limits, `custom_branding` enum) so violations surface as
-  `400 validation_error` rather than a raw constraint error. `feature_set` values must be scalars
-  (string/bool/number/nil) — a nested object/array returns `400 invalid_feature_value` with the
-  offending `key`. Never reads or writes `tenants.feature_flags` — the per-tenant override merge
-  happens exclusively in Core at I-8 read time (PLAN-6).
+  `activeOnly=false`) off the **same** `cat:departments` cache entry. `Patch` validates
+  `record_version >= 1` (zero → `400 validation_error`); translates two distinct Postgres
+  CHECK-violation constraint names (`chk_system_department_active` →
+  `system_department_cannot_be_retired`, `chk_system_department_name_immutable` →
+  `system_name_immutable`) into domain errors via `pgcommon.IsCheckViolation`/`ConstraintName`.
+  `DeleteBlocked` unconditionally returns `405 method_not_allowed` (CAT-3). `WithLogger(port.Logger)`
+  injects the service-layer logger for WARN-level cache `Set` failure surfacing.
+- **`internal/core/service/plan_service.go`** — `Patch` validates `record_version >= 1` (zero →
+  `400 validation_error`); mirrors every DB-level `CHECK` constraint at the service layer
+  (non-negative limits, `custom_branding` enum) so violations surface as `400 validation_error`
+  rather than a raw constraint error. `feature_set` values must be scalars (string/bool/number/nil)
+  — a nested object/array returns `400 invalid_feature_value` with the offending `key`. Never reads
+  or writes `tenants.feature_flags` — per-tenant override merge happens exclusively in Core at I-8
+  read time (PLAN-6). `WithLogger(port.Logger)` injects the service-layer logger.
 - **`internal/adapter/inbound/http/plan_handler.go`** — `Patch`'s `parseLimit` distinguishes three
   JSON states for `workflow_template_limit`/`tender_limit` via `json.RawMessage`: field absent (no
   `**int` at all → no `SET` clause), explicit `null` (`**int` → `nil *int` → `NULL` in DB =
@@ -354,12 +361,14 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   `sync.Once` — needed because `test/e2e` builds a fresh `RouterConfig` per test via the same
   composition-root call path.
 - **`internal/adapter/outbound/events/sns_notifier.go`** — `SNSEventNotifier` publishes a
-  `DepartmentCatalogChanged` CloudEvents 1.0 JSON envelope to `iam-catalog-events` after every
-  successful CAT-1/CAT-2 write. Uses `aws-sdk-go-v2/service/sns` directly (no outbox, no Glue).
-  `NotifyDepartmentChanged` sets the `EventType` MessageAttribute (required by the SQS filter
-  policy on both downstream queues). `snsPublisher` is an extracted interface for unit-test
-  injection. `NewSNSEventNotifier` uses `awsconfig.LoadDefaultConfig` — env vars (`AWS_ENDPOINT_URL`
-  for Floci, `AWS_REGION`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`) or IRSA in Kubernetes.
+  `DepartmentCatalogChanged` platform-events envelope to `iam-catalog-events` after every
+  successful CAT-1/CAT-2 write. Uses `platform-events.Publisher` (`events.NewSNSPublisher`
+  via `config.LoadSNS()`) — no outbox, no Glue. `EventType` MessageAttribute (required by the
+  SQS filter policy on both downstream queues) is set at publisher construction via
+  `events.WithAttributes`. `publisher` (`events.Publisher`) is injected for unit tests via
+  `newSNSEventNotifierWithPublisher` (uses `mock.Publisher`). AWS credentials resolved via
+  platform-events' internal `awsconfig.LoadDefaultConfig` chain — `AWS_ENDPOINT_URL` routes
+  to Floci in local dev; IRSA in Kubernetes.
 - **`internal/adapter/outbound/events/noop_notifier.go`** — `NoopEventNotifier` satisfies
   `port.EventNotifier` with a no-op. Default when `CATALOG_SNS_TOPIC_ARN` is unset — no AWS
   dependency exists at runtime; writes succeed and consumers propagate via TTL only.

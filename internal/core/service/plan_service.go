@@ -24,10 +24,21 @@ type PlanService struct {
 	repo     port.PlanRepository
 	cache    port.Cache
 	cacheTTL time.Duration
+	// logger is optional. When set, cache-write failures are surfaced as
+	// WARN-level structured log lines so operators can detect a degraded
+	// write-path without waiting for cache-miss rate to spike in dashboards.
+	logger port.Logger
 }
 
 func NewPlanService(repo port.PlanRepository, cache port.Cache) *PlanService {
 	return &PlanService{repo: repo, cache: cache, cacheTTL: defaultPlansCacheTTL}
+}
+
+// WithLogger injects the structured logger used to surface advisory cache
+// write failures. Safe to call with nil (no-op).
+func (s *PlanService) WithLogger(l port.Logger) *PlanService {
+	s.logger = l
+	return s
 }
 
 // WithCacheTTL overrides the cat:plans TTL (default 60s, see
@@ -56,7 +67,10 @@ func (s *PlanService) List(ctx context.Context) ([]domain.Plan, error) {
 	}
 	if s.cache != nil {
 		if raw, jerr := json.Marshal(all); jerr == nil {
-			_ = s.cache.Set(ctx, "cat:plans", raw, s.cacheTTL)
+			if setErr := s.cache.Set(ctx, "cat:plans", raw, s.cacheTTL); setErr != nil && s.logger != nil {
+				s.logger.Warn("cat:plans cache set failed — next read will fall through to Postgres",
+					map[string]interface{}{"error": setErr.Error()})
+			}
 		}
 	}
 	return all, nil
@@ -124,6 +138,12 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 			return nil, domain.NewError(domain.ErrInvalidFeatureValue, "feature_set values must be scalars").
 				WithDetails(map[string]any{"key": k})
 		}
+	}
+	// record_version starts at 1 in the DB (DEFAULT 1 in DDL). A zero value
+	// means the client omitted the field; surface a clear 400 instead of a
+	// misleading 409 optimistic_lock_conflict.
+	if patch.RecordVersion == 0 {
+		return nil, domain.NewError(domain.ErrValidation, "record_version is required and must be >= 1")
 	}
 	p, err := s.repo.Update(ctx, code, patch)
 	if err != nil {

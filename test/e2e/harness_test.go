@@ -116,7 +116,8 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 			}
 			return nil
 		}),
-		Cache: cache,
+		Cache:        cache,
+		AsyncAPISpec: []byte("asyncapi: 3.0.0\n"), // minimal stub — e2e tests don't assert on spec content
 	})
 
 	server := httptest.NewServer(router.Handler())

@@ -15,7 +15,6 @@ exclude:
   - test
   - scripts
   - deploy
-  - api
 
 excludeFiles:
   - '.*_test\.go$'
@@ -53,6 +52,12 @@ components:
   # cmd/catalog-admin-config/main.go.
   docs_swagger:
     in: docs/swagger
+
+  # Embedded AsyncAPI spec — static YAML bytes, no internal deps. Imported by
+  # cmd (composition root) to pass AsyncAPISpec bytes into RouterConfig, keeping
+  # the api/ embed package out of adapters_inbound's dependency graph.
+  api_embed:
+    in: api
 
   cmd:
     in:
@@ -104,6 +109,10 @@ deps:
   docs_swagger:
     anyVendorDeps: true
 
+  # api_embed: static YAML bytes only, no internal deps.
+  api_embed:
+    anyVendorDeps: true
+
   # composition root: wires everything.
   cmd:
     mayDependOn:
@@ -115,3 +124,4 @@ deps:
       - adapters_inbound
       - adapters_outbound
       - docs_swagger
+      - api_embed

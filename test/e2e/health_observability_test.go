@@ -162,3 +162,33 @@ func TestObservability_AllExpectedCountersPresent(t *testing.T) {
 	// Generic HTTP metrics from gincommon.ObservabilityMiddlewares.
 	assert.Contains(t, body, "http_requests_total")
 }
+
+// Scenario CA-OBS-06: GET /asyncapi.yaml → 200 with YAML event contract.
+func TestAsyncAPISpec_Returns200YAML(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	req, err := http.NewRequest(http.MethodGet, env.baseURL+"/asyncapi.yaml", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, resp.Header.Get("Content-Type"), "yaml")
+}
+
+// Scenario CA-OBS-07: GET /asyncapi → 200 with HTML event catalog viewer.
+func TestAsyncAPICatalogViewer_Returns200HTML(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	req, err := http.NewRequest(http.MethodGet, env.baseURL+"/asyncapi", nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, resp.Header.Get("Content-Type"), "text/html")
+}

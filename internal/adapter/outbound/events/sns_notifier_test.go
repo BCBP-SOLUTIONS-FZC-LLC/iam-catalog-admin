@@ -6,57 +6,42 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/aws/aws-sdk-go-v2/service/sns"
+	platmock "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 )
 
-// stubSNSPublisher records the last Publish call for assertion.
-type stubSNSPublisher struct {
-	publishedInput *sns.PublishInput
-	err            error
-}
-
-func (s *stubSNSPublisher) Publish(_ context.Context, params *sns.PublishInput, _ ...func(*sns.Options)) (*sns.PublishOutput, error) {
-	s.publishedInput = params
-	return &sns.PublishOutput{}, s.err
-}
-
 func TestSNSEventNotifier_NotifyDepartmentChanged_Publish(t *testing.T) {
-	stub := &stubSNSPublisher{}
-	n := newSNSEventNotifierWithClient(stub, "arn:aws:sns:us-east-1:123456789:iam-catalog-events")
+	pub := &platmock.Publisher{}
+	n := newSNSEventNotifierWithPublisher(pub)
 
 	err := n.NotifyDepartmentChanged(context.Background(), "dept-uuid-123", "ENGINEERING", port.DepartmentRetired)
 
 	require.NoError(t, err)
-	require.NotNil(t, stub.publishedInput)
+	published := pub.Published()
+	require.Len(t, published, 1)
+	env := published[0]
 
-	// topic ARN forwarded
-	assert.Equal(t, "arn:aws:sns:us-east-1:123456789:iam-catalog-events", *stub.publishedInput.TopicArn)
+	// Platform-events envelope fields.
+	assert.Equal(t, "DepartmentCatalogChanged", env.Type)
+	assert.Equal(t, "iam-catalog-admin", env.Source)
+	assert.Equal(t, "1.0", env.SchemaVersion)
+	assert.Equal(t, "departments", env.Subject)
+	assert.NotEmpty(t, env.ID)
+	assert.False(t, env.Timestamp.IsZero())
+	// DepartmentCatalogChanged is a global event — tenant_id must be absent so
+	// downstream consumers (iam-org-membership, iam-group-mapping) that expect
+	// an empty TenantID are not broken.
+	assert.Empty(t, env.TenantID)
 
-	// MessageAttribute required by SQS filter policy
-	attr, ok := stub.publishedInput.MessageAttributes["EventType"]
-	require.True(t, ok, "EventType MessageAttribute must be set")
-	assert.Equal(t, "String", *attr.DataType)
-	assert.Equal(t, "DepartmentCatalogChanged", *attr.StringValue)
-
-	// CloudEvents envelope
-	var payload departmentCatalogChangedPayload
-	require.NoError(t, json.Unmarshal([]byte(*stub.publishedInput.Message), &payload))
-	assert.Equal(t, "DepartmentCatalogChanged", payload.Type)
-	assert.Equal(t, "iam-catalog-admin", payload.Source)
-	assert.Equal(t, "1.0", payload.SpecVersion)
-	assert.Equal(t, "application/json", payload.DataContentType)
-	assert.Equal(t, "departments", payload.Subject)
-	assert.NotEmpty(t, payload.ID)
-	assert.NotEmpty(t, payload.Time)
-
-	// data payload
-	assert.Equal(t, "dept-uuid-123", payload.Data.DepartmentID)
-	assert.Equal(t, "ENGINEERING", payload.Data.Code)
-	assert.Equal(t, "retired", payload.Data.ChangeType)
+	// Event-specific data payload embedded in the envelope.
+	var data departmentCatalogChangedData
+	require.NoError(t, json.Unmarshal(env.Payload, &data))
+	assert.Equal(t, "dept-uuid-123", data.DepartmentID)
+	assert.Equal(t, "ENGINEERING", data.Code)
+	assert.Equal(t, "retired", data.ChangeType)
 }
 
 func TestSNSEventNotifier_NotifyDepartmentChanged_AllChangeTypes(t *testing.T) {
@@ -70,21 +55,24 @@ func TestSNSEventNotifier_NotifyDepartmentChanged_AllChangeTypes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.changeType), func(t *testing.T) {
-			stub := &stubSNSPublisher{}
-			n := newSNSEventNotifierWithClient(stub, "arn:aws:sns:us-east-1:123:topic")
+			pub := &platmock.Publisher{}
+			n := newSNSEventNotifierWithPublisher(pub)
 
 			require.NoError(t, n.NotifyDepartmentChanged(context.Background(), "id", "CODE", tc.changeType))
 
-			var payload departmentCatalogChangedPayload
-			require.NoError(t, json.Unmarshal([]byte(*stub.publishedInput.Message), &payload))
-			assert.Equal(t, tc.wantChangeType, payload.Data.ChangeType)
+			published := pub.Published()
+			require.Len(t, published, 1)
+			var data departmentCatalogChangedData
+			require.NoError(t, json.Unmarshal(published[0].Payload, &data))
+			assert.Equal(t, tc.wantChangeType, data.ChangeType)
 		})
 	}
 }
 
-func TestSNSEventNotifier_NotifyDepartmentChanged_SNSError(t *testing.T) {
-	stub := &stubSNSPublisher{err: errors.New("SNS unavailable")}
-	n := newSNSEventNotifierWithClient(stub, "arn:aws:sns:us-east-1:123:topic")
+func TestSNSEventNotifier_NotifyDepartmentChanged_PublisherError(t *testing.T) {
+	pub := &platmock.Publisher{}
+	pub.SetError(errors.New("SNS unavailable"))
+	n := newSNSEventNotifierWithPublisher(pub)
 
 	err := n.NotifyDepartmentChanged(context.Background(), "id", "CODE", port.DepartmentCreated)
 

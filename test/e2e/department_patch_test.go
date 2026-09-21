@@ -326,17 +326,20 @@ func TestPatchDepartment_RetiredDept_ExcludedFromActiveFilter(t *testing.T) {
 }
 
 // Scenario CA2-OL-02: record_version=0 when actual is ≥1 → 409 optimistic_lock_conflict
-func TestPatchDepartment_VersionZero_Returns409(t *testing.T) {
+func TestPatchDepartment_VersionZero_Returns400Validation(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 	_, createRaw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
 		map[string]any{"code": "ptch_ol02", "name": "Version Zero"})
 	id := decodeMap(t, createRaw)["id"].(string)
 
+	// record_version=0 means the client omitted it; the service now returns
+	// 400 validation_error instead of 409 optimistic_lock_conflict so callers
+	// get a clear signal the field is missing, not that a version conflict occurred.
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "Updated", "record_version": 0})
-	require.Equal(t, http.StatusConflict, status, string(raw))
-	assert.Equal(t, "optimistic_lock_conflict", decodeMap(t, raw)["code"])
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
 }
 
 // Scenario CA2-OL-03 / CA2-FMT-06: correct record_version → 200 with version incremented
@@ -479,17 +482,19 @@ func TestPatchDepartment_OCCResponse_IncludesVersionInfo(t *testing.T) {
 }
 
 // Scenario CA-BL-01: record_version missing from body → decoded as 0 → 409 (NOT 400)
-func TestPatchDepartment_MissingRecordVersion_Returns409NotBadRequest(t *testing.T) {
+func TestPatchDepartment_MissingRecordVersion_Returns400Validation(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 	_, createRaw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
 		map[string]any{"code": "ptch_bl01x", "name": "Missing Version"})
 	id := decodeMap(t, createRaw)["id"].(string)
 
+	// Omitting record_version causes JSON binding to produce 0; service returns
+	// 400 validation_error, not 409 optimistic_lock_conflict.
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "Updated"}) // no record_version → decoded as 0
-	require.Equal(t, http.StatusConflict, status, string(raw))
-	assert.Equal(t, "optimistic_lock_conflict", decodeMap(t, raw)["code"])
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
 }
 
 // Scenario CA-DI-01: retired dept is still readable by ID via CAT-7
