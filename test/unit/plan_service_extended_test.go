@@ -139,17 +139,21 @@ func TestPlanService_Patch_AbsentField_LeftUnchanged(t *testing.T) {
 	assert.Equal(t, 5, *p.WorkflowTemplateLimit, "absent field must leave existing value unchanged")
 }
 
-// ── CA-BL-02: missing record_version → 0 → OCC conflict ──────────────
+// ── CA-BL-02: missing record_version → 0 → validation_error ──────────────
+// record_version starts at 1 in the DB (DEFAULT 1 in DDL). A zero value means
+// the client omitted the field. The service now returns 400 validation_error
+// rather than the previous 409 optimistic_lock_conflict so callers get a clear
+// signal that the field is missing rather than that there was a version conflict.
 
 // Scenario CA-BL-02
-func TestPlanService_Patch_VersionZero_AlwaysConflicts(t *testing.T) {
+func TestPlanService_Patch_VersionZero_Returns400Validation(t *testing.T) {
 	svc := newPlanSvc()
 	_, err := patchPlan(t, svc, domain.PlanStarter, &domain.PlanPatch{
 		DisplayName:   strPtr("X"),
-		RecordVersion: 0, // missing record_version defaults to 0 in binding
+		RecordVersion: 0, // missing record_version defaults to 0 in JSON binding
 	})
 	require.Error(t, err)
-	assert.Equal(t, domain.ErrOptimisticLockConflict.Error(), errCode(t, err))
+	assert.Equal(t, domain.ErrValidation.Error(), errCode(t, err))
 }
 
 // ── CA5-H-19: code field in patch body is not part of PlanPatch ───────

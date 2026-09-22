@@ -21,15 +21,20 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/api"
 	_ "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/docs/swagger"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/inbound/http"
+	eventsadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/events"
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/valkey"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
@@ -61,6 +66,14 @@ func main() {
 	// (dev). ObservabilityMiddlewares' EnsureInitTelemetry is then a no-op.
 	// Matches iam-org-membership / iam-realm-provisioner: export is a no-op
 	// until a collector is configured; the provider itself is never gated.
+	//
+	// Gap-13 verified CLOSED: iam-org-membership's catalogadmin HTTP client
+	// uses httpx.NewClient which wraps otelhttp.NewTransport — the W3C
+	// traceparent header is injected automatically on every outbound call.
+	// This service receives it here via gincommon.ObservabilityMiddlewares
+	// (which includes the OTel server-side trace extraction middleware),
+	// so the full org_membership → catalog-admin trace chain is intact.
+	// No code change was required; this comment confirms the verification.
 	shutdownTracing := gincommon.InitTracingFromEnv()
 
 	cfg := gincommon.Config{
@@ -75,8 +88,18 @@ func main() {
 	// slice to the Gin engine; gincommon's metrics.Init is sync.Once.
 	_ = gincommon.ObservabilityMiddlewares(cfg)
 
-	catmetrics.Register(gincommon.MetricsRegisterer(), gincommon.MetricsConstLabels())
+	// Merge domain + environment into constLabels alongside gincommon's {service, version}
+	// so all iam_catalog_admin_* metrics carry the required labels mandated by the
+	// Enterprise Platform Observability Standard (Tier 3: domain, service, environment).
+	constLabels := make(prometheus.Labels, len(gincommon.MetricsConstLabels())+2)
+	for k, v := range gincommon.MetricsConstLabels() {
+		constLabels[k] = v
+	}
+	constLabels["domain"] = "iam"
+	constLabels["environment"] = appEnv
+	catmetrics.Register(gincommon.MetricsRegisterer(), constLabels)
 	pgmetrics.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
+	events.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
 
 	// ── 3. Database ───────────────────────────────────────────────────────
 	// No GUCProvider — this service has no RLS/tenant-context GUC to bridge
@@ -167,8 +190,33 @@ func main() {
 	}
 	catalogTTL := time.Duration(catalogTTLSeconds) * time.Second
 
-	deptSvc := service.NewDepartmentService(deptRepo, cache).WithCacheTTL(catalogTTL)
-	planSvc := service.NewPlanService(planRepo, cache).WithCacheTTL(catalogTTL)
+	// Gap-12 fix: wire EventNotifier so DepartmentService can publish
+	// DepartmentCatalogChanged after every CAT-1 / CAT-2 write.
+	// SNSEventNotifier is used when CATALOG_SNS_TOPIC_ARN is set (staging/production
+	// after infra provisions iam-catalog-events + catalog-orgm-q).
+	// NoopEventNotifier is the safe default for local dev and pre-infra envs —
+	// a missed notification self-heals within the cat:departments 60s TTL.
+	var notifier port.EventNotifier = eventsadapter.NewNoopEventNotifier()
+	if topicARN := os.Getenv("CATALOG_SNS_TOPIC_ARN"); topicARN != "" {
+		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(topicARN)
+		if snsErr != nil {
+			log.Warn("SNS event notifier init failed, falling back to noop", map[string]interface{}{
+				"error":     snsErr.Error(),
+				"topic_arn": topicARN,
+			})
+		} else {
+			notifier = snsNotifier
+			log.Info("SNS event notifier configured", map[string]interface{}{"topic_arn": topicARN})
+		}
+	}
+
+	deptSvc := service.NewDepartmentService(deptRepo, cache).
+		WithCacheTTL(catalogTTL).
+		WithEventNotifier(notifier).
+		WithLogger(log)
+	planSvc := service.NewPlanService(planRepo, cache).
+		WithCacheTTL(catalogTTL).
+		WithLogger(log)
 
 	deptH := httpadapter.NewDepartmentHandler(deptSvc)
 	planH := httpadapter.NewPlanHandler(planSvc)
@@ -196,7 +244,8 @@ func main() {
 			}
 			return nil
 		}),
-		Cache: cache,
+		Cache:        cache,
+		AsyncAPISpec: apispec.AsyncAPISpec,
 	})
 
 	// ── 7. Graceful shutdown ───────────────────────────────────────────────
@@ -304,12 +353,14 @@ func envOr(key, def string) string {
 }
 
 // validateRequiredEnv panics with a descriptive message if any environment
-// variable required for correct operation is absent. Dev mode relaxes
-// checks so local setups without Valkey/TLS still start. Postgres-specific
-// validation lives in validatePostgresConfig instead, called later once
-// pgcommon.ConfigFromEnv has resolved a DSN and its own warnings — this
-// function only covers what ConfigFromEnv has no concept of (Valkey,
-// migration DSN routing).
+// variable required for correct operation is absent or misconfigured.
+// VALKEY_URL is required in ALL environments — the service has no in-process
+// fallback and a missing cache URL would cause every request to fail health
+// checks. The TLS check (rediss://) is enforced in production/staging only.
+// Postgres-specific validation lives in validatePostgresConfig instead,
+// called later once pgcommon.ConfigFromEnv has resolved a DSN and its own
+// warnings — this function only covers what ConfigFromEnv has no concept of
+// (Valkey, migration DSN routing).
 func validateRequiredEnv(appEnv string) {
 	var missing []string
 	if os.Getenv("VALKEY_URL") == "" {

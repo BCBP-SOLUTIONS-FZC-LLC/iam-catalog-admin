@@ -7,7 +7,6 @@ package valkey
 import (
 	"context"
 	"errors"
-	"log"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
@@ -31,8 +30,8 @@ type Logger interface {
 }
 
 // pkgLogger is nil until SetLogger is called (e.g. from main.go); nil means
-// "fall back to stdlib log" so package tests that never call SetLogger
-// still see output somewhere instead of silently discarding it.
+// cache-invalidation failures are silently dropped — all output must go
+// through platform-gincommon, never stdlib log.
 var pkgLogger Logger
 
 // SetLogger installs the structured logger used by this package's own
@@ -71,6 +70,7 @@ func (c *Cache) Get(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			metrics.CacheMisses.WithLabelValues(key).Inc()
+			metrics.DeprecatedCacheMisses.WithLabelValues(key).Inc()
 			return nil, nil
 		}
 		// A real outage/timeout, not a miss — left out of the hit-ratio
@@ -78,6 +78,7 @@ func (c *Cache) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	metrics.CacheHits.WithLabelValues(key).Inc()
+	metrics.DeprecatedCacheHits.WithLabelValues(key).Inc()
 	return val, nil
 }
 
@@ -104,12 +105,8 @@ func (c *Cache) Delete(ctx context.Context, keys ...string) error {
 		return nil
 	}
 	err := c.client.Del(ctx, keys...).Err()
-	if err != nil {
-		if pkgLogger != nil {
-			pkgLogger.Error("cache invalidation failed", map[string]interface{}{"keys": keys, "error": err.Error()})
-		} else {
-			log.Printf("[ERROR] cache invalidation failed keys=%v error=%v", keys, err)
-		}
+	if err != nil && pkgLogger != nil {
+		pkgLogger.Error("cache invalidation failed", map[string]interface{}{"keys": keys, "error": err.Error()})
 	}
 	return err
 }

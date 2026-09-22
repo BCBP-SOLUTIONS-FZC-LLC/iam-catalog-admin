@@ -27,10 +27,35 @@ type DepartmentService struct {
 	repo     port.DepartmentRepository
 	cache    port.Cache
 	cacheTTL time.Duration
+	// notifier is optional (defaults to NoopEventNotifier). When wired with
+	// an SNS implementation it publishes DepartmentCatalogChanged after every
+	// successful CAT-1 or CAT-2 write so consumers can immediately clear
+	// their om:departments / gm:departments caches (Gap-12 fix).
+	notifier port.EventNotifier
+	// logger is optional. When set, cache-write failures are surfaced as
+	// WARN-level structured log lines so operators can detect a degraded
+	// write-path without waiting for cache-miss rate to spike in dashboards.
+	logger port.Logger
 }
 
 func NewDepartmentService(repo port.DepartmentRepository, cache port.Cache) *DepartmentService {
 	return &DepartmentService{repo: repo, cache: cache, cacheTTL: defaultDepartmentsCacheTTL}
+}
+
+// WithLogger injects the structured logger used to surface advisory cache
+// write failures. Safe to call with nil (no-op).
+func (s *DepartmentService) WithLogger(l port.Logger) *DepartmentService {
+	s.logger = l
+	return s
+}
+
+// WithEventNotifier injects an EventNotifier. If not called the service uses
+// a no-op notifier and publishes nothing. Safe to call with nil (no-op).
+func (s *DepartmentService) WithEventNotifier(n port.EventNotifier) *DepartmentService {
+	if n != nil {
+		s.notifier = n
+	}
+	return s
 }
 
 // WithCacheTTL overrides the cat:departments TTL (default 60s, see
@@ -78,7 +103,10 @@ func (s *DepartmentService) listAllCached(ctx context.Context) ([]domain.Departm
 	}
 	if s.cache != nil {
 		if raw, jerr := json.Marshal(all); jerr == nil {
-			_ = s.cache.Set(ctx, "cat:departments", raw, s.cacheTTL)
+			if setErr := s.cache.Set(ctx, "cat:departments", raw, s.cacheTTL); setErr != nil && s.logger != nil {
+				s.logger.Warn("cat:departments cache set failed — next read will fall through to Postgres",
+					map[string]interface{}{"error": setErr.Error()})
+			}
 		}
 	}
 	return all, nil
@@ -106,6 +134,11 @@ func (s *DepartmentService) Create(ctx context.Context, code, name string, isSys
 		return nil, err
 	}
 	s.invalidateCache(ctx)
+	// Gap-12 fix: notify downstream consumers so they can clear their own
+	// om:departments/gm:departments caches immediately instead of waiting
+	// for the ~10 min TTL chain to expire. Failure is best-effort — a
+	// missed notification is self-healing within 60s via the cat:departments TTL.
+	s.notify(ctx, d.ID.String(), d.Code, port.DepartmentCreated)
 	return d, nil
 }
 
@@ -117,6 +150,12 @@ func (s *DepartmentService) Patch(ctx context.Context, id uuid.UUID, name *strin
 	}
 	if name != nil && strings.TrimSpace(*name) == "" {
 		return nil, domain.NewError(domain.ErrValidation, "name must not be empty")
+	}
+	// record_version starts at 1 in the DB (DEFAULT 1 in DDL). A zero value
+	// means the client omitted the field; rather than silently returning a
+	// misleading 409 optimistic_lock_conflict, surface a clear 400 instead.
+	if expectedVersion == 0 {
+		return nil, domain.NewError(domain.ErrValidation, "record_version is required and must be >= 1")
 	}
 	// D-7/D-9 (system dept retirement) is blocked at the DB level by
 	// chk_system_department_active — surfaces as a CHECK violation which
@@ -146,6 +185,12 @@ func (s *DepartmentService) Patch(ctx context.Context, id uuid.UUID, name *strin
 		return nil, err
 	}
 	s.invalidateCache(ctx)
+	// Gap-12 fix: notify downstream consumers (best-effort).
+	changeType := port.DepartmentRenamed
+	if isActive != nil && !*isActive {
+		changeType = port.DepartmentRetired
+	}
+	s.notify(ctx, d.ID.String(), d.Code, changeType)
 	return d, nil
 }
 
@@ -164,4 +209,13 @@ func (s *DepartmentService) invalidateCache(ctx context.Context) {
 	if s.cache != nil {
 		_ = s.cache.Delete(ctx, "cat:departments")
 	}
+}
+
+// notify fires a DepartmentCatalogChanged event notification (Gap-12 fix).
+// Always best-effort — never propagates errors to the caller.
+func (s *DepartmentService) notify(ctx context.Context, id, code string, changeType port.DepartmentChangeType) {
+	if s.notifier == nil {
+		return
+	}
+	_ = s.notifier.NotifyDepartmentChanged(ctx, id, code, changeType)
 }

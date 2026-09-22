@@ -1,10 +1,8 @@
 package valkey
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log"
 	"testing"
 	"time"
 
@@ -63,31 +61,19 @@ func TestNew_FallsBackToPlainAddrOnParseError(t *testing.T) {
 	require.NotNil(t, c.client)
 }
 
-// TestCache_Delete_FailureIsLogged verifies LLD §9.3's failure-matrix
-// entry ("A CAT-1/CAT-2 write succeeds but the local cache DEL fails" →
-// "Logged error, post-commit"): a Delete failure must be observable in
-// logs, not silently discarded, even though it's still advisory and never
-// fails the caller.
-func TestCache_Delete_FailureIsLogged(t *testing.T) {
+// TestCache_Delete_ErrorIsReturnedToCallerOnFailure verifies LLD §9.3's
+// failure-matrix entry: Delete must return the error to the caller even
+// though the service layer swallows it (advisory cache — never fails the
+// write). Structured logging of the failure is verified separately in
+// TestCache_Delete_FailureUsesStructuredLoggerWhenSet.
+func TestCache_Delete_ErrorIsReturnedToCallerOnFailure(t *testing.T) {
 	mr := miniredis.RunT(t)
 	addr := mr.Addr()
 	mr.Close()
 	c := New("redis://" + addr)
 
-	var buf bytes.Buffer
-	origOutput := log.Writer()
-	origFlags := log.Flags()
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-	defer func() {
-		log.SetOutput(origOutput)
-		log.SetFlags(origFlags)
-	}()
-
 	err := c.Delete(context.Background(), DepartmentsKey)
 	require.Error(t, err, "Delete still returns the error — only the caller in the service layer swallows it")
-	assert.Contains(t, buf.String(), "cache invalidation failed")
-	assert.Contains(t, buf.String(), DepartmentsKey)
 }
 
 // fakeLogger captures Error() calls so tests can assert on structured

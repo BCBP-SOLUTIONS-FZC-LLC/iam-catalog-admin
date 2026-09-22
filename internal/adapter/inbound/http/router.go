@@ -8,9 +8,10 @@
 // used by both main.go and the e2e harness makes that drift impossible.
 //
 // Unlike iam-org-membership, this service is a pure leaf (LLD §3): no
-// RLS/tenant-context GUC (LLD §10), no outbox/SNS/SQS (LLD §7), so there
-// is no GUCBridge middleware, no tenant/membership gates, and no Outbox
-// pinger — IdentityBridgeMiddleware only does identity parsing.
+// RLS/tenant-context GUC (LLD §10), no outbox/SQS consumer (LLD §7), so
+// there is no GUCBridge middleware, no tenant/membership gates, and no
+// Outbox pinger — IdentityBridgeMiddleware only does identity parsing.
+// The /asyncapi.yaml infra route serves the embedded event contract.
 package http
 
 import (
@@ -55,7 +56,9 @@ func (d DocsConfig) active() bool {
 
 // RouterConfig bundles every dependency NewRouter needs: the already-built
 // handlers (composition root's job to construct), the two readiness
-// pingers, and the shared gincommon/docs configuration.
+// pingers, the shared gincommon/docs configuration, and the embedded
+// AsyncAPI spec bytes (passed in by the composition root so this package
+// does not need to import the api/ embed package directly).
 type RouterConfig struct {
 	GinConfig gincommon.Config
 	Docs      DocsConfig
@@ -64,8 +67,9 @@ type RouterConfig struct {
 	PlanHandler       *PlanHandler
 	InternalHandler   *InternalHandler
 
-	Postgres Pinger
-	Cache    Pinger
+	Postgres     Pinger
+	Cache        Pinger
+	AsyncAPISpec []byte
 }
 
 // Router owns the Gin engine for this service.
@@ -151,6 +155,18 @@ func registerInfraRoutes(r *gin.Engine, cfg RouterConfig) {
 	// used to reproduce that handler's exact {"status":"ok"} body by hand.
 	r.GET("/healthz", gincommon.HealthHandler())
 	r.GET("/readyz", h.readyz)
+	// /asyncapi.yaml and /asyncapi serve the embedded event contract.
+	// Both are unauthenticated — the spec contains no sensitive data.
+	// Spec bytes are injected via RouterConfig.AsyncAPISpec so this
+	// package does not need to import the api/ embed package directly.
+	if len(cfg.AsyncAPISpec) > 0 {
+		spec := cfg.AsyncAPISpec
+		r.GET("/asyncapi.yaml", func(c *gin.Context) {
+			c.Data(http.StatusOK, "application/yaml; charset=utf-8", spec)
+		})
+		catalog := newAsyncAPICatalogHandler(spec, cfg.Docs.Environment)
+		r.GET("/asyncapi", catalog.handle)
+	}
 	// /metrics is served on its own dedicated port (METRICS_PORT, see
 	// cmd/catalog-admin-config/main.go's metricsServer) — not on this
 	// router — so scraping never shares a listener with tenant-facing/
@@ -238,8 +254,8 @@ func registerDocsRoutes(r *gin.Engine, cfg RouterConfig) {
 }
 
 // requestMetricsMiddleware records LLD §11.2's
-// catalog_admin_requests_total{route,status} and
-// catalog_admin_request_duration_seconds{route} (a Histogram, CAT-D13) for every request
+// iam_catalog_admin_requests_total{route,status} and
+// iam_catalog_admin_request_duration_seconds{route} (a Histogram, CAT-D13) for every request
 // through the /api/v1 group — this service's own business-level rollup,
 // distinct from (and in addition to) gincommon's generic http_requests_total/
 // http_request_duration_seconds (method/status_class/error_class labels,
@@ -257,6 +273,8 @@ func requestMetricsMiddleware() gin.HandlerFunc {
 		status := strconv.Itoa(c.Writer.Status())
 		catmetrics.RequestsTotal.WithLabelValues(route, status).Inc()
 		catmetrics.RequestDuration.WithLabelValues(route).Observe(time.Since(start).Seconds())
+		catmetrics.DeprecatedRequestsTotal.WithLabelValues(route, status).Inc()
+		catmetrics.DeprecatedRequestDuration.WithLabelValues(route).Observe(time.Since(start).Seconds())
 	}
 }
 
@@ -269,7 +287,7 @@ func registerAPIRoutes(r *gin.Engine, cfg RouterConfig) {
 
 	// Protected API group. requestMetricsMiddleware runs first so it
 	// records every terminal outcome (LLD §11.2's
-	// catalog_admin_requests_total/_request_duration_seconds), including
+	// iam_catalog_admin_requests_total/_request_duration_seconds), including
 	// requests rejected by auth below it in the chain — not just ones that
 	// reach a handler. No GUCBridge here (see package doc) — just identity
 	// parsing (IdentityBridgeMiddleware) for role checks.

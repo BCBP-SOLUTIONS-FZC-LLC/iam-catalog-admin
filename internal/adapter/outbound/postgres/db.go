@@ -18,14 +18,15 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // DSNFromEnv builds the application pool's DSN via pgcommon.ConfigFromEnv,
 // applying ApplyStatementTimeout on top — except when DATABASE_URL is set,
-// in which case pgcommon returns it verbatim and it may have no `?` query
-// string for ApplyStatementTimeout to safely append onto (see its own
-// contract below). Mirrors iam-org-membership/iam-realm-provisioner's
-// postgres.DSNFromEnv so DSN assembly has exactly one implementation.
+// in which case pgcommon returns it verbatim and PG_STATEMENT_TIMEOUT must
+// not modify it (the user controls that URL explicitly). Mirrors
+// iam-org-membership/iam-realm-provisioner's postgres.DSNFromEnv so DSN
+// assembly has exactly one implementation.
 func DSNFromEnv() string {
 	cfg, _ := pgcommon.ConfigFromEnv()
 	if os.Getenv("DATABASE_URL") != "" {
@@ -127,13 +128,15 @@ func wrapConnErr(err error) error {
 }
 
 // isOperatorOrSystemErrorSQLState reports whether err is a Postgres error
-// in SQLSTATE class 57 or 58. pgcommon v1.3.0 has dedicated helpers for
-// 08/53 but not these two; we classify via the pgconn Error() text
-// ("… (SQLSTATE 57P01)") so callers never import pgconn.
+// in SQLSTATE class 57 (operator_intervention) or 58 (system_error).
+// pgcommon v1.3.0 has dedicated helpers for 08/53 but not these two.
+// This package is the outbound postgres adapter and may import pgconn;
+// errors.As reads the structured Code field directly rather than parsing
+// the formatted error string.
 func isOperatorOrSystemErrorSQLState(err error) bool {
-	if !pgcommon.IsPgError(err) {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
 		return false
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "SQLSTATE 57") || strings.Contains(msg, "SQLSTATE 58")
+	return strings.HasPrefix(pgErr.Code, "57") || strings.HasPrefix(pgErr.Code, "58")
 }

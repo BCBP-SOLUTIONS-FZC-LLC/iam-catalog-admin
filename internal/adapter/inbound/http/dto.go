@@ -1,5 +1,7 @@
 package http
 
+import "github.com/google/uuid"
+
 // ── Error envelope (mirrors iam-org-membership's dto.go / LLD-inherited §17 shape) ──
 
 // ErrorResponse is the flat JSON error envelope shared with every other
@@ -41,13 +43,15 @@ type DepartmentPatchRequest struct {
 
 // DepartmentResponse is the wire shape for a single department, used by
 // CAT-1, CAT-2, CAT-6, CAT-7, and (embedded in a list) CAT-I1.
+// Gap-10 fix: ID changed from string to uuid.UUID — marshals to the same
+// UUID string format but gives callers a strongly-typed field to decode into.
 type DepartmentResponse struct {
-	ID            string `json:"id"`
-	Code          string `json:"code"`
-	Name          string `json:"name"`
-	IsSystem      bool   `json:"is_system"`
-	IsActive      bool   `json:"is_active"`
-	RecordVersion int64  `json:"record_version"`
+	ID            uuid.UUID `json:"id"`
+	Code          string    `json:"code"`
+	Name          string    `json:"name"`
+	IsSystem      bool      `json:"is_system"`
+	IsActive      bool      `json:"is_active"`
+	RecordVersion int64     `json:"record_version"`
 }
 
 // DepartmentListResponse wraps CAT-6's public list payload.

@@ -131,17 +131,21 @@ func TestDepartmentService_Patch_BothFieldsNil_NoMutableField(t *testing.T) {
 	assert.Equal(t, domain.ErrNoMutableField.Error(), errCode(t, err))
 }
 
-// ── CA-BL-01: missing record_version decoded as 0 → OCC conflict ──────
+// ── CA-BL-01: missing record_version decoded as 0 → validation_error ──────
+// record_version starts at 1 in the DB (DEFAULT 1 in DDL). A zero value means
+// the client omitted the field. The service now returns 400 validation_error
+// rather than the previous 409 optimistic_lock_conflict so callers get a clear
+// signal that the field is missing rather than that there was a version conflict.
 
 // Scenario CA-BL-01
-func TestDepartmentService_Patch_VersionZero_AlwaysConflicts(t *testing.T) {
+func TestDepartmentService_Patch_VersionZero_Returns400Validation(t *testing.T) {
 	svc := newDeptSvc()
 	d := mustCreateDept(t, svc, "vz-u08", "Version Zero", false)
 	name := "Updated"
 
 	_, err := svc.Patch(context.Background(), d.ID, &name, nil, 0)
 	require.Error(t, err)
-	assert.Equal(t, domain.ErrOptimisticLockConflict.Error(), errCode(t, err))
+	assert.Equal(t, domain.ErrValidation.Error(), errCode(t, err))
 }
 
 // ── CA-DI-03: data-change patch increments record_version ─────────────

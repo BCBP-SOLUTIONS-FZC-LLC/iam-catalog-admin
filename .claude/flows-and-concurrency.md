@@ -12,22 +12,29 @@ round-trip).
 3. `DepartmentRepository.Insert` — `INSERT ... RETURNING`, `id` generated client-side
    (`uuid.New()`) if not set. A unique-violation on `uq_departments_code` (via
    `pgcommon.IsUniqueViolation`) maps to `409 conflict` with sub-code `duplicate_code`.
-4. `catalog_admin_writes_total{table="departments",op="insert"}` incremented — **note:** both
-   `DepartmentRepository.Insert` and `DepartmentHandler.Create` increment this counter on the same
-   successful call (the handler increments again after the service call returns), so this counter
-   currently reflects 2 per actual insert. Same pattern on CAT-2 (`Update`)/CAT-5 (`Update`) — both
-   the repository and the handler increment `catalog_admin_writes_total`. Worth knowing when
-   reading this metric or its Grafana panel; treat it as a rate/trend signal, not an exact count.
-5. `cat:departments` cache key deleted (post-commit, best-effort).
+4. `iam_catalog_admin_writes_total{table="departments",op="insert"}` incremented inside the
+   repository's `withPool` callback (the sole recording point — the handler layer no longer
+   increments separately, removing the previous double-count).
+5. `cat:departments` cache key deleted (post-commit, best-effort). If `cache.Set` fails on a
+   subsequent miss re-population, the failure is logged at WARN via the service-layer logger
+   injected by `WithLogger(log)` in `main.go` (`port.Logger` interface, `DepartmentService`).
+6. `DepartmentService.notify()` calls `port.EventNotifier.NotifyDepartmentChanged` (Gap-12,
+   best-effort fire-and-forget). When `CATALOG_SNS_TOPIC_ARN` is set, `SNSEventNotifier` publishes
+   a `DepartmentCatalogChanged` platform-events envelope to `iam-catalog-events` via
+   `platform-events.Publisher` — a publish error is logged and discarded, never returned to the
+   caller. When unset, `NoopEventNotifier` does nothing.
 
 ## CAT-2 — Patch department (`PATCH /operator/departments/:id`)
 
 1. `requireOperator` re-check.
-2. Raw JSON body is read **before** DTO binding to check for `code`/`is_system` keys — either
-   present returns `422 field_immutable` immediately (a request-shape check the DTO struct alone
-   couldn't perform, since it would just silently drop unknown-to-it fields).
-3. `DepartmentService.Patch` requires at least one of `name`/`is_active` (else `400
-   no_mutable_field`); rejects a blank `name`.
+2. Raw JSON body is read via `io.ReadAll` (error → `400 validation_error`) **before** DTO binding
+   to check for `code`/`is_system` keys — either present returns `422 field_immutable` immediately
+   (a request-shape check the DTO struct alone couldn't perform, since it would just silently drop
+   unknown-to-it fields). Body is rewound into a `bytes.NewReader` for `ShouldBindJSON`.
+3. `DepartmentService.Patch` validates: at least one of `name`/`is_active` provided (else `400
+   no_mutable_field`); non-blank `name` if provided; **`record_version >= 1`** (else `400
+   validation_error` — a zero value means the client omitted the field; previously this produced
+   a misleading `409 optimistic_lock_conflict`).
 4. `DepartmentRepository.Update` issues `UPDATE ... WHERE id=$1 AND record_version=$2 RETURNING`.
    Three DB-level outcomes are possible on the same call:
    - **Success** — row returned, `touch_row()` trigger bumped `record_version`/`updated_at`.
@@ -40,8 +47,10 @@ round-trip).
      via `pgcommon.IsCheckViolation(err)` + `pgcommon.ConstraintName(err)` — never a message
      substring search — and maps them to `422 system_department_cannot_be_retired` /
      `422 system_name_immutable{field:"name"}` respectively.
-5. On success: `catalog_admin_writes_total{table="departments",op="update"}` incremented,
-   `cat:departments` invalidated.
+5. On success: `iam_catalog_admin_writes_total{table="departments",op="update"}` incremented
+   inside the repository (sole recording point), `cat:departments` invalidated.
+6. `DepartmentService.notify()` publishes `DepartmentCatalogChanged` (same as CAT-1 step 6 above —
+   fire-and-forget via `platform-events.Publisher`, error discarded).
 
 ## CAT-3 — Delete department (`DELETE /operator/departments/:id`)
 
@@ -126,7 +135,7 @@ never rolls back or fails the write (CAT-FAIL-1) — the 60 s TTL self-heals reg
 | CAT-FAIL-1 | This service's own cache (`cat:*`) is advisory; Postgres is the source of truth. A cache miss or Valkey outage falls through to Postgres, never to a wrong answer. |
 | CAT-FAIL-2 | A Catalog Service outage never produces an *incorrect* authorization/entitlement decision downstream — at worst a **stale** one, bounded by TTL then the 24 h stale-if-error ceiling, because every consumer treats this service's data as a cached snapshot, never a live dependency of the request path it protects. |
 | CAT-FAIL-3 | Writes are all-or-nothing per row (`RunInTx`, single-table); there is no multi-row transaction anywhere in this service's write surface, so no partial-write failure mode beyond standard Postgres transaction semantics. |
-| CAT-FAIL-4 | This service has no outbox, no SNS publisher, no SQS consumer — the entire "outbox crash/redelivery/DLQ" failure class that exists elsewhere in the IAM stack does not exist here. |
+| CAT-FAIL-4 | This service has no transactional outbox and no SQS consumer. SNS publishing is fire-and-forget (`SNSEventNotifier` calls `sns:Publish` directly after the DB commit; a publish failure is logged and discarded — cache TTL is the correctness backstop). The "outbox crash/redelivery/DLQ" failure class that applies to sibling services does not exist here. |
 
 ## Failure matrix (LLD §11.1)
 

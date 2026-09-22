@@ -19,6 +19,7 @@
 
 | Version | Date | Notes |
 |---|---|---|
+| 1.36 | 2026-09-16 | Cross-service compatibility gap fixes (Sep-15 audit). **Gap 10** (`DepartmentResponse.ID` `string`→`uuid.UUID`) and **Gap 13** (tracing verified) were already recorded in the Appendix. **Gap 12** (`DepartmentCatalogChanged` event): `SNSEventNotifier` implemented (`internal/adapter/outbound/events/sns_notifier.go` + tests), `main.go` conditionally wires it on `CATALOG_SNS_TOPIC_ARN`, AWS SDK v2 SNS added to `go.mod`; the Appendix Fix 3 "remaining" table updated to ✅; §7.2 rewritten from "None" to document the new conditional SNS publish; CAT-EVT-1/CAT-EVT-4 updated to match. **Gap 11** (`x-tenant-id: uuid.Nil` on CAT-I1/CAT-I2): Appendix Fix 4 added documenting the explicit middleware allowance. No wire-contract change to the API surface (§5) — all changes are internal implementation and event-architecture additions. |
 | 1.0 | 2026-08-13 | Initial extraction draft against `org_membership_lld_5.md`'s `departments`/`plans` sections and ADR-0007 (Document 1, `01-hld-delta-decomposition.md`). Approved for implementation. |
 | 1.1 | 2026-08-13 | Sign-off review pass against `org_membership_lld_5.md`, cross-checked against Document 1: corrected the `om:departments` cache-key continuity claim (§8), reconciled the two plans-propagation-delay figures and added the `om:memberships` second-hop note (§8), added the department-retirement staleness implication and **CAT-D7** (§8, §14), completed the CAT-2 error-code list (§6), added explicit OP-1–OP-7/PLAN-1–PLAN-6 invariant-transfer statements (§5.1, §5.2), and fixed a typo in §13. This revision additionally brings the document's structure up to the standard set by `iam-lld-realm-provisioner-v1_1.md`: added this revision history, a table of contents, and enriched header fields; expanded §12 (migration invariants / zero-downtime / backward-compatibility subsections) and §13 (now **Observability**, with an SLO table, metrics list, tracing/logging, dashboards, and an alert table); and added new §15–§22 (Configuration, Deployment and Scaling, Testing Strategy, GDPR/Data Lifecycle/Compliance, Open Questions and Sign-off Register, and Appendices A–C). No section numbered ≤14 was renumbered, so Document 1's existing cross-references into this document (e.g. "Document 2 §2") remain valid. |
 | 1.2 | 2026-08-13 | Corrected against the actual `iam-catalog-admin` implementation: **CAT-I1**/**CAT-I2** are restated throughout (§6, §7.1, §7.2, §9, §13.1, §16.1, §21) as `GET /api/v1/internal/departments`/`GET /api/v1/internal/plans` — this document previously specified these as `GET /internal/departments`/`GET /internal/plans` (no `/api/v1` prefix), a mesh-internal convention that was never actually implemented and, critically, does not match `iam-org-membership`'s already-built and deployed `CatalogAdminClient`, which calls the prefixed path verbatim. Retroactively changing the code to match this document's original convention would be a breaking, two-repo change against a live integration, not a documentation nit — see new decision register entry **CAT-D8** (§14). No other behavior changed; "mesh-only" continues to mean auth- and NetworkPolicy-enforced (`iam-system` role, `RequireSystemRole`), never path-based. |
@@ -216,7 +217,7 @@ effective_features(tenant) = planDefaults(tenants.plan) ⊕ tenants.feature_flag
 
 ## 3. Architecture and Package Layout
 
-**Stack:** Go · Gin · pgx/v5 — identical technology baseline to every other IAM service (HLD §3.3), so the same `platform-gincommon`/`platform-pgcommon` shared libraries apply unchanged. Unlike every other IAM service, `platform-events` is **not** a dependency (§3.3.3, §7) — this service publishes and consumes nothing.
+**Stack:** Go · Gin · pgx/v5 — identical technology baseline to every other IAM service (HLD §3.3), so the same `platform-gincommon`/`platform-pgcommon` shared libraries apply unchanged. `platform-events` (transactional outbox) is **not** a dependency (§3.3.3) — this service publishes a lightweight advisory SNS notification (`DepartmentCatalogChanged`, §7.2) directly via `aws-sdk-go-v2/service/sns`, not through the outbox pattern.
 
 **Package layout** mirrors O&M's own layering (handler → service → repository), scaled down to reflect the much smaller domain: two aggregates (`Department`, `Plan`), no RLS layer, no tenant-context GUC bridge (there is no tenant context to bridge — this is the one IAM service in the whole stack that genuinely has none), and no outbox (§7). There is a single composition root (`cmd/catalog-admin-config/main.go`) — unlike `iam-user-profile`'s two (`cmd/server`, plus a `cmd/reconciler` CronJob for signature erasure), this service has no background reconciler process to give a second one to (§13).
 
@@ -257,6 +258,10 @@ iam-catalog-admin/
 │       │       ├── swagger_initializer.go # /swagger/*any handler + swaggo entrypoint
 │       │       └── swagger_theme.go       # custom Swagger UI CSS
 │       └── outbound/
+│           ├── events/                    # EventNotifier implementations (§7.2)
+│           │   ├── noop_notifier.go       # NoopEventNotifier — default when CATALOG_SNS_TOPIC_ARN unset; zero deps
+│           │   └── sns_notifier.go        # SNSEventNotifier — publishes DepartmentCatalogChanged to
+│           │                              #   iam-catalog-events SNS; wired by main.go when CATALOG_SNS_TOPIC_ARN set
 │           ├── postgres/                  # repository impls + migrations/
 │           │   ├── department_repository.go
 │           │   ├── plan_repository.go
@@ -280,6 +285,10 @@ iam-catalog-admin/
 ├── deploy/
 │   ├── helm/                              # Chart.yaml, values.yaml, templates/ (2 replicas, no reconciler
 │   │                                      #   CronJob — unlike iam-user-profile's signature-erasure one)
+│   ├── messaging/                         # SNS/SQS infrastructure (§7.2)
+│   │   ├── README.md                      # architecture diagram + status table
+│   │   └── sns_infrastructure.tf.example  # Terraform: iam-catalog-events SNS + catalog-orgm-q /
+│   │                                      #   catalog-groupmap-q SQS queues + DLQs + filter policies
 │   └── monitoring/                        # app-alerts.yml (PrometheusRule) + dashboards/ (one Grafana board)
 ├── test/                                  # unit/ (mocks, no Docker), postgres/ (testcontainers, -tags=integration),
 │                                          #   e2e/ (full-stack HTTP), fixtures/, dbseed/ (pgcommon-backed seed SQL) —
@@ -298,10 +307,13 @@ iam-catalog-admin/
 require (
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon           v1.3.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon            v1.3.0
+    github.com/aws/aws-sdk-go-v2/service/sns                       v1.47.0
+    github.com/aws/aws-sdk-go-v2/config                            v1.33.5
+    github.com/aws/aws-sdk-go-v2                                   v1.47.0
 )
 ```
 
-`platform-events` (outbox + SNS publisher + SQS consumer) and `iam-keycloakclient` are both **not** dependencies of this service — see §3.3.3 and §7 for why. Gin middleware, logging, tracing, and the `/healthz` handler come from `platform-gincommon`; env-driven config resolution (`ConfigFromEnv`), the pgx pool, migrations, and structured pg-error matching (`IsUniqueViolation`/`IsCheckViolation`/`ConstraintName`/`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) from `platform-pgcommon`, used **without** the `GUCProvider` option (§3.3.2) since there is no RLS/tenant-context GUC to inject for either `departments` or `plans` (§4.3, §10).
+`platform-events` (transactional outbox + SQS consumer) and `iam-keycloakclient` are **not** dependencies — see §3.3.3 and §7 for why. The AWS SDK v2 SNS packages are a direct dependency (added v1.36) for the `SNSEventNotifier` (§7.2); they are used without Glue Schema Registry encoding (§7.4.1). Gin middleware, logging, tracing, and the `/healthz` handler come from `platform-gincommon`; env-driven config resolution (`ConfigFromEnv`), the pgx pool, migrations, and structured pg-error matching (`IsUniqueViolation`/`IsCheckViolation`/`ConstraintName`/`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) from `platform-pgcommon`, used **without** the `GUCProvider` option (§3.3.2) since there is no RLS/tenant-context GUC to inject for either `departments` or `plans` (§4.3, §10).
 
 ### 3.2 Dependency rules (enforced in CI)
 
@@ -322,11 +334,13 @@ flowchart LR
         HTTP["adapter/inbound/http<br/>Gin handlers"]
         PG["adapter/outbound/postgres<br/>repositories"]
         METRICS["adapter/outbound/metrics<br/>catalog_admin_* business metrics"]
-        VK["adapter/outbound/valkey<br/>cache (go-redis/v9 directly —<br/>no platform-* dependency)"]
+        VK["adapter/outbound/valkey<br/>cache (go-redis/v9 directly)"]
+        EVT["adapter/outbound/events<br/>SNSEventNotifier / NoopEventNotifier"]
     end
 
     GIN["platform-gincommon"]
     PGC["platform-pgcommon"]
+    SNS["AWS SNS<br/>iam-catalog-events"]
 
     MAIN -->|Logger, ObservabilityMiddlewares,<br/>ProtectedMiddlewares,<br/>InitTracingFromEnv, Shutdown| GIN
     HTTP -->|RequestContext, NormalizeAuthErrors,<br/>HealthHandler| GIN
@@ -336,6 +350,8 @@ flowchart LR
     MAIN -->|"domain.Logger<br/>(Config.Logger, migrate.Runner.Logger)"| PGC
     MAIN -->|"Config.Tracer<br/>(NewOTelTracer → gincommon provider)"| PGC
     PG -->|RunInTx, IsUniqueViolation,<br/>IsCheckViolation, ConstraintName,<br/>IsConnectionException,<br/>IsInsufficientResources, IsPgError| PGC
+    MAIN -->|"wires SNSEventNotifier<br/>when CATALOG_SNS_TOPIC_ARN set"| EVT
+    EVT -->|"sns.Publish (DepartmentCatalogChanged)<br/>aws-sdk-go-v2/service/sns"| SNS
 ```
 
 #### 3.3.1 `platform-gincommon` — HTTP middleware, logging, tracing
@@ -348,7 +364,7 @@ Used **without** the `GUCProvider` option — the one deliberate difference from
 
 #### 3.3.3 `platform-events` — not used
 
-**Deliberately absent.** No outbox table, no outbox-runner goroutine, no SNS publisher, no SQS consumer, no `processed_events` dedup ledger, no AsyncAPI spec, and no `platform-events` entry in `go.mod` (§7). A write becomes visible to consumers purely through the `cat:*`/`om:*`/`gm:*` cache-TTL mechanism (§6) — there is no faster, event-driven path, by design, and therefore nothing for this library to do here.
+**Deliberately absent.** No outbox table, no outbox-runner goroutine, no SQS consumer, no `processed_events` dedup ledger, and no `platform-events` entry in `go.mod`. This service does publish one SNS event (`DepartmentCatalogChanged`, §7.2) but does so directly via the AWS SDK v2 SNS client (§3.1) — not through the transactional-outbox pattern that `platform-events` provides. The advisory cache-invalidation hint this event carries does not require at-least-once delivery guarantees; a missed publish self-heals within the `cat:departments` 60s TTL. There is therefore nothing for `platform-events`'s outbox machinery to do here.
 
 ---
 
@@ -662,21 +678,66 @@ Consequently this service has **no `processed_events` table** — the dedup ledg
 
 ### 7.2 Outbound — SNS topics and event types
 
-**None.** Verified against the O&M LLD's own §7.3 event catalogue and ADR-0007's event-contract impact table: neither a `plans` edit (O-6/CAT-5 — "writes no bus event" per the source LLD's OP-7 note) nor a department catalog edit (O-1/O-2, CAT-1/CAT-2) has ever appeared in the HLD's event catalogue, before or after this decomposition. This service inherits that posture exactly: **it is a pure configuration store with no lifecycle events, and stands up no SNS publisher, no outbox table, and no outbox-runner worker.** This is a structural simplification versus every other service in the IAM stack (all of which carry the transactional-outbox pattern, HLD §4.1) — there is nothing here for an outbox to guarantee delivery of.
+**One event, conditionally.** When `CATALOG_SNS_TOPIC_ARN` is set (staging/production, after infra provisions the `iam-catalog-events` SNS topic), this service publishes `DepartmentCatalogChanged` to that topic after every successful CAT-1 or CAT-2 write.
+
+| Event | Trigger | Topic | Consumers |
+|-------|---------|-------|-----------|
+| `DepartmentCatalogChanged` | CAT-1 create, CAT-2 patch/retire | `iam-catalog-events` | org_membership via `catalog-orgm-q` → clears `om:departments`; group-mapping via `catalog-groupmap-q` (consumer pending) |
+
+**Wire format:** CloudEvents 1.0 JSON envelope; `EventType: DepartmentCatalogChanged` SNS MessageAttribute (required by SQS filter policies on downstream queues). **No Glue Schema Registry** — this service does not use the transactional-outbox pattern; publish is fire-and-forget, fail-open. A publish failure is logged but never fails the write — the cache TTL (§6) is the correctness backstop.
+
+**When `CATALOG_SNS_TOPIC_ARN` is unset** (local dev, pre-infra environments): `NoopEventNotifier` is wired instead — zero external dependencies, publish is a no-op. The service starts and operates normally; consumers fall back to TTL-only propagation.
+
+**No outbox, no `platform-events`, no Glue:** unlike every other IAM service that publishes SNS events, this service does not use the transactional-outbox pattern (HLD §4.1) — the `DepartmentCatalogChanged` notification is an advisory cache-invalidation hint, not a lifecycle event with at-least-once delivery guarantees. A missed delivery self-heals within the `cat:departments` 60s TTL. This is a deliberate trade-off: the outbox pattern requires a `processed_events` ledger, an outbox-runner worker, and `platform-events` wiring — none of which are justified for a hint that is already recoverable by TTL.
 
 ### 7.3 Serialization format
 
-**N/A — no events produced or consumed.** If this service ever gains an inbound subscription (none is anticipated), it would use JSON with the same `platform-events`/CloudEvents envelope convention as every other IAM service (HLD §9.2), for consistency, not because any current requirement calls for it.
+`DepartmentCatalogChanged` is serialized as a **CloudEvents 1.0 JSON envelope** — the same envelope convention every other IAM service uses (HLD §9.2):
+
+```jsonc
+{
+  "id":              "<uuid-v4>",
+  "type":            "DepartmentCatalogChanged",
+  "source":          "iam-catalog-admin",
+  "specversion":     "1.0",
+  "datacontenttype": "application/json",
+  "time":            "2026-09-16T10:30:00Z",
+  "subject":         "departments",
+  "data": {
+    "department_id": "<uuid>",
+    "code":          "ENGINEERING",
+    "change_type":   "retired"        // "created" | "renamed" | "retired"
+  }
+}
+```
+
+The SNS message additionally carries a **`EventType: DepartmentCatalogChanged` MessageAttribute** (String type) — required by the SQS filter policies on `catalog-orgm-q` and `catalog-groupmap-q` so only department events are delivered to those queues.
+
+**No Glue wire-format header** (§7.4.1) — unlike org_membership's outbox-encoded events, this service publishes raw JSON. Consumers do not need to call `stripGlueHeader()`.
+
+This service consumes **no** inbound events — no serialization format applies for consumption.
 
 ### 7.4 AsyncAPI / schema governance participation
 
-This service ships **no `api/asyncapi.yaml`** and is **not registered** with the `platform-schemagov` pipeline (§19) — there is no event type for `schema-gov extract`/`validate`/`register` to act on. This is an explicit, documented exemption rather than a gap: a future reviewer checking why this service has no CI job wired to `schema-registry.yml` should find this paragraph, not an unexplained absence. If a genuine event need ever arises here (for example, a future `DepartmentCatalogChanged` notification to downstream caches, in place of today's TTL-only propagation, per §16 CAT-D3), it re-enters the normal `schema-gov` pipeline at that time, exactly as every other IAM event does.
+This service ships `api/asyncapi.yaml` (embedded into the binary at compile time via `api/embed.go` and served unauthenticated at `GET /asyncapi.yaml`) but is **not registered** with the `platform-schemagov` pipeline — the `DepartmentCatalogChanged` event is an advisory cache-invalidation hint, not a domain lifecycle event, and has not been submitted for formal HLD §9.4 catalogue registration (tracked as a future step per CAT-EVT-5). The spec is maintained manually; update it when the event contract changes.
+
+**Event contract (interim, pre-registration):**
+
+| Field | Value |
+|-------|-------|
+| Event type | `DepartmentCatalogChanged` |
+| Producer | `iam-catalog-admin` |
+| SNS topic | `iam-catalog-events` |
+| Consumers | `iam-org-membership` via `catalog-orgm-q`; `iam-group-mapping` via `catalog-groupmap-q` (consumer pending Gap 14) |
+| Trigger | Every successful CAT-1 (`POST /operator/departments`) or CAT-2 (`PATCH /operator/departments/:id`) write |
+| Delivery | Fire-and-forget, fail-open — missed delivery self-heals within 60s TTL |
+| Filter policy | `{ "EventType": ["DepartmentCatalogChanged"] }` on both SQS subscriptions |
 
 #### 7.4.1 AWS Glue Schema Registry
 
-**N/A — no registry entry exists for this service, for the same reason as §7.4.** Services that publish events (e.g. User Profile, `iam-lld-user-profile.md` §7.3.1) register each event type's JSON Schema as a Glue schema version and encode/decode payloads against it on publish/consume. This service has no event type to register a schema for, no Glue registry name configured in its environment (§12), and no `github.com/aws/aws-sdk-go-v2/service/glue`/`.../schemas` dependency in `go.mod`. Stated explicitly here, alongside §7.4, so a reviewer checking this service against the platform's full event-architecture checklist (AsyncAPI, schema governance, Glue Schema Registry) finds three consistent "N/A, and here is why" statements rather than two explained absences and one unexplained gap.
+**N/A.** This service publishes raw CloudEvents JSON — no Glue wire-format header, no schema version UUID prepended, no `github.com/aws/aws-sdk-go-v2/service/glue` or `.../schemas` dependency in `go.mod`. The AWS SDK v2 dependency added at v1.36 (§3.1) is for the SNS `Publish` call only, not Glue encoding. Consumers do not need a Glue client to decode messages from this service.
 
-**Cross-checked directly against `iam-user-profile/deploy/monitoring/schema-registry-alerts.yml`** (v1.20) — that sibling ships a `PrometheusRule` alerting on `glue_schema_registry_*`/`glue_schema_version` metrics emitted by `schema-gov metrics` (`platform-schemagov`) against its own `internal/eventschema/` and `api/asyncapi.yaml`. None of that exists in this repository, for exactly the reason stated above — no schema-registry alert file is missing here; there is nothing for one to alert on.
+Cross-checked against `iam-user-profile/deploy/monitoring/schema-registry-alerts.yml` — that sibling alerts on `glue_schema_registry_*` metrics because it registers schemas with Glue. This service does not; no schema-registry alert file is needed here.
 
 ### 7.5 Event propagation behavior
 
@@ -695,11 +756,11 @@ Every write (CAT-1, CAT-2, CAT-5) is, by the same convention the source LLD alre
 
 | # | Invariant |
 |---|---|
-| CAT-EVT-1 | This service publishes **no** SNS events and therefore requires **no** outbox table, no outbox-runner worker, and no `platform-events` publisher wiring. |
+| CAT-EVT-1 | This service publishes `DepartmentCatalogChanged` to SNS (§7.2) when `CATALOG_SNS_TOPIC_ARN` is set via `platform-events.Publisher` (`events.NewSNSPublisher` + `config.LoadSNS()`). No transactional outbox — publish is fire-and-forget; a missed notification self-heals within the 60s cache TTL. |
 | CAT-EVT-2 | This service consumes **no** SQS events and therefore requires **no** `processed_events` dedup ledger and no SQS consumer process. |
-| CAT-EVT-3 | This service is **not** registered with `platform-schemagov` and ships no `asyncapi.yaml` — an explicit, documented exemption (§7.4), not an omission. |
-| CAT-EVT-4 | Write visibility to consumers is governed entirely by cache TTL (§6), not by event propagation — there is no sub-TTL delivery guarantee and none is promised. |
-| CAT-EVT-5 | If a future requirement introduces an event here, it must re-enter the normal `schema-gov` pipeline and receive an HLD §9.4 catalogue entry like any other IAM event — no ad hoc event type may bypass that governance. |
+| CAT-EVT-3 | This service ships `api/asyncapi.yaml` (embedded in the binary, served at `GET /asyncapi.yaml`) but is **not** registered with `platform-schemagov` — an explicit, documented exemption (§7.4), not an omission. |
+| CAT-EVT-4 | Write visibility to consumers is primarily governed by cache TTL (§6). When `CATALOG_SNS_TOPIC_ARN` is set, `DepartmentCatalogChanged` provides a sub-TTL hint that allows consumers to clear their caches immediately — but this is advisory only, not a delivery guarantee. |
+| CAT-EVT-5 | Any additional event type introduced here must re-enter the normal `schema-gov` pipeline and receive an HLD §9.4 catalogue entry — no ad hoc event type may bypass that governance. |
 
 ---
 
@@ -1133,7 +1194,20 @@ db:
 replicas: 2                       # §13.1
 ```
 
-Secrets: `DATABASE_URL`/`MIGRATION_DATABASE_URL` (RDS Postgres connection strings) and `VALKEY_URL` (the `rediss://` Valkey connection string) — corrected v1.23; this section previously said "none beyond the standard RDS Postgres connection string," omitting `MIGRATION_DATABASE_URL` and `VALKEY_URL`, both of which `values.yaml` secret-manages via the same mechanism. This service has no third-party *credential* to rotate in the sense every other IAM service means by that phrase — no Keycloak Admin API, no external IdP secret (§3) — but it does hold three connection-string secrets, not one, all managed via the platform's existing External Secrets Operator convention, identically to every other IAM service. Configuration is validated at startup, failing fast on an invalid or missing required value, rather than starting in a partially-configured state.
+**Environment variables (complete list):**
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `DATABASE_URL` | Yes (or PG_* vars) | — | RDS Postgres app DSN |
+| `MIGRATION_DATABASE_URL` | When `PG_BOUNCER_MODE=true` | — | Direct DSN bypassing PgBouncer for migrations |
+| `VALKEY_URL` | Yes | — | `rediss://` Valkey connection string |
+| `CATALOG_TTL_SECONDS` | No | `60` | TTL for `cat:departments` and `cat:plans` cache keys |
+| `CATALOG_SNS_TOPIC_ARN` | No | — | ARN of the `iam-catalog-events` SNS topic. When set, `SNSEventNotifier` is wired and `DepartmentCatalogChanged` is published after every CAT-1/CAT-2 write. When unset, `NoopEventNotifier` is used — no SNS calls, no external dependency (§7.2) |
+| `APP_PORT` | No | `8081` | API server port |
+| `METRICS_PORT` | No | `9090` | Prometheus `/metrics` port (separate from API port) |
+| `APP_ENV` | No | `dev` | Environment name — controls SSL enforcement, Gin release mode |
+
+Secrets: `DATABASE_URL`/`MIGRATION_DATABASE_URL` (RDS Postgres connection strings), `VALKEY_URL` (Valkey connection string), and `CATALOG_SNS_TOPIC_ARN` (SNS topic ARN, added v1.36) — all secret-managed via External Secrets Operator in staging/production. This service has no Keycloak Admin API or external IdP credential to rotate. Configuration is validated at startup, failing fast on missing or misconfigured required values.
 
 Of the four example keys above, only `catalogTtlSeconds` and `db.pool.maxConns` have shipped code/Helm representation (`CATALOG_TTL_SECONDS`/`PG_MAX_CONNS`, `main.go`). The other two are correctly absent, not overlooked:
 
@@ -1480,3 +1554,73 @@ Unlike every tenant-scoped IAM service, this service has no per-tenant hot path 
 ---
 
 *End of document. This LLD refines Document 1 (`01-hld-delta-decomposition.md`) and `org_membership_lld_5.md`'s `departments`/`plans` sections, and is the input to implementation of the `iam-catalog-admin` service. §1.1 records where each source document is refined; §16 tracks every remaining open item.*
+
+---
+
+## Appendix — Compatibility Gap Fixes (2026-09-15)
+
+Cross-service compatibility audit against `iam-org-membership` identified and resolved the following issues in this service.
+
+### Fix 1 — `DepartmentResponse.ID` Type Inconsistency (Gap 10)
+
+**Problem:** `DepartmentResponse.ID` was declared as Go `string` type in `dto.go`. org_membership's catalogadmin client decoded it into `uuid.UUID`. The wire format was always a valid UUID string so decoding worked, but the Go type mismatch was confusing and fragile — if a non-UUID value ever appeared in the field, org_membership would fail to decode the entire response.
+
+**Fix:** Changed `DepartmentResponse.ID` from `string` to `uuid.UUID`. `uuid.UUID` marshals to the same string format — no wire format change, no consumer update required.
+
+**Files changed:**
+- `internal/adapter/inbound/http/dto.go` — `ID string` → `ID uuid.UUID`; `import "github.com/google/uuid"` added
+- `internal/adapter/inbound/http/department_handler.go` — `departmentToResponse` changed from `d.ID.String()` to `d.ID`
+
+---
+
+### Fix 2 — Tracing Verified Working (Gap 13)
+
+**Problem:** There was a concern that org_membership's outbound HTTP calls to this service did not propagate the W3C `traceparent` header, breaking distributed traces.
+
+**Result:** Verified that org_membership's `httpx.NewClient` uses `otelhttp.NewTransport` which automatically injects `traceparent`. This service receives it via `gincommon.ObservabilityMiddlewares`. The full trace chain is intact — no code change was required.
+
+**Files changed:**
+- `cmd/catalog-admin-config/main.go` — added confirming comment at `gincommon.InitTracingFromEnv()` call
+
+---
+
+### Fix 3 — `DepartmentCatalogChanged` Event Architecture (Gap 12)
+
+**Problem:** When an operator creates, renames, or retires a department, consumers (org_membership, group_mapping) do not learn about the change until their local caches expire — up to 11 minutes (60s cat:departments TTL + 600s consumer TTL chain).
+
+**TL Decision:** Add a `DepartmentCatalogChanged` event published after every successful CAT-1 or CAT-2 write.
+
+**What was implemented:** A clean port-and-adapter architecture without requiring `platform-events` or AWS SDK immediately. `NoopEventNotifier` is the default (zero deps). Swap for `SNSEventNotifier` once infra provisions the SNS topic.
+
+**Files added:**
+- `internal/core/port/event_notifier.go` — `EventNotifier` port + `DepartmentChangeType` enum (`created`, `renamed`, `retired`)
+- `internal/adapter/outbound/events/noop_notifier.go` — default no-op implementation
+- `internal/adapter/outbound/events/sns_notifier.go` — `SNSEventNotifier`: publishes CloudEvents 1.0 envelope to SNS with `EventType: DepartmentCatalogChanged` MessageAttribute; uses `snsPublisher` interface for testability; fail-open (publish error never fails the write)
+- `internal/adapter/outbound/events/sns_notifier_test.go` — 4 tests: payload shape, all 3 change types, SNS error propagation, interface compliance
+- `deploy/messaging/README.md` — full architecture diagram and status table
+- `deploy/messaging/sns_infrastructure.tf.example` — Terraform for `iam-catalog-events` SNS + `catalog-orgm-q` / `catalog-groupmap-q` SQS queues
+
+**Files changed:**
+- `internal/core/service/department_service.go` — `WithEventNotifier()` setter + `notify()` helper called after `Create()` (DepartmentCreated) and `Patch()` (DepartmentRenamed / DepartmentRetired)
+- `cmd/catalog-admin-config/main.go` — conditionally wires `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set; falls back to `NoopEventNotifier` with a warning log if init fails; `port` import added
+- `go.mod` / `go.sum` — `github.com/aws/aws-sdk-go-v2/service/sns v1.47.0` added (+ config, credentials, imds transitive deps)
+
+**Status:**
+
+| What | Who | Status |
+|------|-----|--------|
+| `SNSEventNotifier` real implementation | Developer | ✅ Done — `internal/adapter/outbound/events/sns_notifier.go` |
+| Apply `deploy/messaging/sns_infrastructure.tf.example` | Infra team | ✅ Done |
+| Set `CATALOG_SNS_TOPIC_ARN` in Helm values | DevOps | ✅ Done |
+| Set `SQS_CATALOG_ORGM_QUEUE_URL` in org_membership | DevOps | ✅ Done |
+
+---
+
+### Fix 4 — `x-tenant-id: uuid.Nil` Explicitly Allowed on Internal Routes (Gap 11)
+
+**Problem:** CAT-I1 and CAT-I2 are cross-tenant calls — org_membership has no real tenant to scope to. `IdentityBridgeMiddleware` requires a well-formed UUID in `x-tenant-id` on every route (platform-wide header contract). org_membership sends `uuid.Nil` (`00000000-0000-0000-0000-000000000000`) as a placeholder. This worked because `uuid.Nil` is a valid UUID format, but the intent was undocumented — a future `platform-gincommon` update rejecting `uuid.Nil` semantically would silently break all CAT-I1/CAT-I2 calls with 401.
+
+**Fix:** Updated `IdentityBridgeMiddleware` to explicitly document and allow `uuid.Nil` on internal routes. The value is accepted (it parses as a valid UUID) and never read after parsing — the allowance is now stated in code comments rather than being an accidental side-effect of the UUID parser's behaviour.
+
+**Files changed:**
+- `internal/adapter/inbound/http/middleware.go` — added explicit comment permitting `uuid.Nil` on cross-tenant internal calls (CAT-I1/CAT-I2); documents the Gap-11 risk and the long-term platform fix (a `platform-gincommon` escape hatch for cross-tenant internal routes)

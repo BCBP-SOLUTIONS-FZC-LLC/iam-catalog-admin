@@ -107,8 +107,8 @@ func TestDepartmentHandler_Patch_BothImmutableFields_CodeCheckedFirst_Returns422
 	require.NoError(t, json.Unmarshal(wCreate.Body.Bytes(), &created))
 
 	patchBody := []byte(`{"code":"CHANGED","is_system":true,"record_version":1}`)
-	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID, patchBody, []string{"platform_operator"})
-	setParams(c, gin.Params{{Key: "id", Value: created.ID}})
+	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID.String(), patchBody, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "id", Value: created.ID.String()}})
 	h.Patch(c)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
 	var resp ErrorResponse
@@ -234,8 +234,8 @@ func TestDepartmentHandler_Patch_Success(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w1.Body.Bytes(), &created))
 
 	patchBody := []byte(`{"name":"HR Dept","record_version":1}`)
-	c2, w2 := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID, patchBody, []string{"platform_operator"})
-	setParams(c2, gin.Params{{Key: "id", Value: created.ID}})
+	c2, w2 := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID.String(), patchBody, []string{"platform_operator"})
+	setParams(c2, gin.Params{{Key: "id", Value: created.ID.String()}})
 	h.Patch(c2)
 	require.Equal(t, http.StatusOK, w2.Code)
 	var updated DepartmentResponse
@@ -256,8 +256,8 @@ func TestDepartmentHandler_Patch_OptimisticLockConflict(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w1.Body.Bytes(), &created))
 
 	patchBody := []byte(`{"name":"Marketing Dept","record_version":999}`)
-	c2, w2 := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID, patchBody, []string{"platform_operator"})
-	setParams(c2, gin.Params{{Key: "id", Value: created.ID}})
+	c2, w2 := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+created.ID.String(), patchBody, []string{"platform_operator"})
+	setParams(c2, gin.Params{{Key: "id", Value: created.ID.String()}})
 	h.Patch(c2)
 	assert.Equal(t, http.StatusConflict, w2.Code)
 }
