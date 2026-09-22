@@ -448,6 +448,7 @@ The service will not start without the variables marked **required**
 | **No Keycloak credential of any kind** | This service never calls the Keycloak Admin API — it has no admin-API dependency of any kind |
 | **No PII** | Neither table has ever held personal data |
 
+
 ---
 
 ## Observability
