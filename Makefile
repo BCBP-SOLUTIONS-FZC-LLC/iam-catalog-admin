@@ -37,6 +37,11 @@ TEST_INTERNAL_PKGS := ./internal/adapter/inbound/http/... \
 
 COVER_PKG_LIST := $(shell $(GO) list ./internal/... ./pkg/... 2>/dev/null | tr '\n' ',' | sed 's/,$$//')
 
+# Every build tag a test file here declares (integration and e2e test suites). vet and lint run a
+# second pass with all of them — CI's quality gate calls `make vet` /
+# `make lint`, so without it the tagged test files were never checked.
+ALL_TEST_TAGS := integration,e2e
+
 .PHONY: help
 help:
 	@echo "Available commands:"
@@ -44,8 +49,9 @@ help:
 	@echo "  make tidy            - go mod tidy"
 	@echo "  make fmt             - gofmt -w ."
 	@echo "  make fmt-check       - verify gofmt formatting (mirrors CI)"
-	@echo "  make vet             - go vet all packages"
+	@echo "  make vet             - go vet (default build + every test build tag)"
 	@echo "  make lint            - alias for vet (no golangci-lint config yet)"
+	@echo "  make arch-lint       - run go-arch-lint against .go-arch-lint.yml"
 	@echo "  make mod-verify      - go mod verify"
 	@echo "  make vuln-check      - govulncheck on internal + pkg"
 	@echo "  make test            - unit tests only (no Docker required)"
@@ -59,7 +65,7 @@ help:
 	@echo "  make cover           - merged coverage HTML report across unit+postgres+e2e (requires Docker)"
 	@echo "  make cover-func      - merged coverage summary by function across unit+postgres+e2e (requires Docker)"
 	@echo "  make validate-metrics - validate metric names/suffixes against the observability standard"
-	@echo "  make ci              - tidy + fmt-check + vet + lint + validate-metrics + test-ci + build"
+	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + test-ci + build"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"
@@ -101,9 +107,16 @@ fmt-check:
 .PHONY: vet
 vet:
 	$(GO) vet ./...
+	$(GO) vet -tags=$(ALL_TEST_TAGS) ./...
 
 .PHONY: lint
 lint: vet
+
+# arch-lint: enforce .go-arch-lint.yml component boundaries — the same script
+# CI runs (validate-test.yml).
+.PHONY: arch-lint
+arch-lint:
+	bash .github/scripts/arch-lint.sh
 
 .PHONY: mod-verify
 mod-verify:
@@ -254,7 +267,7 @@ validate-metrics:
 	python3 scripts/validate_metrics.py
 
 .PHONY: ci
-ci: tidy fmt-check vet lint validate-metrics test-ci build
+ci: tidy fmt-check vet lint arch-lint validate-metrics test-ci build
 
 # -----------------------------
 # COVERAGE
