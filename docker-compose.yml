@@ -30,8 +30,9 @@ services:
     # replacement. Includes SNS + SQS in its free tier — covers the
     # iam-catalog-events topic and the catalog-orgm-q / catalog-groupmap-q
     # queues that carry DepartmentCatalogChanged events (Gap-12 fix).
-    # No Glue Schema Registry needed — catalog-admin publishes plain CloudEvents
-    # 1.0 JSON, not the Glue wire format that iam-org-membership uses.
+    # Includes Glue Schema Registry too: init-floci.sh creates the
+    # iam-catalog-events registry and registers DepartmentCatalogChanged, so
+    # the app publishes the real Glue wire format locally.
     image: floci/floci:2.1.0-compat
     ports:
       # Host 4568 → container 4566. 4566 is claimed by iam-user-profile2's
@@ -45,23 +46,25 @@ services:
       # http://floci:4566/... instead of http://localhost:4566/...) so
       # floci-ui can resolve those URLs from inside its own container.
       FLOCI_HOSTNAME: floci
-      # init-floci.sh makes ~15 sequential aws CLI round-trips (1 topic,
-      # 4 queues, 2 subscriptions); 30 s is generous headroom.
+      # init-floci.sh makes ~17 sequential aws CLI round-trips (1 topic,
+      # 4 queues, 2 subscriptions, 1 registry + 1 schema); 30 s is generous
+      # headroom.
       FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "30"
     volumes:
       - floci_data:/app/data
       - ./scripts/init-floci.sh:/etc/floci/init/ready.d/init-floci.sh
+      - ./internal/adapter/outbound/events/schemas:/etc/floci/init/schemas:ro
     healthcheck:
-      # Checks for catalog-groupmap-q (the last queue init-floci.sh creates
-      # before the subscriptions). The SNS topic exists after ~2 round-trips
-      # while queue creation runs through ~6 more — a topic-only check would
-      # report healthy before all queues exist.
+      # Checks for the DepartmentCatalogChanged Glue schema — the last thing
+      # init-floci.sh creates — so healthy means the whole topology exists and
+      # an app started with GLUE_REGISTRY_NAME set won't fail GlueCodec's
+      # startup lookup.
       #
       # --region must be explicit: the compat image's AWS CLI defaults to
       # us-east-1 regardless of FLOCI_DEFAULT_REGION (floci treats region as
       # an isolation boundary, so a us-east-1 call can't see ap-south-1 queues).
-      test: ["CMD", "aws", "--region", "ap-south-1", "sqs", "get-queue-url",
-             "--queue-name", "catalog-groupmap-q"]
+      test: ["CMD", "aws", "--region", "ap-south-1", "glue", "get-schema",
+             "--schema-id", "RegistryName=iam-catalog-events,SchemaName=DepartmentCatalogChanged"]
       interval: 5s
       timeout: 5s
       retries: 12

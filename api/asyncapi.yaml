@@ -37,9 +37,18 @@ info:
     - **No at-least-once guarantee** — if the service crashes between the
       DB commit and the SNS publish, the event is lost. This is acceptable
       because the cache TTL recovers the consumer within 60 seconds.
-    - **No Glue wire-format header** — the SNS message body is plain
-      platform-events envelope JSON, not Glue-encoded. Consumers do not
-      need a Glue client to decode it.
+    - **Glue-framed payload** — like every other IAM producer, the
+      envelope's `data` is AWS Glue Schema Registry wire format
+      (`[0x03][0x00][16-byte schema version UUID]` + JSON, base64 in the
+      envelope) and `dataschema` carries the version UUID. The schema is
+      `DepartmentCatalogChanged` in the `iam-catalog-events` registry. The
+      version is resolved once at startup by this binary's own embedded
+      definition (`glue:GetSchemaByDefinition`, must be `AVAILABLE`) and never
+      refreshed; an unregistered definition fails startup. The payload is
+      validated against the same schema before publish. Consumers wire a
+      decode-only Glue codec (`events.WithConsumerCodec`), which platform-events
+      calls only when `dataschema` is set, so a dev-mode plain-JSON message
+      (`GLUE_REGISTRY_NAME` unset) still decodes.
 
     ## SNS / SQS topology
 
@@ -89,8 +98,9 @@ servers:
       Downstream SQS queues (`catalog-orgm-q`, `catalog-groupmap-q`) subscribe
       to this topic with an `EventType = DepartmentCatalogChanged` filter
       policy. The pod's IRSA role is scoped to `sns:Publish` on this topic's
-      ARN only (deploy/iam/policy.json). No Glue Schema Registry integration —
-      messages are plain CloudEvents 1.0 JSON.
+      ARN, plus `glue:GetSchemaByDefinition` on the `iam-catalog-events`
+      Glue registry (deploy/messaging/sns_infrastructure.tf.example). Payloads
+      are Glue-framed (see the cloudEventsJsonEnvelope trait).
     bindings:
       sns:
         topicArn: "arn:aws:sns:us-east-1:000000000000:iam-catalog-events"
@@ -152,14 +162,18 @@ operations:
 
       Processing order in `SNSEventNotifier`:
         1. Build a `platform-events.Envelope` with a fresh UUID v7 `id` via
-           `events.NewEnvelope` (SystemTenant, subject=departments,
+           `events.NewEnvelope` (no tenant, subject=departments,
            specversion=1.0).
-        2. The `platform-events` SNS publisher sets the `EventType:
+        2. The publisher's codec validates `data` against the embedded
+           `DepartmentCatalogChanged` schema, then Glue-encodes it and sets
+           `dataschema` to the schema version UUID.
+        3. The `platform-events` SNS publisher sets the `EventType:
            DepartmentCatalogChanged` MessageAttribute automatically
            (configured at publisher construction; required for SQS filter
            policies on downstream queues).
-        3. Call `publisher.Publish` — fail-open on error (error returned to
-           `DepartmentService.notify()`, which discards it).
+        4. Call `publisher.Publish` — fail-open on error, including a schema
+           violation (error returned to `DepartmentService.notify()`, which
+           logs and discards it).
     messages:
       - $ref: "#/channels/iam-catalog-events/messages/DepartmentCatalogChanged"
 
@@ -187,23 +201,29 @@ components:
       in: header
       description: >-
         AWS IAM role attached to the pod via IRSA (IAM Roles for Service
-        Accounts) — see deploy/iam/policy.json. Scoped to `sns:Publish` on
-        `iam-catalog-events` topic ARN only; no other SNS/SQS actions granted.
+        Accounts) — see deploy/messaging/sns_infrastructure.tf.example.
+        Scoped to `sns:Publish` on the `iam-catalog-events` topic ARN and
+        `glue:GetSchemaByDefinition` on the `iam-catalog-events` Glue
+        registry and its schemas; no other SNS/SQS/Glue actions granted.
 
   messageTraits:
     cloudEventsJsonEnvelope:
       description: |
-        Message body is a `platform-events.Envelope` — plain UTF-8 JSON,
-        no AWS Glue Schema Registry wire-format header, no compression.
-        Consumers decode the body directly as JSON without a Glue client.
-        This differs from sibling services (e.g. iam-org-membership) that
-        prepend an 18-byte Glue header — consumers of this topic do NOT need
-        to call stripGlueHeader().
+        Message body is a `platform-events.Envelope` (see
+        DepartmentCatalogChangedEnvelope) whose `data` is Glue-framed, the
+        same as every sibling IAM producer: base64 of
+        `[0x03][0x00][16-byte schema version UUID]` + the
+        DepartmentCatalogChangedPayload JSON, with `dataschema` set to the
+        version UUID. Consumers strip the 18-byte header with a decode-only
+        Glue codec. No Glue client or registry access is needed on the consumer
+        side, since the header is self-describing.
 
   messages:
     DepartmentCatalogChanged:
       name: DepartmentCatalogChanged
       title: Department Catalog Changed
+      x-lifecycle:
+        status: active
       summary: >-
         A department in the global catalog was created, renamed, or retired.
         Consumers should clear their local department caches on receipt.
@@ -218,49 +238,31 @@ components:
         - name: DepartmentRetiredExample
           summary: An operator retired the ENGINEERING department.
           payload:
-            id: "019432de-2d5b-7000-8000-ef1234567890"
-            type: "DepartmentCatalogChanged"
-            source: "iam-catalog-admin"
-            specversion: "1.0"
-            time: "2026-09-16T10:30:00.000000000Z"
-            subject: "departments"
-            data:
-              department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
-              code: "ENGINEERING"
-              change_type: "retired"
+            department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
+            code: "ENGINEERING"
+            change_type: "retired"
         - name: DepartmentCreatedExample
           summary: An operator added a new department to the catalog.
           payload:
-            id: "019432de-2d5b-7001-8000-123456789abc"
-            type: "DepartmentCatalogChanged"
-            source: "iam-catalog-admin"
-            specversion: "1.0"
-            time: "2026-09-16T11:00:00.000000000Z"
-            subject: "departments"
-            data:
-              department_id: "a1b2c3d4-e5f6-7890-abcd-123456789abc"
-              code: "OPERATIONS"
-              change_type: "created"
+            department_id: "a1b2c3d4-e5f6-7890-abcd-123456789abc"
+            code: "OPERATIONS"
+            change_type: "created"
         - name: DepartmentRenamedExample
           summary: An operator renamed an existing department.
           payload:
-            id: "019432de-2d5b-7002-8000-e07fc1f90ae7"
-            type: "DepartmentCatalogChanged"
-            source: "iam-catalog-admin"
-            specversion: "1.0"
-            time: "2026-09-16T12:00:00.000000000Z"
-            subject: "departments"
-            data:
-              department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
-              code: "ENGINEERING"
-              change_type: "renamed"
+            department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
+            code: "ENGINEERING"
+            change_type: "renamed"
 
   schemas:
-    DepartmentCatalogChangedPayload:
+    DepartmentCatalogChangedEnvelope:
       type: object
       description: >-
+        Documentation only — not a registered schema. The
         `platform-events.Envelope` published by iam-catalog-admin to
-        iam-catalog-events. Consumers only need to read `type` to confirm
+        iam-catalog-events; its `data` carries the Glue-framed
+        DepartmentCatalogChangedPayload and `dataschema` its Glue schema
+        version UUID. Consumers only need to read `type` to confirm
         event type and then clear their department caches — the `data` payload
         provides additional context (which department changed and how) but is
         not required for the cache-clear operation itself.
@@ -314,14 +316,28 @@ components:
           description: >-
             Platform-events subject — always `departments` for this event
             type, identifying the resource category that changed.
+        dataschema:
+          type: string
+          format: uuid
+          description: >-
+            Glue schema version UUID of the DepartmentCatalogChanged schema
+            that `data` was encoded with. Absent only in dev/test, where
+            `GLUE_REGISTRY_NAME` is unset and `data` is plain JSON.
         data:
-          $ref: "#/components/schemas/DepartmentCatalogChangedData"
+          type: string
+          contentEncoding: base64
+          description: >-
+            base64 of the 18-byte Glue header + DepartmentCatalogChangedPayload
+            JSON (plain JSON when `dataschema` is absent).
 
-    DepartmentCatalogChangedData:
+    DepartmentCatalogChangedPayload:
       type: object
       description: >-
-        Event-specific payload embedded in the CloudEvents envelope `data`
-        field. Carries enough information for a consumer to know which
+        The registered `DepartmentCatalogChanged` schema (Glue registry
+        `iam-catalog-events`): the event-specific payload carried, Glue-framed,
+        in the envelope's `data` field. OPEN (`additionalProperties: true`),
+        like every IAM produced schema, so additive fields never break a
+        consumer. Carries enough information for a consumer to know which
         department changed and how — though consumers typically only need
         to clear their full department cache on any receipt, regardless of
         `change_type`.
@@ -361,4 +377,4 @@ components:
             (e.g. only hard-fail new department assignments on `retired`)
             but most consumers simply clear their full department cache on
             any `change_type`.
-      additionalProperties: false
+      additionalProperties: true

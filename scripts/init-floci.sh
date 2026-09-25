@@ -7,10 +7,14 @@
 #   1 SNS topic  — iam-catalog-events
 #   4 SQS queues — catalog-orgm-q + DLQ, catalog-groupmap-q + DLQ
 #   2 SNS→SQS subscriptions — each filtered to EventType=DepartmentCatalogChanged
-#
-# No Glue Schema Registry — catalog-admin publishes plain CloudEvents 1.0 JSON
-# (no Glue wire-format header, no GlueCodec). Consumers decode messages directly
-# as JSON without a Glue client. See api/asyncapi.yaml for the event contract.
+#   1 Glue registry — iam-catalog-events
+#   1 Glue schema   — DepartmentCatalogChanged, registered from the same
+#                     JSON Schema file events.GlueCodec ships
+#                     (internal/adapter/outbound/events/schemas/, mounted
+#                     read-only at /etc/floci/init/schemas), so the app runs
+#                     locally with the real Glue wire format when
+#                     GLUE_REGISTRY_NAME=iam-catalog-events is set, like every
+#                     other IAM producer. See api/asyncapi.yaml for the contract.
 #
 # The docker-compose `floci` service mounts this script at
 # /etc/floci/init/ready.d/init-floci.sh, so it runs once the emulator is up.
@@ -20,6 +24,7 @@ set -euo pipefail
 AWS_REGION=ap-south-1
 AWS_ACCOUNT=000000000000
 MAX_RECEIVES=5
+SCHEMAS_DIR=/etc/floci/init/schemas
 
 # The AWS CLI baked into the floci compat image defaults AWS_DEFAULT_REGION
 # to us-east-1 regardless of the emulator's own FLOCI_DEFAULT_REGION — pin
@@ -118,14 +123,31 @@ subscribe_queue iam-catalog-events catalog-groupmap-q \
   '{"EventType": ["DepartmentCatalogChanged"]}'
 
 # ────────────────────────────────────────────────────────────────────────
+# Glue Schema Registry — last, so the compose healthcheck (get-schema) only
+# passes once the whole topology exists. Floci matches GetSchemaByDefinition
+# on the normalised definition, so registering the file as-is resolves the
+# compact form GlueCodec looks up.
+# ────────────────────────────────────────────────────────────────────────
+
+aws glue create-registry --registry-name iam-catalog-events >/dev/null
+aws glue create-schema \
+  --registry-id "RegistryName=iam-catalog-events" \
+  --schema-name DepartmentCatalogChanged \
+  --data-format JSON \
+  --compatibility BACKWARD \
+  --schema-definition "file://${SCHEMAS_DIR}/department_catalog_changed.json" >/dev/null
+
+# ────────────────────────────────────────────────────────────────────────
 # Summary
 # ────────────────────────────────────────────────────────────────────────
 
 topic_count=$(aws sns list-topics --query 'length(Topics)' --output text)
 queue_count=$(aws sqs list-queues --query 'length(QueueUrls)' --output text)
 sub_count=$(aws sns list-subscriptions --query 'length(Subscriptions)' --output text)
+schema_count=$(aws glue list-schemas --registry-id RegistryName=iam-catalog-events --query 'length(Schemas)' --output text)
 
 echo "Floci init complete."
 echo "  SNS topics:        ${topic_count} (expected 1)"
 echo "  SQS queues+DLQs:   ${queue_count} (expected 4 = 2 pairs)"
 echo "  SNS subscriptions: ${sub_count} (expected 2)"
+echo "  Glue schemas:      ${schema_count} (expected 1)"

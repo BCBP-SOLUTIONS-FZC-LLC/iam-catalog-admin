@@ -1,7 +1,7 @@
 // Package main is the composition root for the Catalog / Admin Config
-// Service (LLD §3). This service is a pure leaf: no outbound synchronous
-// calls to any other IAM service, no outbox/SNS/SQS (LLD §7, CAT-EVT-1/2),
-// and no RLS/tenant-context GUC (LLD §10 — neither departments nor plans
+// Service (LLD §3). This service is a leaf: no outbound synchronous call to
+// any other IAM service on a request path, no transactional outbox, no SQS
+// consumer (LLD §7, CAT-EVT-1/2), and no RLS/tenant-context GUC (LLD §10 — neither departments nor plans
 // carries a tenant_id). The startup sequence otherwise mirrors
 // iam-org-membership's cmd/server/main.go so the two services share
 // on-call ergonomics (same health/readyz/metrics shape, same middleware
@@ -20,7 +20,10 @@ import (
 	"syscall"
 	"time"
 
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/glue"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
@@ -198,7 +201,15 @@ func main() {
 	// a missed notification self-heals within the cat:departments 60s TTL.
 	var notifier port.EventNotifier = eventsadapter.NewNoopEventNotifier()
 	if topicARN := os.Getenv("CATALOG_SNS_TOPIC_ARN"); topicARN != "" {
-		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(topicARN)
+		// Glue-framed like every other IAM producer. A Glue failure is fatal
+		// (unlike the SNS client below): publishing under an unresolved or
+		// wrong schema version would mislabel every event, while a missing
+		// notifier only delays cache propagation to the 60s TTL.
+		codec, codecErr := buildEventCodec(context.Background(), os.Getenv("GLUE_REGISTRY_NAME"))
+		if codecErr != nil {
+			panic(fmt.Sprintf("event codec: %v", codecErr))
+		}
+		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(topicARN, codec)
 		if snsErr != nil {
 			log.Warn("SNS event notifier init failed, falling back to noop", map[string]interface{}{
 				"error":     snsErr.Error(),
@@ -217,6 +228,11 @@ func main() {
 	planSvc := service.NewPlanService(planRepo, cache).
 		WithCacheTTL(catalogTTL).
 		WithLogger(log)
+
+	// CAT-Q7/CAT-D14: deliver the CAT-1/CAT-2/CAT-5 audit entries the
+	// repositories enqueue to Audit Log's AL-5 ingest. Background only;
+	// stops on cancelBackground.
+	startAuditDelivery(ctx, pool, log)
 
 	deptH := httpadapter.NewDepartmentHandler(deptSvc)
 	planH := httpadapter.NewPlanHandler(planSvc)
@@ -313,7 +329,9 @@ func main() {
 	// Order: (1) HTTP Shutdown — stop accepting new requests, drain
 	// in-flight; (2) metrics server Shutdown; (3) cancelBackground;
 	// (4) shutdownTracing; (5) logger flush. No outbox/SQS-consumer drain
-	// step — this service has neither (LLD §7, CAT-EVT-1/2).
+	// step — this service has neither (LLD §7, CAT-EVT-1/2). cancelBackground
+	// stops the audit-entry drainer; an in-flight delivery it interrupts is
+	// retried on the next start (the row is still pending, the key stable).
 	//
 	// Each server gets its own independent 30s budget rather than sharing
 	// one context sequentially — a slow API drain (in-flight requests
@@ -352,6 +370,31 @@ func envOr(key, def string) string {
 	return def
 }
 
+// buildEventCodec returns the DepartmentCatalogChanged publish codec: a
+// ValidatingCodec over a GlueCodec resolved once, by definition, against
+// registryName, or over NoopCodec (plain JSON) when registryName is empty,
+// which validateRequiredEnv allows only in dev (isDevEnv).
+func buildEventCodec(ctx context.Context, registryName string) (events.Codec, error) {
+	var inner events.Codec = events.NoopCodec{}
+	if registryName != "" {
+		awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("load AWS config: %w", err)
+		}
+		glueClient := glue.NewFromConfig(awsCfg, func(o *glue.Options) {
+			if ep := os.Getenv("AWS_ENDPOINT_URL"); ep != "" {
+				o.BaseEndpoint = &ep
+			}
+		})
+		gc, err := eventsadapter.NewGlueCodec(ctx, glueClient, registryName)
+		if err != nil {
+			return nil, err
+		}
+		inner = gc
+	}
+	return eventsadapter.NewValidatingCodec(inner)
+}
+
 // validateRequiredEnv panics with a descriptive message if any environment
 // variable required for correct operation is absent or misconfigured.
 // VALKEY_URL is required in ALL environments — the service has no in-process
@@ -376,6 +419,20 @@ func validateRequiredEnv(appEnv string) {
 			missing = append(missing, "VALKEY_URL: must use rediss:// in production/staging")
 		}
 	}
+	// Every IAM producer Glue-frames its events outside dev; without a
+	// registry the notifier would silently publish plain JSON. Keyed on "not
+	// dev" rather than isProd so the chart's APP_ENV=prod is covered too.
+	if !isDevEnv(appEnv) && os.Getenv("CATALOG_SNS_TOPIC_ARN") != "" && os.Getenv("GLUE_REGISTRY_NAME") == "" {
+		missing = append(missing, "GLUE_REGISTRY_NAME: required with CATALOG_SNS_TOPIC_ARN outside dev (Glue registry iam-catalog-events)")
+	}
+	// Delivering without a valid platform-scope tenant would have every AL-5
+	// call rejected (or, with a real tenant's id, file platform changes in
+	// that tenant's audit history), so a set URL requires a usable sentinel.
+	if os.Getenv("AUDIT_LOG_BASE_URL") != "" {
+		if id, err := uuid.Parse(os.Getenv("AUDIT_PLATFORM_TENANT_ID")); err != nil || id == uuid.Nil {
+			missing = append(missing, "AUDIT_PLATFORM_TENANT_ID: required with AUDIT_LOG_BASE_URL — Audit Log's platform-scope tenant sentinel (a non-nil UUID)")
+		}
+	}
 	if len(missing) > 0 {
 		msg := "startup aborted — required env vars missing or misconfigured:\n"
 		for _, m := range missing {
@@ -383,6 +440,16 @@ func validateRequiredEnv(appEnv string) {
 		}
 		panic(msg)
 	}
+}
+
+// isDevEnv reports whether appEnv is a local/dev/test environment, where
+// plain-JSON events (no Glue registry) are allowed.
+func isDevEnv(appEnv string) bool {
+	switch appEnv {
+	case "dev", "development", "local", "test":
+		return true
+	}
+	return false
 }
 
 // validatePostgresConfig panics if pgcommon.ConfigFromEnv couldn't build a

@@ -142,3 +142,38 @@ groups:
             409 optimistic_lock_conflict for over 15 minutes. Writes are rare enough
             (LLD §2) that a sustained rate points at a caller retry-storm or tooling
             bug, not expected contention.
+
+  - name: catalog_admin_audit_delivery
+    rules:
+      # LLD §7.6.1 / Audit LLD AUDIT-CALLER-1: audit capture never fails a
+      # write, so a delivery problem must be alarmed here, on the producer
+      # side. The gauge is the same pending_audit_entries count seen from
+      # every replica, hence max(), not sum().
+      - alert: IAMCatalogAdminAuditEntriesRejected
+        expr: |
+          max(iam_catalog_admin_pending_audit_entries{job="iam-catalog-admin", status="failed"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: Audit Log permanently rejected {{ $value }} iam-catalog-admin audit entries
+          description: >-
+            pending_audit_entries holds rows AL-5 rejected with a non-retryable 4xx
+            (last_error has the response). These CAT-1/CAT-2/CAT-5 changes are not in
+            the audit trail. Fix the cause, then reset the rows to status='pending'.
+
+      - alert: IAMCatalogAdminAuditDeliveryStalled
+        expr: |
+          max(iam_catalog_admin_pending_audit_entries{job="iam-catalog-admin", status="pending"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: iam-catalog-admin audit entries undelivered for 15 minutes
+          description: >-
+            {{ $value }} audit entries have been waiting for over 15 minutes; the drainer
+            retries every few seconds, so Audit Log (AUDIT_LOG_BASE_URL) is unreachable,
+            or delivery is not configured (iam_catalog_admin_audit_delivery_enabled == 0)
+            or erroring. Nothing is lost: entries stay durable until delivered.

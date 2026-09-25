@@ -1,0 +1,37 @@
+sequenceDiagram
+    participant D as Drainer goroutine<br/>(audit_delivery.go)
+    participant S as AuditDeliveryService
+    participant R as PendingAuditEntryRepository
+    participant DB as Postgres (pending_audit_entries)
+    participant AL as Audit Log AL-5<br/>POST /api/v1/internal/audit-entries
+
+    loop every AUDIT_DELIVERY_INTERVAL (5s)
+        D->>S: DrainOnce(ctx, batch)
+        S->>R: ClaimDue(ctx, batch)
+        R->>DB: UPDATE ... attempts+1, next_attempt_at = now() + lease<br/>WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)
+        Note over R,DB: lease = batch × AUDIT_LOG_TIMEOUT + 30s<br/>undecodable rows parked 'failed' here
+        DB-->>R: claimed rows
+        R-->>S: []PendingAuditEntry
+        loop each claimed row
+            S->>AL: WriteEntry(Idempotency-Key = row id, entry + platform tenant)
+            alt 201 / 200 (replay)
+                AL-->>S: ok
+                S->>R: MarkDelivered (DELETE)
+            else 429 / 5xx / transport error
+                AL-->>S: transient
+                S->>R: MarkRetry (backoff min(2^attempts s, 5 min))
+            else other 4xx
+                AL-->>S: ErrAuditEntryRejected
+                S->>R: MarkFailed (status = 'failed')
+            end
+        end
+        S-->>D: DrainResult{Delivered, Rejected, Retried}
+        D->>D: iam_catalog_admin_audit_delivery_total{outcome} += counts
+        alt Delivered == batch
+            D->>S: DrainOnce again at once
+        else any failure or short batch
+            D->>S: Backlog(ctx)
+            D->>D: iam_catalog_admin_pending_audit_entries{status} = counts
+            D->>D: wait for next tick
+        end
+    end

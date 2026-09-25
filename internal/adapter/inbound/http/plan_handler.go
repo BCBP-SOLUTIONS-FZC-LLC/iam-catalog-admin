@@ -22,8 +22,8 @@ func planToResponse(p *domain.Plan) PlanResponse {
 		Code: string(p.Code), DisplayName: p.DisplayName,
 		WorkflowTemplateLimit: p.WorkflowTemplateLimit, TenderLimit: p.TenderLimit,
 		TrialDurationDays: p.TrialDurationDays, SSOEnabled: p.SSOEnabled,
-		CustomBranding: string(p.CustomBranding), FeatureSet: p.FeatureSet,
-		RecordVersion: p.RecordVersion,
+		CustomBranding: string(p.CustomBranding), AuditQueryWindowDays: p.AuditQueryWindowDays,
+		FeatureSet: p.FeatureSet, RecordVersion: p.RecordVersion,
 	}
 }
 
@@ -113,6 +113,7 @@ func (h *PlanHandler) Patch(c *gin.Context) {
 		TrialDurationDays     *int            `json:"trial_duration_days,omitempty"`
 		SSOEnabled            *bool           `json:"sso_enabled,omitempty"`
 		CustomBranding        *string         `json:"custom_branding,omitempty"`
+		AuditQueryWindowDays  *int            `json:"audit_query_window_days,omitempty"`
 		FeatureSet            map[string]any  `json:"feature_set,omitempty"`
 		RecordVersion         int64           `json:"record_version"`
 	}
@@ -141,11 +142,12 @@ func (h *PlanHandler) Patch(c *gin.Context) {
 		return &vp, nil
 	}
 	patch := &domain.PlanPatch{
-		DisplayName:       body.DisplayName,
-		TrialDurationDays: body.TrialDurationDays,
-		SSOEnabled:        body.SSOEnabled,
-		FeatureSet:        body.FeatureSet,
-		RecordVersion:     body.RecordVersion,
+		DisplayName:          body.DisplayName,
+		TrialDurationDays:    body.TrialDurationDays,
+		SSOEnabled:           body.SSOEnabled,
+		AuditQueryWindowDays: body.AuditQueryWindowDays,
+		FeatureSet:           body.FeatureSet,
+		RecordVersion:        body.RecordVersion,
 	}
 	var parseErr error
 	patch.WorkflowTemplateLimit, parseErr = parseLimit(body.WorkflowTemplateLimit, "workflow_template_limit")

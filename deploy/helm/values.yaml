@@ -1,6 +1,6 @@
 # Default values for iam-catalog-admin.
 # Ported from iam-user-profile's deploy/helm chart, pruned to what this
-# service actually needs (LLD §12/§13): no outbox/SNS/SQS/S3/Glue, no
+# service actually needs (LLD §12/§13): no outbox/SQS/S3, no
 # RLS/GUC, no reconciler CronJob, no per-tenant state. Runs in the `iam`
 # namespace at 2 replicas per the LLD's own "sufficient for MVP load"
 # judgment (§13.1, tracked as CAT-Q5).
@@ -23,8 +23,11 @@ serviceAccount:
   # Leave empty to default to the release's fullname.
   name: ""
   annotations: {}
-  # No IRSA role needed — this service has no AWS SDK dependency (no S3,
-  # SNS, SQS, or Glue; LLD §12's "no third-party credential to rotate").
+  # IRSA role needed only once event publishing is enabled
+  # (env.CATALOG_SNS_TOPIC_ARN): sns:Publish on iam-catalog-events plus
+  # glue:GetSchemaByDefinition on the iam-catalog-events registry — see
+  # deploy/messaging/sns_infrastructure.tf.example. e.g.
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/iam-catalog-admin
 
 service:
   type: ClusterIP
@@ -73,6 +76,26 @@ env:
   PG_STATEMENT_TIMEOUT: 5s
   OTEL_SERVICE_NAME: catalog-admin-config
   OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  # DepartmentCatalogChanged publishing (Gap-12). Empty = NoopEventNotifier.
+  # When the topic is set, GLUE_REGISTRY_NAME is required outside dev: the
+  # event is Glue-framed like every IAM event, and the pod fails startup if
+  # its schema definition isn't registered + AVAILABLE (make schema-verify).
+  CATALOG_SNS_TOPIC_ARN: ""
+  GLUE_REGISTRY_NAME: ""
+  # CAT-1/CAT-2/CAT-5 audit delivery to Audit Log's AL-5 ingest (LLD §7.6.1,
+  # CAT-D14). Audit Log's mesh address (Audit LLD §12/§18.2, AL-Q17, rev
+  # 0.17). Set "" to turn delivery off: entries then accumulate durably in
+  # pending_audit_entries and are delivered once it is set again. When set,
+  # AUDIT_PLATFORM_TENANT_ID is required or the pod fails startup.
+  AUDIT_LOG_BASE_URL: "http://iam-audit-log.iam.svc.cluster.local:8080"
+  # Audit Log's reserved platform_tenant sentinel (Audit LLD §10.3, AL-D14).
+  # Platform-wide and frozen: set for every environment, validated only
+  # once AUDIT_LOG_BASE_URL is set.
+  AUDIT_PLATFORM_TENANT_ID: "00000000-0000-0000-0000-0000000000b1"
+  AUDIT_DELIVERY_INTERVAL: 5s
+  AUDIT_DELIVERY_BATCH_SIZE: "50"
+  AUDIT_LOG_TIMEOUT: 5s
+  AWS_REGION: ap-south-1
 
 # Secret-backed env vars (rendered into a Secret unless existingSecret is
 # set). LLD §12: "no third-party credential to rotate... managed via the
@@ -159,6 +182,16 @@ networkPolicy:
       app.kubernetes.io/name: prometheus
   additionalIngressRules: []
   additionalEgressRules: []
+  # Egress to Audit Log's API, opened only when env.AUDIT_LOG_BASE_URL is
+  # set. Audit Log is deployed in the same namespace as this service, on
+  # 8080 (Audit LLD AL-Q17), so namespaceSelector stays empty: the rule then
+  # matches this release's own namespace only, whatever it is named. Add a
+  # podSelector once Audit Log's chart publishes its pod labels; an empty
+  # one allows any pod in this namespace on this port.
+  auditLogEgress:
+    port: 8080
+    namespaceSelector: {}
+    podSelector: {}
 
 serviceMonitor:
   enabled: true

@@ -83,14 +83,14 @@ spec:
         # LLD §11.5: "CAT-I1/CAT-I2 error rate > 10% over 5 minutes" (SEV-2)
         # — distinct from the two all-route alerts above, which don't
         # isolate the internal/bulk-read routes Core and Group Mapping
-        # depend on for cache population. Uses catalog_admin_requests_total
+        # depend on for cache population. Uses iam_catalog_admin_requests_total
         # (§11.2's own route+exact-status metric), not the generic
         # http_requests_total the other alerts in this group use.
         - alert: IAMCatalogAdminInternalErrorRate
           expr: |
-            sum(rate(catalog_admin_requests_total{job={{ include "iam-catalog-admin.fullname" . | quote }}, route=~"/api/v1/internal/.*", status=~"5.."}[5m]))
+            sum(rate(iam_catalog_admin_requests_total{job={{ include "iam-catalog-admin.fullname" . | quote }}, route=~"/api/v1/internal/.*", status=~"5.."}[5m]))
               /
-            sum(rate(catalog_admin_requests_total{job={{ include "iam-catalog-admin.fullname" . | quote }}, route=~"/api/v1/internal/.*"}[5m]))
+            sum(rate(iam_catalog_admin_requests_total{job={{ include "iam-catalog-admin.fullname" . | quote }}, route=~"/api/v1/internal/.*"}[5m]))
             > 0.10
           for: 5m
           labels:
@@ -128,7 +128,7 @@ spec:
               The p99 request duration is {{ "{{ $value | humanizeDuration }}" }}, well above
               the 100ms p99 write / 40ms p99 read SLOs (LLD §11.1). Check slow-query
               logs (PG_SLOW_QUERY_THRESHOLD) and the cat:departments/cat:plans cache
-              hit ratio (catalog_admin_cache_hits_total / catalog_admin_cache_misses_total).
+              hit ratio (iam_catalog_admin_cache_hits_total / iam_catalog_admin_cache_misses_total).
 
         - alert: IAMCatalogAdminCriticalLatency
           expr: |
@@ -157,7 +157,7 @@ spec:
         # or tooling bug, not expected in steady state.
         - alert: IAMCatalogAdminOptimisticLockConflicts
           expr: |
-            sum(rate(catalog_admin_optimistic_lock_conflicts_total{job={{ include "iam-catalog-admin.fullname" . | quote }}}[5m])) by (table) > 0
+            sum(rate(iam_catalog_admin_optimistic_lock_conflicts_total{job={{ include "iam-catalog-admin.fullname" . | quote }}}[5m])) by (table) > 0
           for: 15m
           labels:
             severity: warning
@@ -169,4 +169,39 @@ spec:
               409 optimistic_lock_conflict for over 15 minutes. Writes are rare enough
               (LLD §2) that a sustained rate points at a caller retry-storm or tooling
               bug, not expected contention.
+
+    - name: catalog_admin_audit_delivery
+      rules:
+        # LLD §7.6.1 / Audit LLD AUDIT-CALLER-1: audit capture never fails a
+        # write, so a delivery problem must be alarmed here, on the producer
+        # side. The gauge is the same pending_audit_entries count seen from
+        # every replica, hence max(), not sum().
+        - alert: IAMCatalogAdminAuditEntriesRejected
+          expr: |
+            max(iam_catalog_admin_pending_audit_entries{job={{ include "iam-catalog-admin.fullname" . | quote }}, status="failed"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: Audit Log permanently rejected {{ "{{ $value }}" }} iam-catalog-admin audit entries
+            description: >-
+              pending_audit_entries holds rows AL-5 rejected with a non-retryable 4xx
+              (last_error has the response). These CAT-1/CAT-2/CAT-5 changes are not in
+              the audit trail. Fix the cause, then reset the rows to status='pending'.
+
+        - alert: IAMCatalogAdminAuditDeliveryStalled
+          expr: |
+            max(iam_catalog_admin_pending_audit_entries{job={{ include "iam-catalog-admin.fullname" . | quote }}, status="pending"}) > 0
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: iam-catalog-admin audit entries undelivered for 15 minutes
+            description: >-
+              {{ "{{ $value }}" }} audit entries have been waiting for over 15 minutes; the drainer
+              retries every few seconds, so Audit Log (AUDIT_LOG_BASE_URL) is unreachable,
+              or delivery is not configured (iam_catalog_admin_audit_delivery_enabled == 0)
+              or erroring. Nothing is lost: entries stay durable until delivered.
 {{- end }}

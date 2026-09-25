@@ -1,13 +1,16 @@
 graph LR
-    main(["cmd/catalog-admin-config/main.go"])
+    main(["cmd/catalog-admin-config\nmain.go · audit_delivery.go"])
 
     http(["adapter/inbound/http"])
     pg(["adapter/outbound/postgres"])
     valkey(["adapter/outbound/valkey"])
+    events(["adapter/outbound/events"])
+    auditlog(["adapter/outbound/auditlog"])
     metrics(["adapter/outbound/metrics\n(observability)"])
 
     dept_svc(["core/service — DepartmentService"])
     plan_svc(["core/service — PlanService"])
+    audit_svc(["core/service — AuditDeliveryService"])
 
     port(["core/port"])
     domain(["core/domain"])
@@ -16,9 +19,13 @@ graph LR
     main --> http
     main --> pg
     main --> valkey
+    main --> events
+    main --> auditlog
     main --> metrics
+    main --> port
     main --> dept_svc
     main --> plan_svc
+    main --> audit_svc
 
     http --> dept_svc
     http --> plan_svc
@@ -31,11 +38,15 @@ graph LR
     dept_svc --> domain
     plan_svc --> port
     plan_svc --> domain
+    audit_svc --> port
 
     pg --> port
     pg --> domain
     pg --> metrics
     valkey --> port
     valkey --> metrics
+    events --> port
+    auditlog --> port
+    auditlog --> domain
 
     port --> domain

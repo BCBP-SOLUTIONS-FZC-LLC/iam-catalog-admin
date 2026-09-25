@@ -87,6 +87,20 @@ func deptFindByIDFromTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*domain.D
 	return d, nil
 }
 
+// deptLockByIDFromTx reads row id FOR UPDATE, holding its lock for the
+// rest of tx.
+func deptLockByIDFromTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*domain.Department, error) {
+	row := tx.QueryRow(ctx, `SELECT `+departmentSelectColumns+` FROM departments WHERE id = $1 FOR UPDATE`, id)
+	d, err := scanDepartment(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(domain.ErrDepartmentNotFound, "department not found")
+		}
+		return nil, err
+	}
+	return d, nil
+}
+
 func (r *DepartmentRepository) Insert(ctx context.Context, d *domain.Department) (*domain.Department, error) {
 	if d.ID == uuid.Nil {
 		d.ID = uuid.New()
@@ -105,6 +119,11 @@ func (r *DepartmentRepository) Insert(ctx context.Context, d *domain.Department)
 					WithDetails(map[string]any{"code": "duplicate_code"})
 			}
 			return scanErr
+		}
+		// CAT-1's AL-5 audit entry, in this same transaction (LLD §7.6.1).
+		entry := domain.DepartmentCreatedAudit(created, port.AuditRequestFromContext(ctx))
+		if err := enqueueAuditFromTx(ctx, tx, domain.AuditKey("departments", created.ID.String(), created.RecordVersion, created.UpdatedAt), entry); err != nil {
+			return err
 		}
 		out = created
 		catmetrics.WritesTotal.WithLabelValues("departments", "insert").Inc()
@@ -136,12 +155,22 @@ func (r *DepartmentRepository) Update(ctx context.Context, id uuid.UUID, name *s
 
 	var out *domain.Department
 	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
+		// The pre-image for CAT-2's audit entry, row-locked so no other
+		// write can land between it and the UPDATE below.
+		before, err := deptLockByIDFromTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		updated, err := deptUpdateFromTx(ctx, tx, id, sql, args)
 		if err != nil {
 			if errors.Is(err, domain.ErrOptimisticLockConflict) {
 				catmetrics.OptimisticLockConflicts.WithLabelValues("departments").Inc()
 				catmetrics.DeprecatedOptimisticLockConflicts.WithLabelValues("departments").Inc()
 			}
+			return err
+		}
+		entry := domain.DepartmentUpdatedAudit(before, updated, port.AuditRequestFromContext(ctx))
+		if err := enqueueAuditFromTx(ctx, tx, domain.AuditKey("departments", updated.ID.String(), updated.RecordVersion, updated.UpdatedAt), entry); err != nil {
 			return err
 		}
 		out = updated

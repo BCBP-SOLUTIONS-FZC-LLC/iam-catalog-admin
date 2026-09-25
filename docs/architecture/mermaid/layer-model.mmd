@@ -1,17 +1,20 @@
 graph TD
     subgraph cmd["Composition Root — cmd/catalog-admin-config/"]
         main["main.go\nwire pool + cache + repos + services + handlers\nrouter registration · graceful shutdown"]
+        drainer["audit_delivery.go\nstartAuditDelivery · runAuditDelivery\nAL-5 drainer goroutine + backlog gauge"]
     end
     subgraph core["Core — internal/core/"]
-        service["service/\nDepartmentService · PlanService\nbusiness rules + cat:* cache read-through"]
-        port["port/\nDepartmentRepository · PlanRepository · Cache"]
-        domain["domain/\nDepartment · Plan · BrandingLevel · TenantPlan\nDomainError catalogue"]
+        service["service/\nDepartmentService · PlanService · AuditDeliveryService\nbusiness rules + cat:* cache read-through · DrainOnce"]
+        port["port/\nDepartmentRepository · PlanRepository · Cache · EventNotifier\nAuditLogClient · PendingAuditEntryRepository · WithAuditRequest"]
+        domain["domain/\nDepartment · Plan · BrandingLevel · TenantPlan\nAuditEntry · AuditKey · DomainError catalogue"]
     end
     subgraph adapter["Adapters — internal/adapter/"]
         http["inbound/http/\nGin handlers · DTOs · middleware\nerror-model translation"]
-        pg["outbound/postgres/\nrepositories · migrations\nRunMigrations"]
+        pg["outbound/postgres/\nrepositories · pending_audit_entries enqueue + drain\nmigrations · RunMigrations"]
         valkey["outbound/valkey/\nCache implementation"]
-        metrics["outbound/metrics/\ncatalog_admin_* Prometheus counters"]
+        events["outbound/events/\nSNSEventNotifier · NoopEventNotifier\nGlueCodec · ValidatingCodec"]
+        auditlog["outbound/auditlog/\nAL-5 client (Audit Log)"]
+        metrics["outbound/metrics/\niam_catalog_admin_* Prometheus metrics"]
     end
     subgraph pkg["Shared Packages — pkg/"]
         requestctx["requestctx/\nRequestContext{UserID, TenantID, Roles}\nHasRole · IsOperator · IsSystem"]
@@ -20,11 +23,21 @@ graph TD
     main --> http
     main --> pg
     main --> valkey
+    main --> events
     main --> service
+    main --> drainer
+    drainer --> service
+    drainer --> pg
+    drainer --> auditlog
+    drainer --> metrics
     http --> service
     http --> requestctx
+    http --> metrics
     service --> port
     service --> domain
     pg -.implements.-> port
     valkey -.implements.-> port
+    events -.implements.-> port
+    auditlog -.implements.-> port
+    pg --> metrics
     valkey --> metrics

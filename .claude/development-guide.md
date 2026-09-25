@@ -1,6 +1,6 @@
 # Key Design Decisions
 
-The LLD's decision register (§16, CAT-D1 through CAT-D13) is the authoritative record; the
+The LLD's decision register (§16, CAT-D1 through CAT-D15) is the authoritative record; the
 highlights most relevant to day-to-day work:
 
 1. **`departments` + `plans` extracted as one combined service (CAT-D1)** — both share the
@@ -28,7 +28,10 @@ highlights most relevant to day-to-day work:
    continues the existing `om:plans` precedent rather than introducing new coupling (this service
    would otherwise need to know its consumers' identities and invalidation endpoints). Deferred,
    not rejected — revisit only if the ~10-minute worst-case propagation window proves operationally
-   painful in practice.
+   painful in practice. *Follow-up (Gap-12):* department writes (CAT-1/CAT-2) now also publish a
+   best-effort `DepartmentCatalogChanged` SNS hint when `CATALOG_SNS_TOPIC_ARN` is set, so
+   subscribed consumers clear `om:departments`/`gm:departments` at once; TTL stays the correctness
+   backstop, and plans remain TTL-only.
 
 6. **`error` always matches `code` in the error envelope, even after a sub-code override
    (CAT-D9).** Fixed at the shared `errorResponseWithDetails` builder, not per call site — if you
@@ -47,17 +50,27 @@ highlights most relevant to day-to-day work:
    gateway injects `x-tenant-id` uniformly regardless of backend — carving out a per-service
    exception was judged more coupling risk than the cost of one unused, harmlessly-logged header.
 
-9. **No local audit-log table (CAT-D10).** The platform's Audit Log Service (HLD §5.7) has a
-   "direct audit write" category that CAT-1/2/5 writes would belong to, but no LLD anywhere
-   specifies that mechanism's actual contract yet. A local stand-in table was briefly built and
-   then removed — building one against no known contract risks being the wrong shape once the
-   real one ships. Don't resurrect a local audit table; wait for the real contract.
+9. **No local audit store (CAT-D10); CAT-1/2/5 are audited in Audit Log via AL-5 (CAT-D14).** A
+   local stand-in `audit_log` table was briefly built and then removed, back when no Audit Log
+   ingest contract existed — that rejection still stands. Now that AL-5 is specified, each write's
+   repository transaction enqueues its entry into `pending_audit_entries` and a background drainer
+   delivers it. That table is a **delivery buffer, not an audit store**: rows are deleted on
+   delivery, and Audit Log is the system of record. Don't turn it into a queryable local audit
+   table, and don't call AL-5 on the request path — a down Audit Log must never fail or slow a
+   write. Don't drop `updated_at` from `domain.AuditKey` either (v1.42): with `record_version`
+   alone, a database restore to an older backup would make a later edit reuse a key Audit Log
+   already holds, and AL-5 would silently drop it as a replay.
 
 10. **Single DB role, no migrator/app split (LLD §9).** Unlike every RLS-scoped sibling service,
     `catalog_admin_app` runs both migrations and app traffic — there's no cross-tenant data to
     read around, so the usual migrator/app isolation buys nothing here.
 
-11. **CHECK-violation matching via `pgcommon.IsCheckViolation`/`ConstraintName`, never a message
+11. **Catalog owns `plans.audit_query_window_days` (CAT-D15).** HLD §6.6's per-tier audit log
+    query window (365/1095/2555 days), a plain `int NOT NULL CHECK (> 0)`, editable via CAT-5 and
+    served on CAT-4/CAT-I2 for the Audit Log Service to enforce. It gates querying only, never
+    retention — don't reuse it as a retention setting.
+
+12. **CHECK-violation matching via `pgcommon.IsCheckViolation`/`ConstraintName`, never a message
     substring search.** `prevent_system_department_name_change`'s trigger (which can't be a real
     CHECK constraint, since it compares `OLD` vs `NEW`) raises with a structured SQLSTATE +
     synthetic constraint name so the Go side can match it the same way it matches a real CHECK
@@ -69,16 +82,20 @@ highlights most relevant to day-to-day work:
   → domain entity (`internal/core/domain/{department,plan}.go`) → repository scan/insert/update
   SQL → DTO (`internal/adapter/inbound/http/dto.go`) → handler mapping function
   (`departmentToResponse`/`planToResponse`) → swaggo annotations → `make swag` → tests at every
-  layer. Update the "Data ownership" table in the LLD (§5.4) if the new field changes an ownership
-  boundary.
+  layer. If the field is mutable, add it to the audit diff too (`DepartmentUpdatedAudit`/
+  `PlanUpdatedAudit` in `internal/core/domain/audit.go` list their fields explicitly), or its
+  changes won't reach the audit trail. A new field on a CAT-I1/CAT-I2 response is safe for Core,
+  whose `catalogadmin` client decodes without `DisallowUnknownFields` (that's how
+  `audit_query_window_days` shipped). Update the "Data ownership" table in the LLD (§4.7) if the new
+  field changes an ownership boundary.
 - **New endpoint:** Add the route in `router.go`'s `registerAPIRoutes` (pick the right group —
   public `v1`, `op` for `platform_operator`, `internal` for `iam-system`) → handler method → service
-  method → repository method. Give it a `CAT-` ID and add it to the LLD's endpoint catalogue (§6)
+  method → repository method. Give it a `CAT-` ID and add it to the LLD's endpoint catalogue (§5.3)
   and this repo's `README.md` API table — this service's numbering convention (CAT-1..CAT-I2) is
   deliberately its own, not the legacy `O-` numbering from the source LLD (CAT-D5).
 - **New domain error / error code:** Add a sentinel to `internal/core/domain/errors.go`, map it to
   an HTTP status in `domainErrorStatus` (`internal/adapter/inbound/http/middleware.go`), and add a
-  row to the LLD's Appendix A error taxonomy (§20) and this doc's error-code table below — that
+  row to the LLD's error taxonomy appendix (§17) and this doc's error-code table below — that
   table's own history shows it has drifted from the real code before (missing `duplicate_code`,
   then six more codes) and been caught only by a deliberate reconciliation pass; don't let it drift
   again.
@@ -96,11 +113,11 @@ highlights most relevant to day-to-day work:
   function (both the `var` declaration and the `prometheus.New*Vec` construction), pre-initialize
   known label values in `registerOnto` so dashboards show `0` rather than "no data" before the
   first event, and document it in [operations.md](operations.md#metrics).
-- **If this service ever needs to publish or consume an event:** re-enter the normal
-  `platform-schemagov` pipeline from scratch (CAT-EVT-5) — add `api/asyncapi.yaml`, register with
-  `schema-gov`, add the HLD §9.4 catalogue entry. Do not wire up an ad hoc SNS/SQS call without
-  that governance; this service currently has zero AWS SDK dependencies and that should stay true
-  unless a real event requirement lands.
+- **Changing `DepartmentCatalogChanged` or adding an event:** edit `api/asyncapi.yaml` first.
+  - Run `make extract-schemas` and commit the regenerated `internal/adapter/outbound/events/schemas/*.json`; CI's `extract --check` fails on drift.
+  - For a new event, also add it to `schemaFiles` in `events/schemas.go` and `name_for` in `.github/scripts/stage-produced-event-schemas.sh`, and give it an HLD §9.4 catalogue entry (CAT-EVT-5).
+  - Keep schemas OPEN and changes additive; a breaking change needs a new event/schema name.
+  - After `schema-registry.yml` registers the new definition, `make schema-verify` must pass before deploy, or the pod fails startup on the Glue lookup.
 
 # Development Workflow
 
@@ -122,7 +139,8 @@ highlights most relevant to day-to-day work:
    (CAT-D8, CAT-D9, the CHANGELOG's "LLD-vs-code audit" entries) shows the LLD and code have
    drifted from each other more than once; each time, a dedicated audit pass found and fixed it.
    Treat the LLD as living documentation that must track the code, not a one-time artifact.
-6. **Before opening a PR:** `make ci` (tidy + fmt-check + vet + lint + test-ci + build) locally
+6. **Before opening a PR:** `make ci` (tidy + fmt-check + vet + lint + arch-lint +
+   validate-metrics + test-ci + build) locally
    mirrors what `validate-quality.yml`/`validate-test.yml` run in CI, including the ≥98% coverage
    gate and the `go-arch-lint` architecture check.
 
@@ -144,6 +162,17 @@ startup log for a `"invalid CATALOG_TTL_SECONDS, falling back to 60s default"` w
 malformed value (non-integer, or `WithCacheTTL`'s own `d <= 0` guard) silently falls back rather
 than crashing, since cache TTL misconfiguration is low-stakes. Fix the env var and restart.
 
+**`IAMCatalogAdminAuditDeliveryStalled` / audit entries not reaching Audit Log:** Check the
+startup log — `"audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset"` means the drainer never
+started (entries are safe; they accumulate until the URL is set, and
+`iam_catalog_admin_audit_delivery_enabled` reads `0`). Otherwise Audit Log is
+unreachable or erroring (`iam_catalog_admin_audit_delivery_total{outcome="retry"}`, `last_error` on
+the rows); check the NetworkPolicy egress (`networkPolicy.auditLogEgress`). If the pod panics at
+startup with `AUDIT_PLATFORM_TENANT_ID: required with AUDIT_LOG_BASE_URL`, set the sentinel UUID
+Audit Log publishes. For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
+`status = 'failed'` rows, fix the cause, then reset them to `'pending'` — the idempotency key is
+unchanged, so Audit Log deduplicates the replay.
+
 **Cross-tenant / stale department or plan data visible in Core or Group Mapping Service:**
 Not a bug in this service by itself — check whether it's within the documented TTL propagation
 window first (up to 600 s normally, up to 24 h under the consumer's stale-if-error fallback,
@@ -162,7 +191,7 @@ directly, or `internal/core/domain` picking up a dependency on anything at all. 
 means only import-level violations are caught, not DI wiring through `main.go`.
 
 **Coverage gate (≥98%) fails in CI:** Run `make cover-func` locally to see the per-function
-breakdown; `.coverage/{unit,postgres,e2e}.out` are merged via `scripts/merge_coverage.py`
+breakdown; `.coverage/{unit,postgres,integration,e2e}.out` are merged via `scripts/merge_coverage.py`
 (max-count strategy) into `coverage.out`, so a branch only exercised by `test/postgres` (e.g. a
 trigger-raised CHECK violation) won't show as covered from `test/unit` alone — run the full
 `make test-ci` before concluding a branch is truly uncovered.
@@ -186,7 +215,7 @@ after a sub-code override (CAT-D9). Status mapping lives in `domainErrorStatus`
 
 | `code` | HTTP | Extra field(s) | Meaning |
 |---|---|---|---|
-| `validation_error` | 400 | — | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), a negative limit/trial-days field, or an unrecognized `custom_branding` (CAT-5). The generic 400 — `no_mutable_field`/`invalid_feature_value`/`invalid_uuid` are its more specific siblings. |
+| `validation_error` | 400 | — | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), a negative limit/trial-days field, an `audit_query_window_days` below 1, or an unrecognized `custom_branding` (CAT-5). The generic 400 — `no_mutable_field`/`invalid_feature_value`/`invalid_uuid` are its more specific siblings. |
 | `unsupported_media_type` | 415 | — | A POST/PUT/PATCH `Content-Type` isn't `application/json` (`RequireJSONContentType`). |
 | `request_entity_too_large` | 413 | — | Request body exceeds the 1 MB cap (`Content-Length` pre-check or `http.MaxBytesReader`). |
 | `invalid_uuid` | 400 | — | A path parameter (e.g. CAT-2/CAT-7's `:id`) is missing or not a valid UUID (`parseUUIDParam`). A sub-code over `validation_error`. |
@@ -213,6 +242,6 @@ design (CAT-FAIL-1).
 
 ---
 
-**LLD version:** v1.27 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
+**LLD version:** v1.42 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
 history table before assuming any section number or claim above is still current; this service's
 own history shows the LLD gets corrected via dedicated audit passes fairly often.

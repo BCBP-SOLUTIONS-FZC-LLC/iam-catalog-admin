@@ -58,6 +58,21 @@ var (
 	// Bucket boundaries land exactly on §11.1's SLO thresholds (15ms/30ms/40ms/
 	// 100ms) so burn-rate `le` selectors are exact, not interpolated.
 	RequestDuration *prometheus.HistogramVec
+	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome
+	// (delivered|rejected|retry), LLD §7.6.1/§11.2. No deprecated twin: it
+	// is new, so there is no legacy series to sunset.
+	AuditDeliveryTotal *prometheus.CounterVec
+	// AuditEntries is the pending_audit_entries row count by status
+	// (pending|failed), refreshed by the drainer every tick. A growing
+	// pending count means Audit Log is unreachable; any failed row means
+	// AL-5 permanently rejected an entry (AUDIT-CALLER-1's producer-side
+	// alarm, deploy/monitoring/app-alerts.yml).
+	AuditEntries *prometheus.GaugeVec
+	// AuditDeliveryEnabled is 1 when AUDIT_LOG_BASE_URL is set and the
+	// drainer is running, 0 when delivery is off (entries accumulate).
+	// AuditEntries is reported either way, so a forgotten URL in production
+	// still shows up as a growing pending count.
+	AuditDeliveryEnabled prometheus.Gauge
 
 	// ── Deprecated legacy metrics — backward-compat sunset period ──────────
 	//
@@ -128,6 +143,31 @@ func build(constLabels prometheus.Labels) {
 			ConstLabels: constLabels,
 		},
 		[]string{"route"},
+	)
+
+	AuditDeliveryTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name:        "iam_catalog_admin_audit_delivery_total",
+			Help:        "AL-5 audit-entry delivery attempts, labelled by outcome (delivered|rejected|retry).",
+			ConstLabels: constLabels,
+		},
+		[]string{"outcome"},
+	)
+	AuditEntries = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name:        "iam_catalog_admin_pending_audit_entries",
+			Help:        "pending_audit_entries rows awaiting AL-5 delivery, labelled by status (pending|failed).",
+			ConstLabels: constLabels,
+		},
+		[]string{"status"},
+	)
+
+	AuditDeliveryEnabled = prometheus.NewGauge(
+		prometheus.GaugeOpts{
+			Name:        "iam_catalog_admin_audit_delivery_enabled",
+			Help:        "1 when AL-5 audit delivery is configured (AUDIT_LOG_BASE_URL set), 0 when entries only accumulate.",
+			ConstLabels: constLabels,
+		},
 	)
 
 	// Deprecated legacy series — catalog_admin_* without the environment label
@@ -230,7 +270,7 @@ func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	build(constLabels)
 	reg.MustRegister(
 		CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts,
-		RequestsTotal, RequestDuration,
+		RequestsTotal, RequestDuration, AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled,
 		DeprecatedCacheHits, DeprecatedCacheMisses, DeprecatedWritesTotal,
 		DeprecatedOptimisticLockConflicts, DeprecatedRequestsTotal, DeprecatedRequestDuration,
 	)
@@ -245,6 +285,12 @@ func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	for _, table := range []string{"departments", "plans"} {
 		OptimisticLockConflicts.WithLabelValues(table)
 		DeprecatedOptimisticLockConflicts.WithLabelValues(table)
+	}
+	for _, outcome := range []string{"delivered", "rejected", "retry"} {
+		AuditDeliveryTotal.WithLabelValues(outcome)
+	}
+	for _, status := range []string{"pending", "failed"} {
+		AuditEntries.WithLabelValues(status)
 	}
 	WritesTotal.WithLabelValues("departments", "insert")
 	WritesTotal.WithLabelValues("departments", "update")

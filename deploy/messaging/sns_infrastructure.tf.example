@@ -10,7 +10,10 @@
 #   2. SQS queues + DLQs (catalog-orgm-q, catalog-groupmap-q)
 #   3. SNS subscriptions (topic → each queue with filter)
 #   4. Queue policies (allow SNS to publish)
-#   5. Set CATALOG_SNS_TOPIC_ARN in iam-catalog-admin Helm values
+#   5. Glue Schema Registry (iam-catalog-events); schema-registry.yml
+#      registers DepartmentCatalogChanged into it
+#   6. Set CATALOG_SNS_TOPIC_ARN and GLUE_REGISTRY_NAME in iam-catalog-admin
+#      Helm values
 #
 # This file is *illustrative*, not applied automatically.
 # Platform Terraform owns the authoritative version of these resources.
@@ -67,7 +70,10 @@ resource "aws_sns_topic_subscription" "catalog_orgm" {
   filter_policy        = jsonencode({
     EventType = ["DepartmentCatalogChanged"]
   })
-  raw_message_delivery = false
+  # Raw delivery is required: the platform-events SQS consumer parses the
+  # message body as the event envelope and does not unwrap an SNS
+  # notification wrapper, so `false` would fail every message downstream.
+  raw_message_delivery = true
 }
 
 # iam-catalog-events → catalog-groupmap-q (iam-group-mapping)
@@ -78,7 +84,10 @@ resource "aws_sns_topic_subscription" "catalog_groupmap" {
   filter_policy        = jsonencode({
     EventType = ["DepartmentCatalogChanged"]
   })
-  raw_message_delivery = false
+  # Raw delivery is required: the platform-events SQS consumer parses the
+  # message body as the event envelope and does not unwrap an SNS
+  # notification wrapper, so `false` would fail every message downstream.
+  raw_message_delivery = true
 }
 
 # ── 4. SQS Queue Policies ────────────────────────────────────────────────
@@ -129,14 +138,37 @@ resource "aws_sqs_queue_policy" "catalog_groupmap_q" {
   policy    = data.aws_iam_policy_document.catalog_groupmap_q_policy.json
 }
 
-# ── 5. IAM: allow iam-catalog-admin to publish ────────────────────────────
-# Add this statement to iam-catalog-admin's IRSA policy (deploy/iam/policy.json)
+# ── 5. Glue Schema Registry ───────────────────────────────────────────────
+# Single-producer registry: DepartmentCatalogChanged is Glue-framed like
+# every other IAM event. The schema itself is registered by
+# .github/workflows/schema-registry.yml (schema-gov register), not Terraform.
+
+resource "aws_glue_registry" "iam_catalog_events" {
+  registry_name = "iam-catalog-events"
+  description   = "iam-catalog-admin produced event schemas (DepartmentCatalogChanged)"
+  tags = {
+    service = "iam-catalog-admin"
+  }
+}
+
+# ── 6. IAM: allow iam-catalog-admin to publish ────────────────────────────
+# Add these statements to iam-catalog-admin's IRSA policy. GlueCodec makes
+# exactly one Glue call, GetSchemaByDefinition, once per schema at startup.
 
 # {
 #   "Sid": "PublishCatalogEvents",
 #   "Effect": "Allow",
 #   "Action": ["sns:Publish"],
 #   "Resource": "<iam_catalog_events_topic_arn>"
+# },
+# {
+#   "Sid": "ResolveCatalogEventSchemas",
+#   "Effect": "Allow",
+#   "Action": ["glue:GetSchemaByDefinition"],
+#   "Resource": [
+#     "<iam_catalog_events_registry_arn>",
+#     "arn:aws:glue:<region>:<account>:schema/iam-catalog-events/*"
+#   ]
 # }
 
 # ── Outputs ───────────────────────────────────────────────────────────────
@@ -144,6 +176,11 @@ resource "aws_sqs_queue_policy" "catalog_groupmap_q" {
 output "iam_catalog_events_topic_arn" {
   description = "Set this as CATALOG_SNS_TOPIC_ARN in iam-catalog-admin Helm values to activate real event publishing"
   value       = aws_sns_topic.iam_catalog_events.arn
+}
+
+output "iam_catalog_events_registry_name" {
+  description = "Set this as GLUE_REGISTRY_NAME in iam-catalog-admin Helm values (required with CATALOG_SNS_TOPIC_ARN in production/staging)"
+  value       = aws_glue_registry.iam_catalog_events.registry_name
 }
 
 output "catalog_orgm_q_url" {

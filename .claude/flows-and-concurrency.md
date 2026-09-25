@@ -1,9 +1,11 @@
 # Key Request Flows
 
-This service has no cross-service synchronous calls (LLD §4 — pure leaf) and no multi-row
-transactions (CAT-FAIL-3 — every write is single-row, single-table via `pgcommon.RunInTx`). Every
-flow below is a single HTTP request, one DB round-trip (plus, for reads, one optional cache
-round-trip).
+This service makes no cross-service call on the request path (LLD §4 — a leaf there); its one
+outbound call, Audit Log AL-5, is made only by the background audit drainer (see "Audit delivery"
+below). Every write changes a single business row via `pgcommon.RunInTx` (CAT-FAIL-3); CAT-1/2/5
+also row-lock the pre-image (updates only) and enqueue a `pending_audit_entries` row in that same
+transaction. Every flow below is a single HTTP request and one DB transaction (plus, for reads,
+one optional cache round-trip).
 
 ## CAT-1 — Create department (`POST /operator/departments`)
 
@@ -11,7 +13,9 @@ round-trip).
 2. `DepartmentService.Create` validates `code`/`name` are non-blank.
 3. `DepartmentRepository.Insert` — `INSERT ... RETURNING`, `id` generated client-side
    (`uuid.New()`) if not set. A unique-violation on `uq_departments_code` (via
-   `pgcommon.IsUniqueViolation`) maps to `409 conflict` with sub-code `duplicate_code`.
+   `pgcommon.IsUniqueViolation`) maps to `409 conflict` with sub-code `duplicate_code`. In the
+   same transaction, `enqueueAuditFromTx` inserts the `config.department.created` audit entry
+   (`domain.DepartmentCreatedAudit`) into `pending_audit_entries`.
 4. `iam_catalog_admin_writes_total{table="departments",op="insert"}` incremented inside the
    repository's `withPool` callback (the sole recording point — the handler layer no longer
    increments separately, removing the previous double-count).
@@ -35,8 +39,11 @@ round-trip).
    no_mutable_field`); non-blank `name` if provided; **`record_version >= 1`** (else `400
    validation_error` — a zero value means the client omitted the field; previously this produced
    a misleading `409 optimistic_lock_conflict`).
-4. `DepartmentRepository.Update` issues `UPDATE ... WHERE id=$1 AND record_version=$2 RETURNING`.
-   Three DB-level outcomes are possible on the same call:
+4. `DepartmentRepository.Update` first reads the pre-image `SELECT ... FOR UPDATE` (no row →
+   `404 department_not_found`), then issues `UPDATE ... WHERE id=$1 AND record_version=$2
+   RETURNING`, then enqueues the `config.department.updated` entry
+   (`domain.DepartmentUpdatedAudit`, `nil` — nothing enqueued — when nothing changed), all in one
+   transaction. Three DB-level outcomes are possible on the `UPDATE`:
    - **Success** — row returned, `touch_row()` trigger bumped `record_version`/`updated_at`.
    - **Version conflict or missing row** — `pgx.ErrNoRows`; a follow-up probe
      (`SELECT record_version WHERE id=$1`) disambiguates: no row → `404 department_not_found`; a
@@ -69,17 +76,49 @@ ever bypassed.
 3. Handler-level `parseLimit` (see [api-and-events.md](api-and-events.md)) resolves
    `workflow_template_limit`/`tender_limit`'s three-state `json.RawMessage` into a `**int`.
 4. `PlanService.Patch` re-validates every field the DB's own CHECK constraints would reject
-   (non-negative limits/trial days, `custom_branding` enum membership) so violations surface as
+   (non-negative limits/trial days, `audit_query_window_days >= 1`, `custom_branding` enum
+   membership) so violations surface as
    `400 validation_error` rather than a raw constraint error reaching the client. `feature_set`
    values are validated as scalars only (`400 invalid_feature_value{key}` for a nested
    object/array) — mirrors the same defense Core applies to its own `tenants.feature_flags`
    override delta.
 5. `PlanRepository.Update` builds a dynamic `SET` clause from only the non-nil patch fields —
-   `UPDATE plans SET ... WHERE code=$1 AND record_version=$2 RETURNING`. Same
-   ErrNoRows-then-probe disambiguation as CAT-2 for `404 plan_not_found` vs.
-   `409 optimistic_lock_conflict`.
-6. On success: `catalog_admin_writes_total{table="plans",op="update"}` incremented, `cat:plans`
-   invalidated.
+   `UPDATE plans SET ... WHERE code=$1 AND record_version=$2 RETURNING`. Same `FOR UPDATE`
+   pre-image read and ErrNoRows-then-probe disambiguation as CAT-2 for `404 plan_not_found` vs.
+   `409 optimistic_lock_conflict`, and the same in-transaction enqueue of the
+   `config.plan.updated` entry (`domain.PlanUpdatedAudit`, per-key `feature_set.<key>` diff).
+   The diff covers every plan column, `audit_query_window_days` included.
+6. On success: `iam_catalog_admin_writes_total{table="plans",op="update"}` incremented inside the
+   repository (sole recording point, as for CAT-1/CAT-2), `cat:plans` invalidated.
+
+## Audit delivery (background, LLD §7.6.1, CAT-D14)
+
+Not a request flow — nothing on the request path waits on it, so a down or slow Audit Log never
+fails or slows a write.
+
+1. `startAuditDelivery` (`cmd/catalog-admin-config/audit_delivery.go`) starts one drainer
+   goroutine per pod and sets `iam_catalog_admin_audit_delivery_enabled` to `1`. With
+   `AUDIT_LOG_BASE_URL` unset it sets the gauge to `0`, logs one startup warning and runs only the
+   backlog reporter (`runAuditBacklog`), so entries accumulate durably, the backlog stays visible,
+   and `IAMCatalogAdminAuditDeliveryStalled` still fires. Either goroutine stops on
+   `cancelBackground` at shutdown.
+2. Every `AUDIT_DELIVERY_INTERVAL` (5 s), `AuditDeliveryService.DrainOnce` claims up to
+   `AUDIT_DELIVERY_BATCH_SIZE` (50) due rows with `FOR UPDATE SKIP LOCKED` (replicas never
+   double-claim). The claim bumps `attempts` and **leases** each row for batch ×
+   `AUDIT_LOG_TIMEOUT` + 30 s (280 s by default, `PendingAuditEntryRepository.WithClaimLease`),
+   because rows are delivered one after another and a shorter lease would let another replica
+   re-claim a row still waiting its turn. An undecodable row is parked `failed` inside the claim so
+   it can't block the rest.
+3. Each row is POSTed to AL-5 (`internal/adapter/outbound/auditlog`) as `iam-system`, with the
+   platform-scope tenant sentinel (`AUDIT_PLATFORM_TENANT_ID`) as `tenant_id` and the row id
+   (`domain.AuditKey`, `uuidv5` of `table:id:record_version:updated_at`) as `Idempotency-Key`:
+   `201`/`200` → row deleted; `429`/`5xx`/transport error → `MarkRetry` replaces the lease with the
+   backoff `min(2^attempts s, 5 min)`; any other `4xx` → parked `failed`
+   (`port.ErrAuditEntryRejected`).
+4. After each pass `iam_catalog_admin_audit_delivery_total{outcome}` is incremented. Only a fully
+   delivered batch drains again at once; a batch with any failure (or a short one) waits for the
+   next tick, so an Audit Log outage isn't hammered with the whole backlog. Before each wait the
+   `iam_catalog_admin_pending_audit_entries{status}` gauge is refreshed.
 
 ## CAT-6/CAT-7 — Public department reads
 
@@ -97,7 +136,8 @@ ever bypassed.
   time, not a cache timestamp).
 - **CAT-I2** (`GET /internal/plans`): `requireSystem` re-check, then `PlanService.List` — the
   same `cat:plans`-backed path CAT-4's list uses. Response additionally builds a
-  `record_versions map[string]int64` alongside the `plans[]` array.
+  `record_versions map[string]int64` alongside the `plans[]` array. Each plan carries
+  `audit_query_window_days`, which the Audit Log Service reads (CAT-D15); Core ignores it.
 
 Both are read-only, side-effect-free, idempotent `GET`s over an immutable-until-next-write
 snapshot — no ordering, retry, or idempotency-key concern.
@@ -116,10 +156,14 @@ current version, letting the client retry without a second read.
 ## Transaction discipline
 
 There is **no `RunInTx`/event-injection seam of the kind `iam-user-profile` has** — every
-repository method wraps its own single statement in its own transaction via `withPool`
+repository method wraps its own work in its own transaction via `withPool`
 (`internal/adapter/outbound/postgres/db.go`, thin wrapper over `pgcommon.RunInTx`). This is
-possible because every write in this service is single-row, single-table (CAT-FAIL-3) — there is
-no cross-aggregate side effect, no outbox enqueue, nothing that needs a wider transaction boundary.
+possible because every write in this service changes a single business row (CAT-FAIL-3), and its
+only side effect — the audit enqueue — lives inside that same repository call: the CAT-1/2/5
+transaction holds the `FOR UPDATE` pre-image read (updates only), the write, and the
+`pending_audit_entries` insert. The caller identity reaches the repository as a
+`domain.AuditRequest` on the context (`IdentityBridgeMiddleware` → `port.WithAuditRequest`), so no
+repository port or service signature changed and no wider transaction boundary is needed.
 
 ## Cache consistency
 
@@ -134,8 +178,8 @@ never rolls back or fails the write (CAT-FAIL-1) — the 60 s TTL self-heals reg
 |---|-----------|
 | CAT-FAIL-1 | This service's own cache (`cat:*`) is advisory; Postgres is the source of truth. A cache miss or Valkey outage falls through to Postgres, never to a wrong answer. |
 | CAT-FAIL-2 | A Catalog Service outage never produces an *incorrect* authorization/entitlement decision downstream — at worst a **stale** one, bounded by TTL then the 24 h stale-if-error ceiling, because every consumer treats this service's data as a cached snapshot, never a live dependency of the request path it protects. |
-| CAT-FAIL-3 | Writes are all-or-nothing per row (`RunInTx`, single-table); there is no multi-row transaction anywhere in this service's write surface, so no partial-write failure mode beyond standard Postgres transaction semantics. |
-| CAT-FAIL-4 | This service has no transactional outbox and no SQS consumer. SNS publishing is fire-and-forget (`SNSEventNotifier` calls `sns:Publish` directly after the DB commit; a publish failure is logged and discarded — cache TTL is the correctness backstop). The "outbox crash/redelivery/DLQ" failure class that applies to sibling services does not exist here. |
+| CAT-FAIL-3 | Writes are all-or-nothing (`RunInTx`): each changes one business row and enqueues its audit entry in the same transaction (LLD §7.6.1). A committed write always has its audit entry, a rolled-back one never does; no partial-write failure mode beyond standard Postgres transaction semantics. |
+| CAT-FAIL-4 | This service has no transactional *event* outbox and no SQS consumer. SNS publishing is fire-and-forget (`SNSEventNotifier` calls `sns:Publish` directly after the DB commit; a publish failure is logged and discarded — cache TTL is the correctness backstop). The one durable-delivery path is `pending_audit_entries` → AL-5: a crash mid-delivery re-delivers the row once its claim lease lapses, and the stable idempotency key makes that harmless. |
 
 ## Failure matrix (LLD §11.1)
 
@@ -146,6 +190,9 @@ never rolls back or fails the write (CAT-FAIL-1) — the 60 s TTL self-heals reg
 | CAT-I1/CAT-I2 call times out | Caller-side timeout (50 ms budget) | No effect | Caller falls through to its `:stale` key; if that's *also* empty (e.g. a brand-new Core replica on first boot), the caller's admin/JIT write path returns `503 catalog_unavailable` — never a silently wrong answer |
 | Optimistic-lock conflict on CAT-2/CAT-5 | `record_version` mismatch | `409 optimistic_lock_conflict` | Caller re-fetches and retries |
 | A CAT-1/2/5 write succeeds but the cache `DEL` fails | Logged error, post-commit | Self-heals within 60 s TTL | None |
+| Audit Log unreachable or returning `429`/`5xx` | `iam_catalog_admin_audit_delivery_total{outcome="retry"}`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min | None on writes; entries stay pending with backoff, delivered on recovery | None |
+| Delivery not configured (`AUDIT_LOG_BASE_URL` unset) | `iam_catalog_admin_audit_delivery_enabled == 0`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min of pending rows | None on writes; entries accumulate durably, delivered once the URL is set | None |
+| AL-5 permanently rejects an entry (non-429 `4xx`) | `outcome="rejected"`; `IAMCatalogAdminAuditEntriesRejected` | Row parked `failed` — that change is missing from the audit trail until replayed (reset to `pending`) | None |
 
 # Migration History (Wave 1 — complete)
 

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/requestctx"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
@@ -75,6 +76,14 @@ func IdentityBridgeMiddleware() gin.HandlerFunc {
 			UserAgent: c.Request.Header.Get("User-Agent"),
 		}
 		ctx := requestctx.WithContext(c.Request.Context(), rc)
+		// The caller information a CAT-1/CAT-2/CAT-5 write's audit entry
+		// records (LLD §7.6.1). Carried as a domain value through port's
+		// context helper because the postgres adapter that enqueues the
+		// entry may not import requestctx.
+		ctx = port.WithAuditRequest(ctx, domain.AuditRequest{
+			ActorID: userID, IPAddress: rc.ClientIP, UserAgent: rc.UserAgent,
+			TraceID: gincommon.TraceIDFromContext(c),
+		})
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}

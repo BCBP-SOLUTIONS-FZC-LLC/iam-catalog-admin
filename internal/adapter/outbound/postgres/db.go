@@ -1,10 +1,12 @@
 // Package postgres implements the outbound repository ports backed by
 // PostgreSQL through platform-pgcommon. Unlike iam-org-membership, this
 // service has no RLS GUC to bridge (LLD §10 — neither departments nor plans
-// carries a tenant_id) and no multi-statement write surface (CAT-FAIL-3 —
-// every write is single-row, single-table), so there is no TxRunner/event
-// injection seam here: withPool wraps each repository call in its own
-// single-statement transaction via pgcommon.RunInTx.
+// carries a tenant_id) and no TxRunner/event-injection seam: withPool wraps
+// each repository call in its own transaction via pgcommon.RunInTx. The one
+// multi-statement case (CAT-FAIL-3, amended by CAT-D14) stays inside a
+// single repository call: a CAT-1/CAT-2/CAT-5 write row-locks its pre-image,
+// writes the row, and enqueues its pending_audit_entries row, all in that
+// call's own transaction.
 package postgres
 
 import (
@@ -86,7 +88,7 @@ func MigrationDSNFromEnv() string {
 	return DSNFromEnv()
 }
 
-// withPool runs fn inside a single-statement transaction. There is no
+// withPool runs fn inside one transaction. There is no
 // higher-level RunInTx seam in this service (see package doc) — every
 // repository method owns its own transaction boundary.
 func withPool(ctx context.Context, pool *pgcommon.Pool, fn func(pgx.Tx) error) error {

@@ -4,8 +4,8 @@
 `docker-compose.yml`, port 5535). Production runs behind PgBouncer in transaction-pooling mode
 (`PG_BOUNCER_MODE=true` in `deploy/helm/values.yaml`).
 
-**No RLS, no tenant context.** Neither `departments` nor `plans` carries a `tenant_id` column —
-this service has no row-level security policy on either table, matching their treatment in the
+**No RLS, no tenant context.** Neither `departments` nor `plans` (nor `pending_audit_entries`)
+carries a `tenant_id` column — this service has no row-level security policy on any table, matching their treatment in the
 source `iam-org-membership` LLD (which already listed both as "tables without RLS"). There is no
 GUC to inject, no `GUCProvider` on `pgcommon.NewPool` in `main.go`.
 
@@ -40,16 +40,18 @@ prefers `MIGRATION_DATABASE_URL` (applying `ApplyStatementTimeout` to it); falls
 panics at startup if `PG_BOUNCER_MODE=true` and neither `MIGRATION_DATABASE_URL` nor
 `DATABASE_URL` is set.
 
-**Core tables (2 total — the entire schema):**
+**Tables (3 total — the entire schema):**
 
 | Table | Purpose | Tenant-scoped | RLS | Deletable |
 |-------|---------|----------------|-----|-----------|
 | `departments` | Global operator-managed department catalog (LLD §5.1) | No | No | Never — hard delete is trigger-blocked (D-4/OP-3); retire via `is_active=false` |
 | `plans` | Global three-tier entitlement catalog (LLD §5.2), PK is `code` | No | No | Never — no create/delete API at all (PLAN-4); tier set is fixed to the `tenant_plan` ENUM |
+| `pending_audit_entries` | Delivery buffer for CAT-1/CAT-2/CAT-5 audit entries bound for Audit Log AL-5 (LLD §4.2, §7.6.1, CAT-D14) | No | No | Yes — the drainer deletes each row once Audit Log accepts it |
 
 There is **no `processed_events` table** (no SQS consumer to dedup for) and **no outbox table**
 (SNS publishing is fire-and-forget via AWS SDK, not via the platform-events transactional-outbox
-pattern) — see [api-and-events.md](api-and-events.md#events).
+pattern) — see [api-and-events.md](api-and-events.md#events). `pending_audit_entries` is not an
+event outbox either: it buffers audit entries only, for the Audit Log drainer below.
 
 ## `departments`
 
@@ -104,6 +106,7 @@ CREATE TABLE public.plans (
     trial_duration_days     int                    NOT NULL,
     sso_enabled             boolean                NOT NULL DEFAULT false,
     custom_branding         public.branding_level  NOT NULL DEFAULT 'none',
+    audit_query_window_days int                    NOT NULL,      -- 000003; CHECK > 0 (CAT-D15)
     feature_set             jsonb                  NOT NULL DEFAULT '{}'::jsonb,
     record_version          bigint                 NOT NULL DEFAULT 1,
     created_at              timestamptz            NOT NULL DEFAULT now(),
@@ -113,23 +116,60 @@ CREATE TABLE public.plans (
     CONSTRAINT plans_wf_limit_nonneg         CHECK (workflow_template_limit IS NULL OR workflow_template_limit >= 0),
     CONSTRAINT plans_tender_limit_nonneg     CHECK (tender_limit IS NULL OR tender_limit >= 0),
     CONSTRAINT plans_trial_days_nonneg       CHECK (trial_duration_days >= 0),
-    CONSTRAINT plans_record_version_positive CHECK (record_version > 0)
+    CONSTRAINT plans_record_version_positive CHECK (record_version > 0),
+    CONSTRAINT plans_audit_query_window_days_positive CHECK (audit_query_window_days > 0)  -- 000003
 );
 ```
 
-Seeded with the three fixed tiers in `000001_init_schema`:
+Seeded with the three fixed tiers in `000001_init_schema` (`audit_query_window_days` added and
+backfilled by `000003`):
 
-| `code` | `workflow_template_limit` | `tender_limit` | `trial_duration_days` | `sso_enabled` | `custom_branding` | `feature_set` |
-|---|---|---|---|---|---|---|
-| `starter` | 5 | 10 | 30 | false | `none` | `{}` |
-| `pro` | 50 | 100 | 30 | false | `logo` | `{}` |
-| `enterprise` | `NULL` (unlimited) | `NULL` (unlimited) | 30 | true | `logo` | `{"require_mfa_all_users_allowed": true}` |
+| `code` | `workflow_template_limit` | `tender_limit` | `trial_duration_days` | `sso_enabled` | `custom_branding` | `audit_query_window_days` | `feature_set` |
+|---|---|---|---|---|---|---|---|
+| `starter` | 5 | 10 | 30 | false | `none` | 365 | `{}` |
+| `pro` | 50 | 100 | 30 | false | `logo` | 1095 | `{}` |
+| `enterprise` | `NULL` (unlimited) | `NULL` (unlimited) | 30 | true | `logo` | 2555 | `{"require_mfa_all_users_allowed": true}` |
+
+`audit_query_window_days` (CAT-D15) is HLD §6.6's audit log query window (1 y / 3 y / 7 y). The Audit
+Log Service reads it from CAT-I2. It gates how far back a tenant admin may query, never retention,
+and is never `NULL` (there is no unlimited window). CAT-5 rejects a value `< 1` with `400
+validation_error` at the service layer, before the CHECK is reached.
 
 `NULL` on `workflow_template_limit`/`tender_limit` means **unlimited** (CAT-D6) — the shipped
 representation is a nullable column, not a `-1` sentinel, per the source LLD's own recommendation.
 `feature_set` is the **baseline** entitlement only; the effective per-tenant value
 (`FeatureSet ⊕ tenants.feature_flags` override delta) is computed exclusively in Core at I-8 read
 time (PLAN-6) — this service never reads or writes that delta.
+
+## `pending_audit_entries` (migration `000002`)
+
+```sql
+CREATE TABLE public.pending_audit_entries (
+    id              uuid        NOT NULL,                        -- PK; AL-5 Idempotency-Key, uuidv5(table:id:record_version:updated_at)
+    entry           jsonb       NOT NULL,                        -- AL-5 body minus tenant_id (stamped at delivery)
+    status          text        NOT NULL DEFAULT 'pending',      -- CHECK IN ('pending', 'failed')
+    attempts        int         NOT NULL DEFAULT 0,
+    last_error      text,                                        -- capped at 1024 chars
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+-- idx_pending_audit_entries_due ON (next_attempt_at) WHERE status = 'pending'
+```
+
+A **delivery buffer, not an audit store** — the distinction that separates it from the local
+`audit_log` table CAT-D10 rejected. `DepartmentRepository.Insert`/`Update` and
+`PlanRepository.Update` insert a row (`enqueueAuditFromTx`, `ON CONFLICT (id) DO NOTHING`) in the
+same `withPool` transaction as the write it records, so a committed write always has its entry and
+a rolled-back one never does. A no-op PATCH (no `record_version` bump) enqueues nothing. The
+drainer (`PendingAuditEntryRepository`) claims due rows with `FOR UPDATE SKIP LOCKED`, bumping
+`attempts` and **leasing** each one (`next_attempt_at = now() + lease`, lease = batch size ×
+`AUDIT_LOG_TIMEOUT` + 30 s via `WithClaimLease`, 280 s by default) so no other replica re-claims it
+mid-batch. A transient failure's `MarkRetry` replaces the lease with the backoff
+`min(2^attempts s, 5 min)`; delivered rows are deleted; permanently rejected rows are parked
+`status = 'failed'`, and so are undecodable rows, inside the claim itself. Replay a parked row by
+resetting it to `'pending'` — its key is unchanged, so Audit Log deduplicates. The key includes the
+row's `updated_at`, so a database restore to an older backup can't make a later edit reuse a key
+Audit Log already holds.
 
 ## Triggers (in `000001_init_schema`, ported verbatim from the O&M LLD)
 
@@ -152,15 +192,21 @@ time (PLAN-6) — this service never reads or writes that delta.
 
 ## Migrations
 
-A single consolidated migration, `000001_init_schema`: `tenant_plan`/`branding_level` ENUMs,
-`departments`/`plans` tables + seed data, all four lifecycle triggers above, and the
-`catalog_admin_app` role/grants. Kept as one file while this service remains pre-production — no
-environment has applied an earlier multi-file history that needs preserving, so there's no
-forward-only-migration constraint yet forcing a split.
+Three migrations:
+
+- `000001_init_schema` — `tenant_plan`/`branding_level` ENUMs, `departments`/`plans` tables +
+  seed data, all four lifecycle triggers above, and the `catalog_admin_app` role/grants. The
+  earlier multi-file history was consolidated into this one file while the service was
+  pre-production — no environment had applied it, so there was no history to preserve.
+- `000002_pending_audit_entries` — the `pending_audit_entries` buffer, its due-row partial index,
+  and `catalog_admin_app`'s grant on it. Additive and forward-only; `000001` is unchanged.
+- `000003_plans_audit_query_window_days` — adds `plans.audit_query_window_days` and backfills
+  365/1095/2555 with `trg_touch_plans` disabled, so no plan's `record_version` moves (a migration is
+  not an operator edit; bumping it would turn every consumer's cached version into a 409).
 
 Applied via `platform-pgcommon`'s `pkg/migrate.Runner` against an embedded
 `//go:embed migrations/*.sql` filesystem (`internal/adapter/outbound/postgres/migrate.go`). No
-down-migration is ever run in production; the `.down.sql` file exists for local dev rollback only.
+down-migration is ever run in production; the `.down.sql` files exist for local dev rollback only.
 
 ## Roles (LLD §9)
 
@@ -171,8 +217,10 @@ cross-tenant data exists to read around."
 
 - `catalog_admin_app` — `LOGIN NOBYPASSRLS`. `SELECT`/`INSERT`/`UPDATE` on `departments`;
   `SELECT`/`UPDATE` on `plans`. No `DELETE` grant on either table (defense-in-depth on top of the
-  trigger block). `SELECT` is broad/mesh-readable; write is gated at the **service layer**
-  (`platform_operator` role check), not by a DB grant split.
+  trigger block). `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `pending_audit_entries` (`000002`) — the
+  one table it may delete from, because delivered rows are removed. `SELECT` is
+  broad/mesh-readable; write is gated at the **service layer** (`platform_operator` role check),
+  not by a DB grant split.
 
 **CI verifies `NOBYPASSRLS` directly against a real Postgres**:
 `TestRoles_AppRoleHasNoBYPASSRLS` (`test/e2e/roles_test.go`) queries `pg_roles.rolbypassrls` and
@@ -192,3 +240,8 @@ mismatch" — both repositories disambiguate with a follow-up probe query
 the probe → `404 <table>_not_found`; a row with a different version → `409
 optimistic_lock_conflict` carrying the row's actual current `record_version` in the error body, so
 the client can retry without a second round-trip.
+
+That `UPDATE` is now preceded, in the same transaction, by a `SELECT ... FOR UPDATE` of the row's
+pre-image (`deptLockByIDFromTx`/`planLockByCodeFromTx`) — the "before" half of the audit entry's
+diff, locked so no other write can land in between. A missing row therefore `404`s at the lock
+read; the probe still resolves a version mismatch to `409`.

@@ -15,6 +15,28 @@ history (§ "Revision history").
 
 ### Added
 
+- **`plans.audit_query_window_days`** (LLD v1.41, CAT-D15), the HLD §6.6 audit log query window, read by the Audit Log Service from CAT-I2. This closes the last open item of Audit LLD AL-Q13.
+  - Schema: migration `000003` adds `int NOT NULL CHECK (> 0)`, seeded Starter 365 / Pro 1095 / Enterprise 2555. The backfill runs with `trg_touch_plans` disabled, so no `record_version` moves.
+  - API: returned by CAT-4/CAT-5/CAT-I2 and editable through CAT-5 (`>= 1`, else `400 validation_error`). CAT-5's audit entry diffs it.
+- **CAT-1/CAT-2/CAT-5 writes are audited in the Audit Log Service (CAT-Q7 resolved, LLD v1.40 §7.6.1, CAT-D14).**
+  - Write path: each write's repository transaction also inserts the AL-5 entry into the new `pending_audit_entries` table (migration `000002`), so a committed write always has its entry and a rolled-back one never does. Update paths `FOR UPDATE`-lock the pre-image for the before/after diff.
+  - Delivery: a background drainer in every pod (`cmd/catalog-admin-config/audit_delivery.go`) POSTs rows to `POST /api/v1/internal/audit-entries` and deletes them on `201`/`200`. It retries `429`/`5xx`/transport errors with backoff and parks other `4xx` as `failed`. It never runs on a request path.
+  - Mapping: `config.department.created`/`config.department.updated`/`config.plan.updated`, with source names `DepartmentCreated`/`DepartmentUpdated`/`PlanUpdated`. These are AL-5 provenance labels, not SNS events.
+  - Idempotency key: `uuidv5(table:id:record_version:updated_at)`. `updated_at` keeps keys unique after a database restore rolls `record_version` back.
+  - Tenant: every entry is platform-owned and carries Audit Log's platform-scope tenant sentinel.
+  - Config: `AUDIT_LOG_BASE_URL` (unset = delivery off, entries accumulate) and `AUDIT_PLATFORM_TENANT_ID` (required with the URL; startup fails otherwise), plus `AUDIT_DELIVERY_INTERVAL`/`AUDIT_DELIVERY_BATCH_SIZE`/`AUDIT_LOG_TIMEOUT`. The Helm chart has the env vars and opens NetworkPolicy egress to Audit Log only when the URL is set.
+  - Monitoring: metrics `iam_catalog_admin_audit_delivery_total{outcome}` and `iam_catalog_admin_pending_audit_entries{status}`; alerts `IAMCatalogAdminAuditEntriesRejected` and `IAMCatalogAdminAuditDeliveryStalled`.
+- **`DepartmentCatalogChanged` is Glue-framed and schema-governed, like every IAM event** (LLD v1.37).
+  - Codec: the SNS publisher's `events.WithCodec(ValidatingCodec(GlueCodec))` validates the payload against the embedded schema, then prepends the Glue header and sets `dataschema`.
+  - Version resolution: the Glue version is looked up once at startup by definition (`GetSchemaByDefinition`) and must be `AVAILABLE`; an unregistered definition fails startup.
+  - Schema: `api/asyncapi.yaml`'s payload is now the `data` object (OPEN), and `schema-gov extract` derives `internal/adapter/outbound/events/schemas/department_catalog_changed.json` from it with a CI drift gate.
+  - Workflows: `schema-registry`/`schema-prune`/`freeze-watchdog`/`schema-health-quarterly`.
+  - Makefile: `extract-schemas`/`schema-check`/`schema-validate`/`schema-register`/`schema-verify`/`schema-prune`.
+  - Monitoring: `deploy/monitoring/schema-registry-alerts.yml`.
+  - Config: `GLUE_REGISTRY_NAME` is required with `CATALOG_SNS_TOPIC_ARN` outside dev.
+  - Local dev: floci provisions the registry and schema.
+  - Tests: a new `test/integration` floci tier, part of `make test-ci` and the coverage merge.
+
 - **`GET /asyncapi.yaml` infra route**: The embedded `api/asyncapi.yaml` event contract is now
   served unauthenticated at `GET /asyncapi.yaml` alongside `/healthz` and `/readyz`. Spec bytes
   are passed through `RouterConfig.AsyncAPISpec` so `adapters_inbound` does not import the
@@ -85,6 +107,9 @@ history (§ "Revision history").
 
 ### Changed
 
+- **Audit delivery is on by default in-cluster** (LLD v1.44). Helm `AUDIT_LOG_BASE_URL` = `http://iam-audit-log.iam.svc.cluster.local:8080` (Audit LLD rev 0.17, AL-Q17). The audit egress rule is narrowed from any namespace to this release's own namespace, where Audit Log is deployed. The peer is `podSelector`-only, so no namespace name is hardcoded. Set the URL to `""` to turn delivery off.
+- **`AUDIT_PLATFORM_TENANT_ID` now defaults to Audit Log's published `platform_tenant` sentinel `00000000-0000-0000-0000-0000000000b1`** in the Helm chart and `.env-example` (Audit LLD rev 0.15, AL-D14; LLD v1.43). Delivery still waits on `AUDIT_LOG_BASE_URL`: Audit Log's own mesh address is its open AL-Q17.
+
 - `catalog_admin_request_duration_seconds` is now a Histogram, not a Summary (CAT-D13) — a
   Summary's client-side quantiles can't feed a burn-rate SLO's error-budget ratio.
 - All third-party Go dependencies bumped to latest (`go get -u ./...` + `go mod tidy`): `pgx/v5`
@@ -112,6 +137,20 @@ history (§ "Revision history").
 - Postgres migrations consolidated into a single `000001_init_schema` file.
 
 ### Fixed
+
+- **Audit delivery hardening** (LLD v1.42, found in a production-readiness review of v1.40):
+  - Idempotency key now includes `updated_at`. Without it, a restore to an older backup would make the next edit reuse a key Audit Log already held, and the change would be dropped as a replay.
+  - Claims lease rows for batch × timeout + 30 s, and `MarkRetry` sets the backoff. The 2 s backoff-as-lease let other replicas re-claim and re-send rows still waiting in a slow batch.
+  - Only a fully delivered batch re-drains at once, so an Audit Log outage isn't hit with the whole backlog back to back.
+  - The backlog gauge is reported with delivery off, and there is a new `iam_catalog_admin_audit_delivery_enabled` gauge, so a forgotten `AUDIT_LOG_BASE_URL` raises `IAMCatalogAdminAuditDeliveryStalled`.
+  - Metadata over AL-5's 8 KiB limit is capped to the changed field names instead of being permanently rejected.
+  - LLD §15.1 now states that audit entries carry operator user ID/IP/user agent until delivered.
+- **CAT-Q7 addressed against Audit Log's AL-5 direct-write contract** (LLD v1.39, §7.6.1, CAT-D14). The contract now exists (Audit LLD rev 0.13), so the LLD specifies Catalog's side: the entry-type mapping for CAT-1/CAT-2/CAT-5, actor/target/metadata, the idempotency key, and durable same-transaction delivery following `iam-realm-provisioner`. One blocker goes back to Audit Log: AL-5 requires `tenant_id`, and Catalog writes are global. Audit Log has since resolved that with a platform-scope tenant sentinel, and v1.40 implements the design (see **Added**).
+- **The LLD contradicted itself about whether this service publishes events** (LLD v1.38). §3.3.3, the §7 intro, §7.5, §7.6 and the dependency-edge note still said it publishes no events and doesn't depend on `platform-events`. §7.2 and the code have published `DepartmentCatalogChanged` through `platform-events.Publisher` since v1.36. The stale passages, the §3.1 `require` block and the §3 package tree are corrected. §7.2 now states that creates, renames and retires are one event type (told apart by `change_type`) and that plan writes (CAT-5) publish no event. Docs only.
+- **Terraform example subscribed both catalog queues with `raw_message_delivery = false`.** The platform-events SQS consumer doesn't unwrap SNS notifications, so every message would have failed downstream. It's now `true`, matching floci and iam-delegation.
+- **The Helm chart couldn't enable the notifier.** It had no `CATALOG_SNS_TOPIC_ARN` env var and no 443 egress (SNS/Glue/STS). The chart now has env vars, NetworkPolicy egress gated on the topic, and an IRSA note.
+- **`cmd/` and `internal/adapter/outbound/events` tests never ran in CI.** Neither package was in `TEST_INTERNAL_PKGS`; both are now.
+- **`deploy/messaging/README.md` marked the `iam-group-mapping` catalog consumer as done.** No such consumer exists (Gap-14); the README now says so.
 
 - **`record_version: 0` (or omitted) now returns `400 validation_error`** instead of a
   misleading `409 optimistic_lock_conflict` in `DepartmentService.Patch` and

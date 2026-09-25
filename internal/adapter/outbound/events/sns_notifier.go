@@ -26,7 +26,9 @@ import (
 // Publishing goes through platform-events' SNS publisher, which handles AWS
 // credential resolution (env vars, IRSA, EC2 instance profile) and sets the
 // EventType MessageAttribute required by the SQS filter policies on downstream
-// queues.
+// queues. Its codec (ValidatingCodec over GlueCodec) validates the payload and
+// Glue-frames it, setting the envelope's dataschema, like every other IAM
+// producer.
 type SNSEventNotifier struct {
 	publisher platevents.Publisher
 }
@@ -40,15 +42,21 @@ var _ port.EventNotifier = (*SNSEventNotifier)(nil)
 //
 // The EventType MessageAttribute is configured at publisher construction — all
 // messages from this notifier are DepartmentCatalogChanged, so no per-publish
-// attribute injection is needed.
-func NewSNSEventNotifier(topicARN string) (*SNSEventNotifier, error) {
+// attribute injection is needed. codec is applied to every payload before
+// publish (NewValidatingCodec over a GlueCodec; over NoopCodec only when no
+// Glue registry is configured, dev/test).
+func NewSNSEventNotifier(topicARN string, codec platevents.Codec) (*SNSEventNotifier, error) {
+	if codec == nil {
+		return nil, fmt.Errorf("sns_notifier: codec is required")
+	}
 	snsEnv := plateventsconfig.LoadSNS()
 	snsEnv.TopicARN = topicARN
 	pub, err := platevents.NewSNSPublisher(
 		plateventsconfig.SNSConfigFromEnv(snsEnv, nil),
 		platevents.WithAttributes(map[string]string{
-			"EventType": "DepartmentCatalogChanged",
+			"EventType": EventDepartmentCatalogChanged,
 		}),
+		platevents.WithCodec(codec),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("sns_notifier: create SNS publisher: %w", err)
@@ -89,7 +97,7 @@ func (n *SNSEventNotifier) NotifyDepartmentChanged(ctx context.Context, departme
 	// scoped event. Downstream consumers (iam-org-membership, iam-group-mapping)
 	// document and expect an absent tenant_id (omitempty on empty string).
 	env := platevents.NewEnvelope(
-		"DepartmentCatalogChanged",
+		EventDepartmentCatalogChanged,
 		"iam-catalog-admin",
 		json.RawMessage(dataJSON),
 		platevents.WithSubject("departments"),

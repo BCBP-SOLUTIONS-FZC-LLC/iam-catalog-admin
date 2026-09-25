@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
@@ -99,4 +101,52 @@ func TestValidatePostgresConfig_ProdAcceptsNoWarnings(t *testing.T) {
 func TestValidatePostgresConfig_ProdIgnoresUnrelatedWarnings(t *testing.T) {
 	warnings := []pgcommon.ConfigWarning{{Key: "PG_MAX_CONNS", Reason: "invalid integer \"abc\", using default 10"}}
 	mustNotPanic(t, func() { validatePostgresConfig("production", "postgres://x", warnings) })
+}
+
+// Outside dev, an enabled notifier without a Glue registry would publish
+// plain JSON; startup refuses. The chart's APP_ENV=prod must be covered.
+func TestValidateRequiredEnv_TopicWithoutGlueRegistry(t *testing.T) {
+	t.Setenv("VALKEY_URL", "rediss://localhost:6379")
+	t.Setenv("CATALOG_SNS_TOPIC_ARN", "arn:aws:sns:ap-south-1:000000000000:iam-catalog-events")
+	t.Setenv("GLUE_REGISTRY_NAME", "")
+	for _, env := range []string{"prod", "production", "staging"} {
+		mustPanic(t, func() { validateRequiredEnv(env) })
+	}
+	mustNotPanic(t, func() { validateRequiredEnv("dev") })
+
+	t.Setenv("GLUE_REGISTRY_NAME", "iam-catalog-events")
+	mustNotPanic(t, func() { validateRequiredEnv("production") })
+
+	t.Setenv("CATALOG_SNS_TOPIC_ARN", "")
+	t.Setenv("GLUE_REGISTRY_NAME", "")
+	mustNotPanic(t, func() { validateRequiredEnv("production") })
+}
+
+func TestIsDevEnv(t *testing.T) {
+	for _, env := range []string{"dev", "development", "local", "test"} {
+		if !isDevEnv(env) {
+			t.Errorf("isDevEnv(%q) = false", env)
+		}
+	}
+	for _, env := range []string{"prod", "production", "staging", ""} {
+		if isDevEnv(env) {
+			t.Errorf("isDevEnv(%q) = true", env)
+		}
+	}
+}
+
+// With no registry the codec still validates (plain-JSON dev mode).
+func TestBuildEventCodec_NoRegistryValidatesPlainJSON(t *testing.T) {
+	codec, err := buildEventCodec(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := json.RawMessage(`{"department_id":"d1e2f3a4-b5c6-7890-abcd-ef1234567890","code":"X","change_type":"created"}`)
+	encoded, schemaID, err := codec.Encode(context.Background(), "DepartmentCatalogChanged", payload)
+	if err != nil || schemaID != "" || string(encoded) != string(payload) {
+		t.Fatalf("got (%s, %q, %v), want the payload unchanged with no schema id", encoded, schemaID, err)
+	}
+	if _, _, err := codec.Encode(context.Background(), "DepartmentCatalogChanged", json.RawMessage(`{"code":"X"}`)); err == nil {
+		t.Fatal("an invalid payload must be rejected even without a registry")
+	}
 }

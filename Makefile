@@ -18,16 +18,23 @@ export GONOSUMDB ?= github.com/BCBP-SOLUTIONS-FZC-LLC/*
 export APP_NAME APP_ENV BUILD_VERSION
 
 # Test package groups — mirrors iam-org-membership's tiered layout
-# (test/unit, test/postgres, test/e2e), scaled down: this service has no
-# events/outbox, so there is no test/integration (SNS/SQS) tier at all.
+# (test/unit, test/postgres, test/integration, test/e2e). test/integration
+# is the Glue + SNS + SQS tier (floci, testcontainers): DepartmentCatalogChanged
+# framing on the wire, consumer-side decode, schema-violation rejection.
 TEST_UNIT_PKGS := ./test/unit/...
 TEST_PG_PKGS   := ./test/postgres/...
+TEST_INT_PKGS  := ./test/integration/...
 TEST_E2E_PKGS  := ./test/e2e/...
 
 # White-box (package-internal) tests run alongside test/unit — these
 # exercise package-private helpers (isOperatorOrSystemErrorSQLState, requireOperator,
-# withPool, envOr, ...) that a black-box test/unit package can't reach.
-TEST_INTERNAL_PKGS := ./internal/adapter/inbound/http/... \
+# withPool, envOr, validateRequiredEnv, ...) that a black-box test/unit
+# package can't reach. Every package with its own _test.go files must be
+# listed here, or its tests silently never run.
+TEST_INTERNAL_PKGS := ./cmd/... \
+                      ./internal/adapter/inbound/http/... \
+                      ./internal/adapter/outbound/auditlog/... \
+                      ./internal/adapter/outbound/events/... \
                       ./internal/adapter/outbound/postgres/... \
                       ./internal/adapter/outbound/valkey/... \
                       ./internal/adapter/outbound/metrics/... \
@@ -41,6 +48,10 @@ COVER_PKG_LIST := $(shell $(GO) list ./internal/... ./pkg/... 2>/dev/null | tr '
 # second pass with all of them — CI's quality gate calls `make vet` /
 # `make lint`, so without it the tagged test files were never checked.
 ALL_TEST_TAGS := integration,e2e
+
+SCHEMA_GOV_IMAGE ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
+GLUE_REGISTRY_NAME ?= iam-catalog-events
+AWS_REGION ?= ap-south-1
 
 .PHONY: help
 help:
@@ -57,13 +68,14 @@ help:
 	@echo "  make test            - unit tests only (no Docker required)"
 	@echo "  make test-unit       - unit tests only (no Docker required)"
 	@echo "  make test-postgres   - Postgres-backed repository/migration tests (requires Docker)"
+	@echo "  make test-integration - Glue + SNS + SQS event tests against floci (requires Docker)"
 	@echo "  make test-e2e        - full-stack HTTP tests against real Postgres+Valkey (requires Docker)"
-	@echo "  make test-ci         - unit + postgres + e2e with merged coverage (used in CI)"
+	@echo "  make test-ci         - unit + postgres + integration + e2e with merged coverage (used in CI)"
 	@echo "  make race            - unit tests with -race"
 	@echo "  make run             - run the server locally (go run)"
 	@echo "  make build           - compile the binary to bin/"
-	@echo "  make cover           - merged coverage HTML report across unit+postgres+e2e (requires Docker)"
-	@echo "  make cover-func      - merged coverage summary by function across unit+postgres+e2e (requires Docker)"
+	@echo "  make cover           - merged coverage HTML report across unit+postgres+integration+e2e (requires Docker)"
+	@echo "  make cover-func      - merged coverage summary by function across unit+postgres+integration+e2e (requires Docker)"
 	@echo "  make validate-metrics - validate metric names/suffixes against the observability standard"
 	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + test-ci + build"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
@@ -71,6 +83,12 @@ help:
 	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"
 	@echo "  make docker-down     - stop local containers"
 	@echo "  make install-hooks   - install local git hooks (.githooks -> .git/hooks); also run by make setup"
+	@echo "  make extract-schemas - derive internal/adapter/outbound/events/schemas/*.json from api/asyncapi.yaml"
+	@echo "  make schema-check    - fail if the committed schema drifts from api/asyncapi.yaml (CI gate)"
+	@echo "  make schema-validate - schema-gov validate (all 8 passes, no AWS needed)"
+	@echo "  make schema-register - register DepartmentCatalogChanged in GLUE_REGISTRY_NAME (AWS or floci)"
+	@echo "  make schema-verify   - pre-deploy: this checkout's definition is registered + AVAILABLE"
+	@echo "  make schema-prune    - dry-run orphan scan (EXECUTE=true archives + deletes)"
 	@echo "  make clean           - remove build artefacts"
 
 # -----------------------------
@@ -145,11 +163,9 @@ test-postgres:
 test-e2e:
 	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 300s -v
 
-# Legacy alias — "integration" here means "Postgres-backed", since this
-# service has no events/outbox and therefore no separate cross-service
-# integration tier the way iam-org-membership does.
 .PHONY: test-integration
-test-integration: test-postgres
+test-integration:
+	$(GO) test $(TEST_INT_PKGS) -tags=integration -count=1 -timeout 300s -v
 
 .PHONY: race
 race:
@@ -170,23 +186,28 @@ _test-postgres: | .coverage
 	$(GO) test $(TEST_PG_PKGS) -tags=integration -race -count=1 -timeout 180s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/postgres.out
 
+.PHONY: _test-integration
+_test-integration: | .coverage
+	$(GO) test $(TEST_INT_PKGS) -tags=integration -race -count=1 -timeout 300s \
+	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/integration.out
+
 .PHONY: _test-e2e
 _test-e2e: | .coverage
 	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 300s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/e2e.out
 
-# Merge the three per-suite profiles into a single coverage.out (max-count
+# Merge the four per-suite profiles into a single coverage.out (max-count
 # strategy — any suite covering a block wins). Mirrors iam-org-membership's
 # scripts/merge_coverage.py convention.
 .PHONY: _merge-coverage
 _merge-coverage:
 	@python3 scripts/merge_coverage.py \
-	  .coverage/unit.out .coverage/postgres.out .coverage/e2e.out \
+	  .coverage/unit.out .coverage/postgres.out .coverage/integration.out .coverage/e2e.out \
 	  > coverage.out
 	@echo "==> coverage.out merged from all suites (max-count strategy)"
 
 .PHONY: test-ci
-test-ci: _test-unit _test-postgres _test-e2e
+test-ci: _test-unit _test-postgres _test-integration _test-e2e
 	$(MAKE) _merge-coverage
 
 .coverage:
@@ -280,6 +301,108 @@ cover: test-ci
 .PHONY: cover-func
 cover-func: test-ci
 	$(GO) tool cover -func=coverage.out
+
+# -----------------------------
+# SCHEMA GOVERNANCE
+# -----------------------------
+# api/asyncapi.yaml is the source of truth for this service's one produced
+# schema, DepartmentCatalogChanged. The iam-catalog-events Glue registry is
+# single-producer, so every name in it belongs to this service. Registration
+# in CI is .github/workflows/schema-registry.yml; these targets are for local
+# work and for registering against floci or AWS by hand.
+
+.PHONY: schema-pull
+schema-pull:
+	docker pull "$(SCHEMA_GOV_IMAGE)"
+
+.PHONY: extract-schemas
+extract-schemas:
+	docker run --rm -v "$(CURDIR)":/workspace "$(SCHEMA_GOV_IMAGE)" extract \
+	  --asyncapi   api/asyncapi.yaml \
+	  --schema-dir internal/adapter/outbound/events/schemas
+
+.PHONY: schema-check
+schema-check:
+	docker run --rm -v "$(CURDIR)":/workspace "$(SCHEMA_GOV_IMAGE)" extract \
+	  --asyncapi   api/asyncapi.yaml \
+	  --schema-dir internal/adapter/outbound/events/schemas \
+	  --check
+
+.PHONY: schema-validate
+schema-validate: extract-schemas
+	docker run --rm -v "$(CURDIR)":/workspace "$(SCHEMA_GOV_IMAGE)" validate \
+	  --asyncapi   api/asyncapi.yaml \
+	  --schema-dir internal/adapter/outbound/events/schemas
+
+.PHONY: schema-diff
+schema-diff:
+	@test -n "$(CURRENT)" && test -n "$(PROPOSED)" || { \
+	  echo "Usage: make schema-diff CURRENT=<current.json> PROPOSED=<proposed.json>"; \
+	  exit 1; \
+	}
+	docker run --rm -v "$(CURDIR)":/workspace "$(SCHEMA_GOV_IMAGE)" diff \
+	  --current     "$(CURRENT)" \
+	  --proposed    "$(PROPOSED)" \
+	  --schema-name "$(or $(SCHEMA_NAME),$(notdir $(basename $(PROPOSED))))"
+
+# schema-register uploads the PascalCase staged copy: schema-gov names each
+# schema after its file stem, and the committed file is snake_case.
+.PHONY: schema-register
+schema-register:
+	@rm -rf .tmp/glue-schemas
+	@bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas
+	docker run --rm -v "$(CURDIR)":/workspace \
+	  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+	  -e AWS_REGION="$(AWS_REGION)" \
+	  -e AWS_ENDPOINT_URL="$(AWS_ENDPOINT_URL)" \
+	  "$(SCHEMA_GOV_IMAGE)" register \
+	  --registry   "$(GLUE_REGISTRY_NAME)" \
+	  --schema-dir .tmp/glue-schemas
+
+# schema-verify: fail unless this checkout's definition has an AVAILABLE
+# version in the registry — the exact GetSchemaByDefinition lookup GlueCodec
+# does at startup (compact form, like schema-gov register uploads). Surfaces
+# "the pod would fail startup" before deploy. Needs AWS credentials (or
+# AWS_ENDPOINT_URL for floci) and python3.
+.PHONY: schema-verify
+schema-verify:
+	@rm -rf .tmp/glue-schemas-verify
+	@bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas-verify >/dev/null
+	@failed=""; count=0; \
+	for file in .tmp/glue-schemas-verify/*.json; do \
+	  name=$$(basename "$$file" .json); count=$$((count + 1)); \
+	  def=$$(python3 -c 'import json,sys; sys.stdout.write(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' "$$file"); \
+	  status=$$(aws glue get-schema-by-definition \
+	      --schema-id "RegistryName=$(GLUE_REGISTRY_NAME),SchemaName=$$name" \
+	      --schema-definition "$$def" \
+	      --region "$(AWS_REGION)" $(if $(AWS_ENDPOINT_URL),--endpoint-url "$(AWS_ENDPOINT_URL)",) \
+	      --query Status --output text 2>/dev/null); \
+	  if [ "$$status" != "AVAILABLE" ]; then failed="$$failed $$name($${status:-not-registered})"; fi; \
+	done; \
+	rm -rf .tmp/glue-schemas-verify; \
+	if [ -n "$$failed" ]; then \
+	  echo "FAIL: this checkout's schema definition is not registered+AVAILABLE in '$(GLUE_REGISTRY_NAME)':$$failed"; \
+	  echo "     run 'make schema-register' (or wait for schema-registry.yml) to register it"; \
+	  exit 1; \
+	fi; \
+	echo "OK: all $$count iam-catalog-admin schema definitions registered and AVAILABLE in '$(GLUE_REGISTRY_NAME)'"
+
+# schema-prune: dry-run orphan scan (in Glue, not in this repo); EXECUTE=true
+# archives and deletes. Always compares against the PascalCase staged copy:
+# against the snake_case files (or a missing dir) prune lists every live
+# schema as an orphan, which EXECUTE=true would delete.
+.PHONY: schema-prune
+schema-prune:
+	@rm -rf .tmp/glue-schemas
+	@bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas >/dev/null
+	docker run --rm -v "$(CURDIR)":/workspace \
+	  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+	  -e AWS_REGION="$(AWS_REGION)" \
+	  -e AWS_ENDPOINT_URL="$(AWS_ENDPOINT_URL)" \
+	  "$(SCHEMA_GOV_IMAGE)" prune \
+	  --registry   "$(GLUE_REGISTRY_NAME)" \
+	  --schema-dir .tmp/glue-schemas \
+	  $(if $(filter true,$(EXECUTE)),--execute,)
 
 # -----------------------------
 # CLEAN

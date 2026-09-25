@@ -102,6 +102,7 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 		patch.TrialDurationDays == nil &&
 		patch.SSOEnabled == nil &&
 		patch.CustomBranding == nil &&
+		patch.AuditQueryWindowDays == nil &&
 		patch.FeatureSet == nil {
 		return nil, domain.NewError(domain.ErrNoMutableField, "at least one field must be provided").
 			WithDetails(map[string]any{"code": "no_mutable_field"})
@@ -117,6 +118,9 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 	}
 	if patch.TrialDurationDays != nil && *patch.TrialDurationDays < 0 {
 		return nil, domain.NewError(domain.ErrValidation, "trial_duration_days must be >= 0")
+	}
+	if patch.AuditQueryWindowDays != nil && *patch.AuditQueryWindowDays < 1 {
+		return nil, domain.NewError(domain.ErrValidation, "audit_query_window_days must be >= 1")
 	}
 	if patch.CustomBranding != nil {
 		switch *patch.CustomBranding {

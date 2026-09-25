@@ -48,7 +48,7 @@ func TestListPlans_AllExpectedFieldsPresent(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &body))
 	require.Len(t, body.Items, 3)
 
-	requiredKeys := []string{"code", "display_name", "trial_duration_days", "sso_enabled", "custom_branding", "record_version"}
+	requiredKeys := []string{"code", "display_name", "trial_duration_days", "sso_enabled", "custom_branding", "audit_query_window_days", "record_version"}
 	for _, plan := range body.Items {
 		for _, key := range requiredKeys {
 			_, ok := plan[key]
@@ -517,6 +517,35 @@ func TestPatchPlan_MissingRecordVersion_Returns400Validation(t *testing.T) {
 	// Omitting record_version → 0 from JSON binding → 400 validation_error.
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": "No Version"}) // record_version absent → 0
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+}
+
+// CAT-D15: audit_query_window_days is readable on CAT-I2 (Audit Log's read
+// path), editable through CAT-5, and must be >= 1.
+func TestPlans_AuditQueryWindowDays_ReadOnInternalAndPatchable(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", systemHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var internal struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &internal))
+	got := map[string]float64{}
+	for _, p := range internal.Plans {
+		got[p["code"].(string)] = p["audit_query_window_days"].(float64)
+	}
+	assert.Equal(t, map[string]float64{"starter": 365, "pro": 1095, "enterprise": 2555}, got)
+
+	status, raw = doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
+		map[string]any{"audit_query_window_days": 1825, "record_version": 1})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	assert.Equal(t, float64(1825), decodeMap(t, raw)["audit_query_window_days"])
+
+	status, raw = doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
+		map[string]any{"audit_query_window_days": 0, "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
 }

@@ -70,12 +70,12 @@ jobs:
       # Mandatory blocking gate: runs the full test suite with -race and coverage.
       # Any data race detected here blocks all downstream jobs (trivy, smoke,
       # push, release). Do NOT remove or skip.
-      - name: Tests — unit · postgres · e2e (race + coverage)
+      - name: Tests — unit · postgres · integration · e2e (race + coverage)
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: make test-ci
 
-      # make test-ci already merges all three coverage profiles into coverage.out
+      # make test-ci already merges all four coverage profiles into coverage.out
       # via _merge-coverage. 98% is this service's own established baseline
       # (not iam-user-profile's 95% — this is a much smaller surface with no
       # outbox/RLS/event machinery to leave deliberately uncovered).
@@ -84,6 +84,29 @@ jobs:
         env:
           COVERAGE_THRESHOLD: '98'
         run: bash .github/scripts/coverage-gate.sh
+
+      # schema-gov is installed from source, not the GHCR image: that
+      # package's Actions-access allow-list doesn't include this repo, and
+      # GO_PRIVATE_TOKEN authorizes the git clone separately (same as the
+      # sibling IAM services).
+      - name: Set up Python (schema-gov)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install schema-gov (platform-schemagov v0.4.0)
+        run: |
+          pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+
+      # The embedded DepartmentCatalogChanged schema (validated before every
+      # publish, resolved in Glue by definition) must be exactly what
+      # api/asyncapi.yaml derives.
+      - name: Event schema sync check (AsyncAPI → JSON)
+        run: |
+          schema-gov extract \
+            --asyncapi   api/asyncapi.yaml \
+            --schema-dir internal/adapter/outbound/events/schemas \
+            --check
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v7.0.1

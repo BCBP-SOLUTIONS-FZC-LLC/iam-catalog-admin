@@ -57,6 +57,6 @@ tenant-scoped IAM service:
 ## Not applicable to this service
 
 Unlike a tenant-scoped IAM service, this service has no Row-Level Security policy, no GUC
-bridging, no outbound event publishing (no outbox, no SNS/SQS), no S3/Glue dependency, and
+bridging, no transactional outbox or SQS consumer, no S3 dependency, and
 no LLM/RAG integration — see `ARCHITECTURE.md`'s "What this service deliberately does not
 have" table for the full list and rationale.

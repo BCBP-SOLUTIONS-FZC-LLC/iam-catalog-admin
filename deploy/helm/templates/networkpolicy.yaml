@@ -69,7 +69,8 @@ spec:
 
     # Allow PostgreSQL / PgBouncer connections — this service's only
     # required dependency besides Valkey (LLD §3's leaf-service property:
-    # no outbound calls to any other IAM service, no AWS SDK usage).
+    # no request-path call to any other IAM service; the background AL-5
+    # audit drainer's egress is the conditional rule further down).
     - ports:
         - port: 5432
           protocol: TCP
@@ -85,6 +86,42 @@ spec:
     - ports:
         - port: 4317
           protocol: TCP
+
+    {{- if .Values.env.CATALOG_SNS_TOPIC_ARN }}
+    # AWS APIs over HTTPS, only once event publishing is enabled: SNS
+    # Publish and the startup Glue GetSchemaByDefinition lookup (plus STS for
+    # IRSA). NetworkPolicy has no hostname granularity; the IRSA role scopes
+    # what the calls can do.
+    - ports:
+        - port: 443
+          protocol: TCP
+    {{- end }}
+
+    {{- if .Values.env.AUDIT_LOG_BASE_URL }}
+    # Audit Log's AL-5 direct-write ingest (LLD §7.6.1), called only by the
+    # background drainer. This service's one outbound call to another IAM
+    # service, and never on a request path. Audit Log is deployed in this
+    # release's own namespace, so by default the peer carries no
+    # namespaceSelector (= same namespace only); set
+    # auditLogEgress.namespaceSelector only if that ever changes.
+    - to:
+        {{- with .Values.networkPolicy.auditLogEgress }}
+        - podSelector:
+            {{- if .podSelector }}
+            matchLabels:
+              {{- toYaml .podSelector | nindent 14 }}
+            {{- else }} {}
+            {{- end }}
+          {{- if .namespaceSelector }}
+          namespaceSelector:
+            matchLabels:
+              {{- toYaml .namespaceSelector | nindent 14 }}
+          {{- end }}
+        {{- end }}
+      ports:
+        - port: {{ .Values.networkPolicy.auditLogEgress.port }}
+          protocol: TCP
+    {{- end }}
 
     {{- with .Values.networkPolicy.additionalEgressRules }}
     {{- toYaml . | nindent 4 }}

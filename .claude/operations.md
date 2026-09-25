@@ -2,8 +2,9 @@
 
 ## No RLS, no tenant isolation to enforce
 
-Neither `departments` nor `plans` carries a `tenant_id` — there is no row-level security policy,
-no GUC to inject, and no cross-tenant leakage risk to reason about for these two tables. This is
+Neither `departments` nor `plans` (nor the `pending_audit_entries` buffer) carries a `tenant_id` —
+there is no row-level security policy, no GUC to inject, and no cross-tenant leakage risk to
+reason about for these tables. This is
 the single biggest structural difference from every RLS-scoped sibling service.
 
 ## Trust boundary
@@ -16,6 +17,12 @@ the single biggest structural difference from every RLS-scoped sibling service.
 - Internal routes (`/api/v1/internal/*`) are additionally gated by Kubernetes NetworkPolicy —
   `RequireSystemRole` (the `iam-system` role check) is defense-in-depth on top of that, not the
   primary boundary.
+- **Outbound, the one edge is Audit Log AL-5** (background drainer only, never a request path).
+  The client calls it as the `iam-system` principal (`x-user-id: …0000a1`,
+  `x-tenant-roles: iam-system`, `x-tenant-id: <AUDIT_PLATFORM_TENANT_ID>`) over the same mesh mTLS.
+  The Helm NetworkPolicy opens egress to it (`networkPolicy.auditLogEgress`, port 8080) only when
+  `env.AUDIT_LOG_BASE_URL` is set (the chart default, `http://iam-audit-log.iam.svc.cluster.local:8080`);
+  Audit Log shares this namespace, so the peer has no `namespaceSelector` (same namespace only) and an empty `podSelector` until Audit Log's pod labels are published.
 
 ## Write authorization is a service-layer check, not a DB mechanism
 
@@ -25,15 +32,24 @@ LLD's OP-1/OP-6/OP-7 enforcement pattern. The DB grants `SELECT` broadly (mesh-r
 restricts `INSERT`/`UPDATE` to the single `catalog_admin_app` role (no migrator/app split — see
 [database.md](database.md#roles-lld-9)). No role is granted `DELETE` at all on either table —
 hard-delete is trigger-blocked regardless (D-4/OP-3), and the grant is withheld too, in defense in
-depth.
+depth. The one exception is `pending_audit_entries` (`SELECT`/`INSERT`/`UPDATE`/`DELETE`), since
+the drainer deletes each row once Audit Log accepts it.
+
+**Audit trail (CAT-D14, CAT-Q7 resolved):** every CAT-1/CAT-2/CAT-5 write is recorded in the Audit
+Log Service via AL-5, enqueued in the write's own transaction and delivered in the background —
+see [flows-and-concurrency.md](flows-and-concurrency.md#audit-delivery-background-lld-761-cat-d14).
+Structured request logging is no longer the only record.
 
 **CI verifies `NOBYPASSRLS` directly against a real Postgres** —
 `TestRoles_AppRoleHasNoBYPASSRLS` (`test/e2e/roles_test.go`).
 
-## No PII
+## No tenant PII
 
-Neither table has ever held personal data — this service's GDPR posture is "there is none to
-have." See §18.1–18.4 of the LLD for the full (short) treatment.
+Neither catalog table has ever held personal data. The one exception is transient:
+`pending_audit_entries` rows carry the acting operator's user ID, IP address and user agent (the
+AL-5 `actor`/`ip_address`/`user_agent` fields) until the drainer delivers and deletes them — Audit
+Log is the system of record for that data from then on. See LLD §15 (§15.1 corrected in v1.42,
+which previously said no PII passes through).
 
 # Observability
 
@@ -55,39 +71,56 @@ than a fully agreed contract.
 
 ## Metrics
 
-All `catalog_admin_*` collectors are registered onto `gincommon.MetricsRegisterer()` with
-`gincommon.MetricsConstLabels()` (same registry/labels as `http_requests_total`), via
-`metrics.Register` (`internal/adapter/outbound/metrics/metrics.go`) — idempotent via `sync.Once`.
+All `iam_catalog_admin_*` collectors are registered onto `gincommon.MetricsRegisterer()` with
+`gincommon.MetricsConstLabels()` plus `{domain: "iam", environment}` (same registry as
+`http_requests_total`), via `metrics.Register` (`internal/adapter/outbound/metrics/metrics.go`) —
+idempotent via `sync.Once`. **Deprecated `catalog_admin_*` twins** of the six request/cache/write/
+conflict series below are still emitted in parallel, with their original `{service, version}`
+labels only, for external consumers during the sunset window; `deploy/monitoring/` already uses the
+`iam_catalog_admin_*` names.
 
-- `catalog_admin_requests_total{route, status}` — every CAT-1 through CAT-I2 call's terminal
+- `iam_catalog_admin_requests_total{route, status}` — every CAT-1 through CAT-I2 call's terminal
   outcome, recorded by `requestMetricsMiddleware` (`router.go`) scoped to the `/api/v1` group.
   `route` is `c.FullPath()` (the matched route template), never a raw path, so cardinality stays
   bounded regardless of how many UUIDs are requested.
-- `catalog_admin_request_duration_seconds{route}` — a **Histogram** (buckets at 5/10/15/20/30/40/
+- `iam_catalog_admin_request_duration_seconds{route}` — a **Histogram** (buckets at 5/10/15/20/30/40/
   50/75/100/250/500/1000/2500ms, landing exactly on the LLD's own SLO thresholds), not a Summary
   (reversed from the original design — CAT-D13, LLD §16): a Summary's client-side quantiles can't
   answer "what fraction of requests were under 40ms" or be aggregated across routes/pods, which
   `deploy/monitoring/slo-rules.yml`'s multi-window burn-rate alerts need. Feeds the SLOs above and
   that file directly.
-- `catalog_admin_writes_total{table, op}` — `departments`/`plans` inserts and updates. **Known
-  quirk:** both the repository method and the handler increment this counter on the same
-  successful write (see [flows-and-concurrency.md](flows-and-concurrency.md)), so its absolute
-  value is ~2× the actual write count — treat it as a rate/trend signal.
-- `catalog_admin_cache_hits_total{key}` / `catalog_admin_cache_misses_total{key}` — this
+- `iam_catalog_admin_writes_total{table, op}` — `departments`/`plans` inserts and updates,
+  incremented once per write, only inside the repository's `withPool` callback
+  (`DepartmentRepository.Insert`/`Update`, `PlanRepository.Update`) after the write and its audit
+  enqueue succeed; no handler increments it (see
+  [flows-and-concurrency.md](flows-and-concurrency.md)). The earlier handler-plus-repository
+  double-count is gone. The increment runs just before commit, so a rare commit failure is still
+  counted.
+- `iam_catalog_admin_cache_hits_total{key}` / `iam_catalog_admin_cache_misses_total{key}` — this
   service's own `cat:departments`/`cat:plans` cache, instrumented at the Valkey adapter layer (not
   the core service layer, to keep the hexagonal boundary intact). Shipped as two counters, not a
   ratio gauge — derive hit ratio via
-  `sum(rate(catalog_admin_cache_hits_total[5m])) / (sum(rate(catalog_admin_cache_hits_total[5m])) + sum(rate(catalog_admin_cache_misses_total[5m])))`.
+  `sum(rate(iam_catalog_admin_cache_hits_total[5m])) / (sum(rate(iam_catalog_admin_cache_hits_total[5m])) + sum(rate(iam_catalog_admin_cache_misses_total[5m])))`.
   A real Valkey error (not a plain miss) is excluded from this metric — `/readyz`'s cache check is
   the signal for Valkey actually being down.
-- `catalog_admin_optimistic_lock_conflicts_total{table}` — CAT-2/CAT-5's `409` rate. A sustained
+- `iam_catalog_admin_optimistic_lock_conflicts_total{table}` — CAT-2/CAT-5's `409` rate. A sustained
   nonzero rate is itself diagnostic of a caller retry-storm or tooling bug — writes are rare
   enough in steady state that any sustained rate is unexpected.
 - Generic HTTP metrics from `gincommon.ObservabilityMiddlewares` (`http_requests_total`,
   `http_request_duration_seconds`) — shared shape across the whole IAM fleet, distinct from (and
-  in addition to) the `catalog_admin_*` metrics above.
+  in addition to) the `iam_catalog_admin_*` metrics above.
+- `iam_catalog_admin_audit_delivery_total{outcome}` — AL-5 delivery attempts: `delivered`,
+  `rejected` (row parked `failed`), `retry`. Recorded by the drainer loop in
+  `cmd/catalog-admin-config/audit_delivery.go` (the service layer may not import metrics).
+- `iam_catalog_admin_pending_audit_entries{status}` — gauge of `pending_audit_entries` rows by
+  `status` (`pending`/`failed`), refreshed each drainer tick — also when delivery is disabled
+  (`runAuditBacklog`), so a forgotten `AUDIT_LOG_BASE_URL` still shows a growing backlog. Every
+  replica reports the same count, so alerts use `max()`, not `sum()`.
+- `iam_catalog_admin_audit_delivery_enabled` — gauge, `1` when `AUDIT_LOG_BASE_URL` is set and the
+  drainer runs, `0` when entries only accumulate. None of the three audit metrics has a deprecated
+  `catalog_admin_*` twin.
 - `pgcommon_*` pool/query/retry instruments from `pgmetrics.InitWithRegisterer` — same
-  `gincommon.MetricsRegisterer()` as HTTP and `catalog_admin_*` collectors.
+  `gincommon.MetricsRegisterer()` as HTTP and `iam_catalog_admin_*` collectors.
 
 **Not emitted by this service, but relevant to full observability:** `om:departments`/`om:plans`/
 `gm:departments` cache-miss rate and stale-if-error activation count are Core's and Group Mapping
@@ -104,7 +137,8 @@ in-process spans get valid trace IDs even without a collector; OTLP export is a 
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set). `pgcommon.Config.Tracer` (`pgadapter.NewOTelTracer`)
 adds a `db.query` span per query on the same TracerProvider. A typical trace:
 `inbound.http → core.service.<use_case> → outbound.postgres → outbound.valkey (cat:* read/DEL)` —
-no `outbound.*` call to any other IAM service (this is a pure leaf). Structured JSON logs carry
+no `outbound.*` call to any other IAM service on the request path. The audit drainer's AL-5 POSTs
+(`otelhttp` transport) are separate background client spans, not part of any request's trace. Structured JSON logs carry
 `trace_id`, `request_id`, `tenant_id`
 (logged on **every** request line, not just writes — the header is required but its parsed value
 is never used again, CAT-D12/LLD §13.3), and the `platform_operator` principal's `sub` for every
@@ -134,11 +168,15 @@ A "Catalog / Admin Config" Grafana folder:
 | Generic 5%/20% error rate on all routes | warning/critical | `IAMCatalogAdminHighErrorRate` / `CriticalErrorRate` |
 | p99 latency over 250 ms / 1 s on all routes | warning/critical | `IAMCatalogAdminHighLatency` / `CriticalLatency` |
 | Fewer than 2 pods reporting `up` for 5 min | warning | `IAMCatalogAdminReplicasMissing` |
+| Any `pending_audit_entries` row parked `failed` for 5 min (a CAT-1/2/5 change missing from the audit trail) | warning (SEV-3) | `IAMCatalogAdminAuditEntriesRejected` |
+| `pending_audit_entries` rows still pending for 15 min (Audit Log unreachable, or delivery not configured — `iam_catalog_admin_audit_delivery_enabled == 0`; nothing lost) | warning (SEV-3) | `IAMCatalogAdminAuditDeliveryStalled` |
 
 `IAMCatalogAdminDown` uses scrape-absence, not a literal `/readyz` HTTP check — the same proxy
 every sibling service in this platform uses (no blackbox-exporter probe anywhere in this stack). A
 pod failing readiness is removed from Service endpoints and, if sustained, stops being scraped as
-`up`, which this catches. **Deliberately no `prometheus-adapter` custom-metrics HPA rule** — this
+`up`, which this catches. A parked (`failed`) audit row is replayed by resetting it to
+`status = 'pending'` once the cause is fixed — its idempotency key is unchanged, so Audit Log
+deduplicates any replay. **Deliberately no `prometheus-adapter` custom-metrics HPA rule** — this
 service scales on CPU/memory only (`deploy/helm/templates/hpa.yaml`); at MVP scale, request-rate
 growth is a manual "add replicas" decision, not an automated scale target.
 
@@ -180,6 +218,18 @@ No RLS/GUC vars exist — no tenant context (LLD §9).
 | `AWS_ENDPOINT_URL` | — | Override for local dev with Floci (`http://localhost:4568`); unset in staging/production |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | Dummy values (`test`) for local dev with Floci; IRSA-provided in Kubernetes |
 
+**Audit Log delivery vars** (CAT-D14, LLD §7.6.1 — all optional; plain `env` in Helm values):
+
+| Variable | Default | Notes |
+|---|---|---|
+| `AUDIT_LOG_BASE_URL` | `http://iam-audit-log.iam.svc.cluster.local:8080` (Helm) | Audit Log's internal API base URL. Unset = drainer not started (one startup warning, `iam_catalog_admin_audit_delivery_enabled` = 0, backlog gauge still reported); entries accumulate durably in `pending_audit_entries` until it is set. Also opens the Helm NetworkPolicy egress (`networkPolicy.auditLogEgress`) |
+| `AUDIT_PLATFORM_TENANT_ID` | `00000000-0000-0000-0000-0000000000b1` (Helm) | Audit Log's reserved `platform_tenant` sentinel (Audit LLD §10.3, AL-D14), sent as every entry's `tenant_id`. **Required** (non-nil UUID) when `AUDIT_LOG_BASE_URL` is set — `validateRequiredEnv` panics otherwise. The value is Audit Log's to publish |
+| `AUDIT_DELIVERY_INTERVAL` | `5s` | Drainer tick |
+| `AUDIT_DELIVERY_BATCH_SIZE` | `50` | Rows claimed per drain; only a fully delivered batch drains again immediately |
+| `AUDIT_LOG_TIMEOUT` | `5s` | Per-request AL-5 timeout. With the batch size it sets the claim lease: batch × timeout + 30 s (280 s by default) |
+
+A malformed or non-positive interval/batch/timeout value logs a warning and uses the default.
+
 **Secrets** (`deploy/helm/values.yaml`'s `envFromSecret`): `DATABASE_URL`,
 `MIGRATION_DATABASE_URL`, `VALKEY_URL` — three connection-string secrets, managed via the
 platform's External Secrets Operator convention (or the chart's own `Secret` template as a
@@ -202,6 +252,8 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
 - **Termination:** `terminationGracePeriodSeconds: 45` — 30 s HTTP drain (`main.go`'s shutdown
   timeout) + 15 s buffer. No outbox/SQS-consumer drain step — there is no outbox and no in-process
   SQS consumer; SNS publishing is fire-and-forget and completes inside the HTTP request lifetime.
+  The audit drainer stops on `cancelBackground`; a row mid-delivery stays durable and is retried
+  once its claim lease lapses (idempotency key makes the redelivery harmless).
 - **Scaling triggers** (LLD §16.3): CPU > 70% or memory > 75% (the shipped HPA targets); a
   sustained `cat:*` cache-hit-ratio drop should prompt investigating Valkey health *before* adding
   replicas (a cache-layer problem, not a compute one, given the small, highly-cacheable payload
@@ -216,8 +268,9 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
 
 GitHub Actions (`.github/workflows/`). Trimmed from `iam-user-profile`'s pipeline but otherwise
 aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `validate-test.yml`.
-`api/asyncapi.yaml` documents the `DepartmentCatalogChanged` event contract; no automated sync
-step exists yet — update manually when the event schema changes.
+`api/asyncapi.yaml` documents the `DepartmentCatalogChanged` event contract; `validate-test.yml`'s
+`schema-gov extract --check` step fails CI when the embedded
+`internal/adapter/outbound/events/schemas/*.json` has drifted from it.
 
 1. **`ci.yml`** (push/PR) — parallel: `validate-test` + `validate-quality` + `build-image`
    (Hadolint + `.dockerignore` check as its first steps, fail-fast before the expensive build) →
@@ -225,7 +278,8 @@ step exists yet — update manually when the event schema changes.
    `main`/`master` only, builds + pushes to GHCR, Cosign keyless-signs and self-verifies).
    `paths-ignore: ['**.md', 'docs/architecture/**']` skips the whole pipeline for docs-only
    commits.
-2. **`validate-test.yml`** (reusable) — `make test-ci` (race + coverage across unit/postgres/e2e,
+2. **`validate-test.yml`** (reusable) — `make test-ci` (race + coverage across unit/postgres/
+   integration/e2e,
    `TESTCONTAINERS_RYUK_DISABLED=true`) → coverage gate **≥ 98%**
    (`.github/scripts/coverage-gate.sh`) → `go-arch-lint` architecture check
    (`.github/scripts/arch-lint.sh`, enforcing `.go-arch-lint.yml`'s hexagonal rules).
@@ -243,6 +297,10 @@ step exists yet — update manually when the event schema changes.
 5. **`changelog-check.yml`** (PR-only, paths `internal/**`/`deploy/**`/`cmd/**`) — fails the PR
    outright if it doesn't also modify `CHANGELOG.md`, catching a missing entry earlier than
    `release.yml`'s own tag-time check above.
+6. **Schema governance** — `schema-registry.yml` (validate + diff on PR; register in the
+   single-producer `iam-catalog-events` Glue registry on push to `main`/release, via OIDC),
+   `schema-prune.yml` (orphaned-schema prune, dry-run by default), `schema-health-quarterly.yml`
+   (read-only review summary) and `freeze-watchdog.yml` (daily `SCHEMA_FREEZE` age check).
 
 **Architecture lint** (`go-arch-lint`, `.go-arch-lint.yml`) is a **blocking** CI gate, not just a
 local dev tool — a cross-layer import (e.g. `core/service` importing an `adapter/` package

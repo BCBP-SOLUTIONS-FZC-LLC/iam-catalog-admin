@@ -50,12 +50,12 @@ surface — any route hit with a disallowed verb, not only `DELETE /operator/dep
 | CAT-1 | `POST` | `/operator/departments` | `platform_operator` | Create a department. `code`/`name` required; `is_system` optional (default `false`). |
 | CAT-2 | `PATCH` | `/operator/departments/:id` | `platform_operator` | Rename and/or retire (`name`/`is_active`); `code`/`is_system` rejected in the body with `422 field_immutable`. Optimistic-locked on `record_version` (must be ≥ 1; `0` returns `400 validation_error`). |
 | CAT-3 | `DELETE` | `/operator/departments/:id` | `platform_operator` | **Always `405`** — hard delete is blocked forever; retire via CAT-2 `is_active=false` instead (D-4/OP-3). |
-| CAT-4 | `GET` | `/operator/plans` / `/operator/plans/:code` | `platform_operator` | List or single-tier read. `:code` must be `starter`/`pro`/`enterprise`, else `404 plan_not_found`. |
-| CAT-5 | `PATCH` | `/operator/plans/:code` | `platform_operator` | PATCH-only (PLAN-4) — no create/delete, the tier set is fixed to the `tenant_plan` ENUM. Optimistic-locked on `record_version` (must be ≥ 1). |
+| CAT-4 | `GET` | `/operator/plans` / `/operator/plans/:code` | `platform_operator` | List or single-tier read. `:code` must be `starter`/`pro`/`enterprise`, else `404 plan_not_found`. Each plan carries `audit_query_window_days` (CAT-D15). |
+| CAT-5 | `PATCH` | `/operator/plans/:code` | `platform_operator` | PATCH-only (PLAN-4) — no create/delete, the tier set is fixed to the `tenant_plan` ENUM. Optimistic-locked on `record_version` (must be ≥ 1). `audit_query_window_days` is editable (≥ 1, else `400 validation_error`). |
 | CAT-6 | `GET` | `/departments` | any authenticated caller | Public catalog listing. `?active_only=true` filters in-memory after the cache read. |
 | CAT-7 | `GET` | `/departments/:id` | any authenticated caller | Public single-department read. Not cache-fronted. |
 | CAT-I1 | `GET` | `/internal/departments` | mesh-only (`iam-system`) | Bulk read for Core's `om:departments` / Group Mapping's `gm:departments` cache population. |
-| CAT-I2 | `GET` | `/internal/plans` | mesh-only (`iam-system`) | Bulk read for Core's `om:plans` cache population. |
+| CAT-I2 | `GET` | `/internal/plans` | mesh-only (`iam-system`) | Bulk read for Core's `om:plans` cache population, and Audit Log's source for `audit_query_window_days` (CAT-D15). |
 | — | `GET` | `/asyncapi` | none (infra) | BCBP-themed interactive HTML event catalog viewer (`asyncapi_handler.go`). Not gated by `DOCS_ENABLED`. |
 | — | `GET` | `/asyncapi.yaml` | none (infra) | Raw embedded AsyncAPI 3.0 YAML contract. Not gated by `DOCS_ENABLED`. |
 | — | `GET` | `/healthz` | none (infra) | Liveness probe — always `200 {"status":"ok"}`. |
@@ -76,12 +76,16 @@ ordering, retry, or idempotency-key concern on either.
 
 **CAT-I2 response shape** — reuses `PlanResponse` per item *and* carries a top-level
 `record_versions` map (so a consumer can check "is my cached copy of tier X stale" in one lookup
-without scanning `plans[]` first — redundant with the per-item field but harmless):
+without scanning `plans[]` first — redundant with the per-item field but harmless).
+`audit_query_window_days` (CAT-D15, migration `000003`) is read by the Audit Log Service; Core
+ignores it — its `catalogadmin` client decodes with a plain `json.NewDecoder(...).Decode`, no
+`DisallowUnknownFields`, so the additive field is backward-compatible:
 ```jsonc
 {
   "plans": [
     { "code": "starter", "display_name": "Starter", "workflow_template_limit": 5, "tender_limit": 10,
-      "trial_duration_days": 30, "sso_enabled": false, "custom_branding": "none", "feature_set": {}, "record_version": 3 }
+      "trial_duration_days": 30, "sso_enabled": false, "custom_branding": "none",
+      "audit_query_window_days": 365, "feature_set": {}, "record_version": 3 }
   ],
   "record_versions": { "starter": 3, "pro": 2, "enterprise": 5 }
 }
@@ -201,39 +205,72 @@ This service **publishes one event type** when `CATALOG_SNS_TOPIC_ARN` is set: `
 | `catalog-orgm-q` | `iam-org-membership` | Clears `om:departments` + stale key immediately |
 | `catalog-groupmap-q` | `iam-group-mapping` | Clears `gm:departments` + stale key — **consumer not yet implemented** (Gap-14, pending TL decision) |
 
-**Payload shape** (CloudEvents 1.0 envelope, plain JSON — no Glue header):
+**Payload shape.** A CloudEvents 1.0 envelope whose `data` is **Glue-framed**, like every IAM event:
 ```jsonc
 {
-  "id": "uuid-v4",
+  "id": "uuid-v7",
   "type": "DepartmentCatalogChanged",
   "source": "iam-catalog-admin",
   "specversion": "1.0",
-  "datacontenttype": "application/json",
   "time": "2026-09-16T10:00:00Z",
   "subject": "departments",
-  "data": {
-    "department_id": "uuid",
-    "code": "ENGINEERING",
-    "change_type": "created" | "renamed" | "retired"
-  }
+  "dataschema": "<glue schema version uuid>",
+  "data": "<base64: [0x03][0x00][16-byte version uuid] + payload JSON>"
 }
+// payload (the registered DepartmentCatalogChanged schema, OPEN):
+// { "department_id": "uuid", "code": "ENGINEERING",
+//   "change_type": "created" | "renamed" | "retired" }
 ```
 
-SQS filter policy on both queues matches `MessageAttribute["EventType"] = "DepartmentCatalogChanged"`.
+SQS filter policy on both queues matches `MessageAttribute["EventType"] = "DepartmentCatalogChanged"`; subscriptions use raw message delivery (the platform-events consumer doesn't unwrap SNS notifications).
 
-**Infra status:** SNS topic + SQS queues not yet provisioned. Code is complete and `main.go` auto-selects the real notifier when `CATALOG_SNS_TOPIC_ARN` is set — no code change needed after provisioning. See `deploy/messaging/README.md`.
+**Codec.** The publisher is built with `events.WithCodec(ValidatingCodec(GlueCodec))`. The payload is validated against the embedded schema first, and a violation is never published. The Glue version is resolved once at startup by definition (`GetSchemaByDefinition`, must be `AVAILABLE`); an unregistered definition fails startup. `GLUE_REGISTRY_NAME=iam-catalog-events` is required with `CATALOG_SNS_TOPIC_ARN` outside dev; unset in dev means plain JSON (still validated). Consumers use a decode-only Glue codec, which platform-events calls only when `dataschema` is set.
+
+**Infra status:** SNS topic, SQS queues and Glue registry not yet provisioned. Code is complete and `main.go` auto-selects the real notifier when `CATALOG_SNS_TOPIC_ARN` is set — no code change needed after provisioning. See `deploy/messaging/README.md`.
 
 ## Inbound — None
 
 - **No inbound SQS consumers.** This service has nothing tenant-scoped to scrub — no `TenantOffboarded`-style subscription, no `processed_events` table.
-- **`api/asyncapi.yaml`** documents the `DepartmentCatalogChanged` event contract (embedded into the binary via `api/embed.go`). Served at two infra routes: `GET /asyncapi.yaml` (raw YAML) and `GET /asyncapi` (BCBP-themed interactive HTML viewer rendered by `asyncapi_handler.go` using `go.yaml.in/yaml/v3`). Not registered with `platform-schemagov` — the event is a best-effort cache-invalidation signal, not a formal lifecycle event. If it ever needs governance (schema-gov registration, Glue codec), that must be added explicitly.
-- **No AWS Glue Schema Registry** — this service publishes plain CloudEvents 1.0 JSON with no Glue header. Consumers must **not** use `stripGlueHeader()` on messages from this topic.
+- **`api/asyncapi.yaml`** documents the `DepartmentCatalogChanged` event contract (embedded into the binary via `api/embed.go`). Served at two infra routes: `GET /asyncapi.yaml` (raw YAML) and `GET /asyncapi` (BCBP-themed interactive HTML viewer rendered by `asyncapi_handler.go` using `go.yaml.in/yaml/v3`). Governed by `platform-schemagov` like every sibling:
+  - `schema-gov extract` derives `internal/adapter/outbound/events/schemas/department_catalog_changed.json`, and CI's `extract --check` fails on drift.
+  - `schema-registry.yml` validates, diffs and registers it in the single-producer `iam-catalog-events` Glue registry.
+  - The event is still a best-effort cache-invalidation signal; governance covers its shape, not its delivery.
 
-**Audit:** every write (CAT-1/CAT-2/CAT-5) is audit-relevant by the same convention the platform
-applies to other direct (non-bus-event) admin actions, but **no durable, queryable audit record
-exists beyond structured request logging** (CAT-D10) — the platform's Audit Log Service (HLD §5.7)
-has a "direct audit write" category for exactly this kind of entry, but no LLD on the platform
-specifies that mechanism's actual contract (no ingest endpoint, no client port, no schema) and no
-`iam-audit-log` repository exists to call yet. This is a platform-wide gap, not something specific
-to this service — do not build a local one-off audit table against a contract that doesn't exist
-yet; wire this service to the real contract once it's specified.
+**Audit (CAT-D14, CAT-Q7 resolved):** every CAT-1/CAT-2/CAT-5 write produces a durable entry in
+the Audit Log Service through its AL-5 direct-write ingest (`POST /api/v1/internal/audit-entries`).
+These are **not** SNS events — `DepartmentCatalogChanged` above is a cache hint, unrelated to this.
+
+| Write | `entry_type` | `source_event_type` | `target` |
+|---|---|---|---|
+| CAT-1 create | `config.department.created` | `DepartmentCreated` | `{type: "department", id}` |
+| CAT-2 rename/retire | `config.department.updated` | `DepartmentUpdated` | `{type: "department", id}` |
+| CAT-5 plan patch | `config.plan.updated` | `PlanUpdated` | `{type: "plan", id: <code>}` |
+
+- **Enqueue:** the repository write transaction also inserts a `pending_audit_entries` row
+  (`internal/core/domain/audit.go` builds the entry and its before/after `changes` diff; CAT-5's
+  diff covers every plan column, `audit_query_window_days` included, and each `feature_set.<key>`),
+  with the pre-image row-locked `FOR UPDATE` in the same transaction. A PATCH
+  that changes nothing bumps no `record_version` and records no entry; rejected writes and reads
+  record none either.
+- **Deliver:** a background drainer goroutine (`cmd/catalog-admin-config/audit_delivery.go` →
+  `AuditDeliveryService` → `internal/adapter/outbound/auditlog`) POSTs each row as `iam-system`
+  and deletes it on `201`/`200`; `429`/`5xx`/transport errors leave it pending with backoff
+  `min(2^attempts s, 5 min)` (`MarkRetry`); any other `4xx` parks the row `failed` (as does an
+  undecodable row, at claim time). The claim leases each row for batch × `AUDIT_LOG_TIMEOUT` + 30 s
+  (`WithClaimLease`) so another replica can't re-send it mid-batch. Only a fully delivered batch
+  re-drains immediately; a batch with any failure waits for the next tick. `Idempotency-Key` = the
+  row id = `domain.AuditKey`, i.e. `uuidv5(<catalog namespace>,
+  "<departments|plans>:<id or code>:<record_version>:<updated_at µs>")`, so retries never
+  double-record, and `updated_at` keeps keys unique across a database restore.
+- **Metadata cap:** `capMetadata` keeps `metadata` within AL-5's 8 KiB limit — an oversized entry
+  (e.g. a CAT-5 patch replacing a large `feature_set`) drops its before/after values for
+  `truncated: true` + sorted `changed_fields` (or `changed_field_count` if even that is too long),
+  instead of being permanently rejected with `422 metadata_too_large`.
+- **Tenant:** every entry is global, so `tenant_id`/`x-tenant-id` is Audit Log's platform-scope
+  tenant sentinel (`AUDIT_PLATFORM_TENANT_ID`), stamped at delivery time.
+- **Never on the request path:** a down or slow Audit Log never fails or slows a write. With
+  `AUDIT_LOG_BASE_URL` unset, delivery is off and entries accumulate durably until it is set.
+
+`pending_audit_entries` is a delivery buffer, not an audit store (CAT-D10's rejection of a local
+audit store still stands): rows are deleted on delivery, and Audit Log is the system of record.
+See LLD §7.6.1.

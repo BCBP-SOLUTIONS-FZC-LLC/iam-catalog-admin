@@ -84,3 +84,8 @@ func TestSNSEventNotifier_NotifyDepartmentChanged_PublisherError(t *testing.T) {
 func TestSNSEventNotifier_ImplementsInterface(t *testing.T) {
 	var _ port.EventNotifier = (*SNSEventNotifier)(nil)
 }
+
+func TestNewSNSEventNotifier_RequiresCodec(t *testing.T) {
+	_, err := NewSNSEventNotifier("arn:aws:sns:ap-south-1:000000000000:iam-catalog-events", nil)
+	require.ErrorContains(t, err, "codec is required")
+}

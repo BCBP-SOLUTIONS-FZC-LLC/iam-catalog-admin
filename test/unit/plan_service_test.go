@@ -82,6 +82,9 @@ func (f *fakePlanRepo) Update(_ context.Context, code domain.TenantPlan, patch *
 	if patch.CustomBranding != nil {
 		p.CustomBranding = *patch.CustomBranding
 	}
+	if patch.AuditQueryWindowDays != nil {
+		p.AuditQueryWindowDays = *patch.AuditQueryWindowDays
+	}
 	if patch.FeatureSet != nil {
 		p.FeatureSet = patch.FeatureSet
 	}
@@ -260,4 +263,23 @@ func TestPlanService_List_CachesFullCatalogAndInvalidatesOnPatch(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, cache.values["cat:plans"], "Patch must invalidate the cache")
+}
+
+// CAT-D15: audit_query_window_days alone is a valid CAT-5 patch, and must
+// be at least one day (the DB CHECK is > 0; mirrored here as a 400).
+func TestPlanService_Patch_AuditQueryWindowDays(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	days := 730
+	p, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{AuditQueryWindowDays: &days, RecordVersion: 1})
+	require.NoError(t, err)
+	assert.Equal(t, 730, p.AuditQueryWindowDays)
+
+	for _, bad := range []int{0, -30} {
+		bad := bad
+		_, err := svc.Patch(context.Background(), domain.PlanEnterprise, &domain.PlanPatch{AuditQueryWindowDays: &bad, RecordVersion: 1})
+		var de *domain.DomainError
+		require.ErrorAs(t, err, &de)
+		assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+		assert.Contains(t, de.Message, "audit_query_window_days")
+	}
 }

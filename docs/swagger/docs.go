@@ -632,6 +632,10 @@ const docTemplate = `{
         "http.PlanPatchRequest": {
             "type": "object",
             "properties": {
+                "audit_query_window_days": {
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "custom_branding": {
                     "type": "string",
                     "enum": [
@@ -668,6 +672,10 @@ const docTemplate = `{
         "http.PlanResponse": {
             "type": "object",
             "properties": {
+                "audit_query_window_days": {
+                    "type": "integer",
+                    "example": 365
+                },
                 "code": {
                     "type": "string",
                     "enum": [

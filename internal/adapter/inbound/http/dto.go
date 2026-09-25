@@ -76,6 +76,7 @@ type PlanResponse struct {
 	TrialDurationDays     int            `json:"trial_duration_days"`
 	SSOEnabled            bool           `json:"sso_enabled"`
 	CustomBranding        string         `json:"custom_branding" enums:"none,logo"`
+	AuditQueryWindowDays  int            `json:"audit_query_window_days" example:"365"`
 	FeatureSet            map[string]any `json:"feature_set"`
 	RecordVersion         int64          `json:"record_version"`
 }
@@ -97,6 +98,7 @@ type PlanPatchRequest struct {
 	TrialDurationDays     *int           `json:"trial_duration_days,omitempty"`
 	SSOEnabled            *bool          `json:"sso_enabled,omitempty"`
 	CustomBranding        *string        `json:"custom_branding,omitempty" enums:"none,logo"`
+	AuditQueryWindowDays  *int           `json:"audit_query_window_days,omitempty" minimum:"1"`
 	FeatureSet            map[string]any `json:"feature_set,omitempty"`
 	RecordVersion         int64          `json:"record_version"`
 }

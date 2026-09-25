@@ -1,0 +1,151 @@
+package domain
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	auditT0  = time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
+	auditT1  = auditT0.Add(time.Minute)
+	operator = uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	auditReq = AuditRequest{ActorID: operator, IPAddress: "203.0.113.7", UserAgent: "ops-cli/1.0", TraceID: "abc123"}
+)
+
+func intPtr(n int) *int { return &n }
+
+func TestAuditKey_StablePerChangeAndDistinctAcrossChanges(t *testing.T) {
+	id := uuid.New().String()
+	k := AuditKey("departments", id, 3, auditT0)
+	assert.Equal(t, k, AuditKey("departments", id, 3, auditT0.In(time.FixedZone("x", 3600))), "same change, any time zone: same key")
+	assert.Equal(t, uuid.Version(5), k.Version())
+	assert.NotEqual(t, k, AuditKey("departments", id, 4, auditT0), "each record_version is a distinct change")
+	assert.NotEqual(t, k, AuditKey("plans", id, 3, auditT0), "table is part of the key")
+	// After a restore to an older backup, record_version repeats but
+	// updated_at does not: the new change must not collide with the old one.
+	assert.NotEqual(t, k, AuditKey("departments", id, 3, auditT0.Add(time.Microsecond)))
+}
+
+func TestDepartmentCreatedAudit(t *testing.T) {
+	d := &Department{ID: uuid.New(), Code: "OPS", Name: "Ops", IsActive: true, RecordVersion: 1, CreatedAt: auditT0}
+	e := DepartmentCreatedAudit(d, auditReq)
+	require.NotNil(t, e)
+	assert.Equal(t, AuditEntryDepartmentCreated, e.EntryType)
+	assert.Equal(t, AuditSourceDepartmentCreated, e.SourceEventType)
+	assert.Equal(t, AuditActionCreate, e.Action)
+	assert.Equal(t, AuditSourceService, e.SourceService)
+	assert.Equal(t, AuditActor{Type: AuditActorUser, ID: operator.String()}, e.Actor)
+	assert.Equal(t, AuditTarget{Type: "department", ID: d.ID.String()}, e.Target)
+	assert.Equal(t, auditT0, e.OccurredAt)
+	assert.Equal(t, "203.0.113.7", e.IPAddress)
+	assert.Equal(t, "ops-cli/1.0", e.UserAgent)
+	assert.Equal(t, "abc123", e.TraceID)
+	assert.Equal(t, map[string]any{"code": "OPS", "name": "Ops", "is_system": false, "is_active": true, "record_version": int64(1)}, e.Metadata)
+}
+
+func TestAudit_NoOperatorIdentityRecordsIAMSystem(t *testing.T) {
+	d := &Department{ID: uuid.New(), CreatedAt: auditT0.In(time.FixedZone("x", 3600))}
+	e := DepartmentCreatedAudit(d, AuditRequest{})
+	assert.Equal(t, AuditActor{Type: AuditActorIAMSystem, ID: SystemActorID}, e.Actor)
+	assert.Equal(t, time.UTC, e.OccurredAt.Location(), "occurred_at is normalised to UTC")
+}
+
+func TestDepartmentUpdatedAudit_RenameAndRetire(t *testing.T) {
+	before := &Department{ID: uuid.New(), Code: "OPS", Name: "Ops", IsActive: true, RecordVersion: 2}
+	after := *before
+	after.Name, after.IsActive, after.RecordVersion, after.UpdatedAt = "Operations", false, 3, auditT1
+
+	e := DepartmentUpdatedAudit(before, &after, auditReq)
+	require.NotNil(t, e)
+	assert.Equal(t, AuditEntryDepartmentUpdated, e.EntryType)
+	assert.Equal(t, AuditSourceDepartmentUpdated, e.SourceEventType)
+	assert.Equal(t, AuditActionUpdate, e.Action)
+	assert.Equal(t, auditT1, e.OccurredAt)
+	assert.Equal(t, map[string]any{
+		"code": "OPS",
+		"changes": map[string]any{
+			"name":      change{"Ops", "Operations"},
+			"is_active": change{true, false},
+		},
+		"record_version": int64(3),
+	}, e.Metadata)
+}
+
+func TestDepartmentUpdatedAudit_NoChangeIsNil(t *testing.T) {
+	d := &Department{ID: uuid.New(), Name: "Ops", IsActive: true}
+	assert.Nil(t, DepartmentUpdatedAudit(d, d, auditReq))
+}
+
+func TestPlanUpdatedAudit_DiffsEveryFieldAndFeatureSetPerKey(t *testing.T) {
+	before := &Plan{
+		Code: PlanPro, DisplayName: "Pro", WorkflowTemplateLimit: intPtr(50), TenderLimit: nil,
+		TrialDurationDays: 30, SSOEnabled: false, CustomBranding: BrandingNone, AuditQueryWindowDays: 1095,
+		FeatureSet: map[string]any{"kept": true, "changed": "a", "removed": 1.0}, RecordVersion: 4,
+	}
+	after := &Plan{
+		Code: PlanPro, DisplayName: "Pro+", WorkflowTemplateLimit: nil, TenderLimit: intPtr(100),
+		TrialDurationDays: 14, SSOEnabled: true, CustomBranding: BrandingLogo, AuditQueryWindowDays: 2555,
+		FeatureSet: map[string]any{"kept": true, "changed": "b", "added": false}, RecordVersion: 5, UpdatedAt: auditT1,
+	}
+	e := PlanUpdatedAudit(before, after, auditReq)
+	require.NotNil(t, e)
+	assert.Equal(t, AuditEntryPlanUpdated, e.EntryType)
+	assert.Equal(t, AuditSourcePlanUpdated, e.SourceEventType)
+	assert.Equal(t, AuditTarget{Type: "plan", ID: "pro"}, e.Target)
+	assert.Equal(t, auditT1, e.OccurredAt)
+	assert.Equal(t, map[string]any{
+		"changes": map[string]any{
+			"display_name":            change{"Pro", "Pro+"},
+			"workflow_template_limit": change{50, nil},
+			"tender_limit":            change{nil, 100},
+			"trial_duration_days":     change{30, 14},
+			"sso_enabled":             change{false, true},
+			"custom_branding":         change{"none", "logo"},
+			"audit_query_window_days": change{1095, 2555},
+			"feature_set.changed":     change{"a", "b"},
+			"feature_set.added":       change{nil, false},
+			"feature_set.removed":     change{1.0, nil},
+		},
+		"record_version": int64(5),
+	}, e.Metadata)
+}
+
+func TestPlanUpdatedAudit_NoChangeIsNil(t *testing.T) {
+	p := &Plan{Code: PlanStarter, DisplayName: "Starter", WorkflowTemplateLimit: intPtr(5), FeatureSet: map[string]any{"x": true}}
+	same := *p
+	same.WorkflowTemplateLimit = intPtr(5) // equal value, different pointer
+	assert.Nil(t, PlanUpdatedAudit(p, &same, auditReq))
+}
+
+// AL-5 rejects metadata over 8 KiB permanently; oversized metadata is capped
+// so the change still reaches the audit trail.
+func TestAuditMetadata_CappedToAL5Limit(t *testing.T) {
+	big := &Department{ID: uuid.New(), Code: "BIG", Name: strings.Repeat("n", 9000), RecordVersion: 1}
+	e := DepartmentCreatedAudit(big, auditReq)
+	assert.Equal(t, map[string]any{"truncated": true, "record_version": int64(1)}, e.Metadata)
+
+	before := &Plan{Code: PlanPro, FeatureSet: map[string]any{}}
+	after := &Plan{Code: PlanPro, FeatureSet: map[string]any{"a": strings.Repeat("v", 9000), "b": true}, RecordVersion: 2}
+	e = PlanUpdatedAudit(before, after, auditReq)
+	assert.Equal(t, map[string]any{
+		"truncated": true, "record_version": int64(2),
+		"changed_fields": []string{"feature_set.a", "feature_set.b"},
+	}, e.Metadata)
+
+	many := map[string]any{}
+	for i := 0; i < 1000; i++ {
+		many[fmt.Sprintf("flag_with_a_long_descriptive_name_%04d", i)] = true
+	}
+	e = PlanUpdatedAudit(before, &Plan{Code: PlanPro, FeatureSet: many, RecordVersion: 3}, auditReq)
+	assert.Equal(t, map[string]any{"truncated": true, "record_version": int64(3), "changed_field_count": 1000}, e.Metadata)
+
+	small := DepartmentCreatedAudit(&Department{ID: uuid.New(), Code: "S", Name: "s"}, auditReq)
+	assert.NotContains(t, small.Metadata, "truncated", "metadata within the limit is untouched")
+	assert.False(t, metadataFits(map[string]any{"bad": func() {}}), "unencodable metadata never counts as fitting")
+}

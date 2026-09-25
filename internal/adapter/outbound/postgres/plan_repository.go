@@ -24,14 +24,14 @@ func NewPlanRepository(pool *pgcommon.Pool) *PlanRepository {
 	return &PlanRepository{pool: pool}
 }
 
-const planCols = `code, display_name, workflow_template_limit, tender_limit, trial_duration_days, sso_enabled, custom_branding, feature_set, record_version, created_at, updated_at`
+const planCols = `code, display_name, workflow_template_limit, tender_limit, trial_duration_days, sso_enabled, custom_branding, audit_query_window_days, feature_set, record_version, created_at, updated_at`
 
 func scanPlan(row pgx.Row) (*domain.Plan, error) {
 	var p domain.Plan
 	var code, branding string
 	var featureSetJSON []byte
 	if err := row.Scan(&code, &p.DisplayName, &p.WorkflowTemplateLimit, &p.TenderLimit,
-		&p.TrialDurationDays, &p.SSOEnabled, &branding, &featureSetJSON,
+		&p.TrialDurationDays, &p.SSOEnabled, &branding, &p.AuditQueryWindowDays, &featureSetJSON,
 		&p.RecordVersion, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -120,6 +120,9 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 	if patch.CustomBranding != nil {
 		sets = append(sets, "custom_branding = "+next(string(*patch.CustomBranding)))
 	}
+	if patch.AuditQueryWindowDays != nil {
+		sets = append(sets, "audit_query_window_days = "+next(*patch.AuditQueryWindowDays))
+	}
 	if patch.FeatureSet != nil {
 		fsJSON, err := json.Marshal(patch.FeatureSet)
 		if err != nil {
@@ -135,6 +138,12 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 
 	var out *domain.Plan
 	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
+		// The pre-image for CAT-5's audit entry, row-locked so no other
+		// write can land between it and the UPDATE below.
+		before, err := planLockByCodeFromTx(ctx, tx, code)
+		if err != nil {
+			return err
+		}
 		p, err := planUpdateFromTx(ctx, tx, code, sql, args)
 		if err != nil {
 			if errors.Is(err, domain.ErrOptimisticLockConflict) {
@@ -143,12 +152,30 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 			}
 			return err
 		}
+		entry := domain.PlanUpdatedAudit(before, p, port.AuditRequestFromContext(ctx))
+		if err := enqueueAuditFromTx(ctx, tx, domain.AuditKey("plans", string(p.Code), p.RecordVersion, p.UpdatedAt), entry); err != nil {
+			return err
+		}
 		out = p
 		catmetrics.WritesTotal.WithLabelValues("plans", "update").Inc()
 		catmetrics.DeprecatedWritesTotal.WithLabelValues("plans", "update").Inc()
 		return nil
 	})
 	return out, err
+}
+
+// planLockByCodeFromTx reads plan code FOR UPDATE, holding its lock for
+// the rest of tx.
+func planLockByCodeFromTx(ctx context.Context, tx pgx.Tx, code domain.TenantPlan) (*domain.Plan, error) {
+	row := tx.QueryRow(ctx, `SELECT `+planCols+` FROM plans WHERE code = $1 FOR UPDATE`, string(code))
+	p, err := scanPlan(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(domain.ErrPlanNotFound, "plan not found")
+		}
+		return nil, err
+	}
+	return p, nil
 }
 
 // planUpdateFromTx is Update's own transaction body, factored out so the

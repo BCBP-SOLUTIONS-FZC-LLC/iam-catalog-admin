@@ -38,6 +38,11 @@ type Plan struct {
 	TrialDurationDays     int
 	SSOEnabled            bool
 	CustomBranding        BrandingLevel
+	// AuditQueryWindowDays is how far back a tenant admin may query the
+	// audit log (HLD §6.6: Starter 365 / Pro 1095 / Enterprise 2555). Read
+	// by the Audit Log Service from CAT-I2; it gates the query UI only,
+	// never retention (LLD §4.2, CAT-D15).
+	AuditQueryWindowDays int
 	// FeatureSet is the baseline entitlement flags. Effective per-tenant
 	// value = FeatureSet ⊕ Core's tenants.feature_flags override delta
 	// (PLAN-6, computed exclusively in Core at I-8 read time — LLD §4.6).
@@ -56,6 +61,7 @@ type PlanPatch struct {
 	TrialDurationDays     *int
 	SSOEnabled            *bool
 	CustomBranding        *BrandingLevel
+	AuditQueryWindowDays  *int
 	FeatureSet            map[string]any
 
 	RecordVersion int64
