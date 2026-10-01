@@ -163,7 +163,7 @@ iam-catalog-admin/
 │           ├── auditlog/              # AL-5 client — used only by the background audit drainer
 │           ├── valkey/                # Cache adapter (go-redis/v9) — advisory only
 │           ├── events/                # SNSEventNotifier / NoopEventNotifier, GlueCodec + ValidatingCodec, embedded schema
-│           └── metrics/               # iam_catalog_admin_* Prometheus metrics (deprecated catalog_admin_* twins in parallel)
+│           └── metrics/               # iam_catalog_admin_* Prometheus metrics
 ├── pkg/requestctx/                    # Typed RequestContext{UserID, TenantID, Roles}
 ├── docs/
 │   ├── lld/                           # LLD v1.42 — §16 Decision Register + open-question register, §17 error taxonomy
@@ -447,8 +447,9 @@ The service will not start without the variables marked **required**
 
 | Variable | Example | Default | Purpose |
 |---|---|---|---|
-| `APP_ENV` | `production` | `dev` | `dev` relaxes prod-only checks (e.g. `rediss://` requirement) |
-| `APP_NAME` | `catalog-admin-config` | `catalog-admin-config` | Prometheus label, OTel service name |
+| `APP_ENV` | `prod` | `dev` | One of `local`/`dev`/`test`/`staging`/`prod` (anything else, e.g. `production`, fails startup); `prod`/`staging` enforce TLS checks (e.g. `rediss://`) |
+| `APP_NAME` | `iam-catalog-admin` | `iam-catalog-admin` | `service` metric label (must match the `iam_catalog_admin_` metric prefix), OTel service name |
+| `OBSERVABILITY_DOMAIN` | `iam` | `iam` | `domain` metric label (Enterprise Platform Observability Standard) |
 | `APP_PORT` | `8081` | `8081` | HTTP listen port (API) |
 | `METRICS_PORT` | `9090` | `9090` | `/metrics` listen port — a separate `http.Server` from `APP_PORT`, so a NetworkPolicy can grant Prometheus scrape access without also granting API access |
 | `BUILD_VERSION` | `v1.0.0-abc123` | `dev` | CI-injected build tag |
@@ -491,16 +492,16 @@ The service will not start without the variables marked **required**
 ### Metrics
 
 `iam_catalog_admin_`-prefixed (`internal/adapter/outbound/metrics/metrics.go`, the observability
-standard's `<domain>_<service>_<metric>` naming; the older `catalog_admin_*` names are still
-emitted in parallel as deprecated twins during the sunset window):
+standard's `<domain>_<service>_<metric>` naming, `{domain, service, environment}` labels; the older
+`catalog_admin_*` names were removed):
 `iam_catalog_admin_requests_total{route,status}` / `iam_catalog_admin_request_duration_seconds{route}`
 (this service's own business-level request rollup, a **Histogram** — LLD §11.2, CAT-D13 §16 —
 feeding both the §11.1 SLOs above and `deploy/monitoring/slo-rules.yml`'s burn-rate alerts),
 `iam_catalog_admin_writes_total{table,op}`, `iam_catalog_admin_optimistic_lock_conflicts_total{table}`
 (feeds the §11.5 alert), `iam_catalog_admin_cache_hits_total{key}` /
-`iam_catalog_admin_cache_misses_total{key}`, plus the generic HTTP request metrics
-(`http_requests_total`/`http_request_duration_seconds`) `platform-gincommon` registers
-automatically for every route, and `pgcommon_*` pool/query instruments. Audit delivery adds
+`iam_catalog_admin_cache_misses_total{key}`, plus the Tier 1 HTTP request metrics
+(`platform_http_requests_total`/`platform_http_request_duration_seconds`) `platform-gincommon` registers
+automatically for every route, and the `platform_db_*` pool/query instruments (platform-pgcommon). Audit delivery adds
 `iam_catalog_admin_audit_delivery_total{outcome}` (`delivered`/`rejected`/`retry`), the
 `iam_catalog_admin_pending_audit_entries{status}` backlog gauge (reported even while delivery is
 disabled) and `iam_catalog_admin_audit_delivery_enabled` (`0` when `AUDIT_LOG_BASE_URL` is unset).

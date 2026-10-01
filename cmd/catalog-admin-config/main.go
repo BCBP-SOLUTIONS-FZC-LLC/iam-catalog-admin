@@ -24,7 +24,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/glue"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/api"
@@ -37,18 +36,23 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
 )
 
 // buildVersion is injected by -ldflags at build time (see Dockerfile / Makefile).
 var buildVersion = "dev"
 
 func main() {
-	appEnv := envOr("APP_ENV", "dev")
+	// Trimmed and lowercased exactly as platform-gincommon / -pgcommon /
+	// -events normalise it, so this service's own environment checks agree
+	// with the environment label the libraries emit. The vocabulary is
+	// local|dev|test|staging|prod (no aliases: "production" panics in
+	// gincommon.ObservabilityMiddlewares).
+	appEnv := strings.ToLower(strings.TrimSpace(envOr("APP_ENV", "dev")))
 	if appEnv != "dev" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -81,28 +85,46 @@ func main() {
 
 	cfg := gincommon.Config{
 		Logger:       log,
-		ServiceName:  envOr("APP_NAME", "catalog-admin-config"),
+		ServiceName:  envOr("APP_NAME", "iam-catalog-admin"),
 		BuildVersion: envOr("BUILD_VERSION", buildVersion),
+		// Enterprise Platform Observability Standard identity: required by
+		// gincommon (startup panics without a domain). OBSERVABILITY_DOMAIN
+		// is also set in the Helm values / compose / .env-example.
+		Domain:      envOr("OBSERVABILITY_DOMAIN", "iam"),
+		Environment: appEnv,
 	}
 	// ObservabilityMiddlewares is gincommon's public metrics-init API. Call
-	// it here (before any collector registration) so catalog_admin_* /
-	// pgcommon metrics land on gincommon.MetricsRegisterer with matching
-	// {service, version} const labels. NewRouter applies the same middleware
-	// slice to the Gin engine; gincommon's metrics.Init is sync.Once.
+	// it here (before any collector registration) so iam_catalog_admin_* /
+	// platform_db_* / platform-events metrics land on
+	// gincommon.MetricsRegisterer with matching {domain, service,
+	// environment} const labels. NewRouter applies the same middleware slice
+	// to the Gin engine; gincommon's metrics init is first-call-wins.
 	_ = gincommon.ObservabilityMiddlewares(cfg)
 
-	// Merge domain + environment into constLabels alongside gincommon's {service, version}
-	// so all iam_catalog_admin_* metrics carry the required labels mandated by the
-	// Enterprise Platform Observability Standard (Tier 3: domain, service, environment).
-	constLabels := make(prometheus.Labels, len(gincommon.MetricsConstLabels())+2)
-	for k, v := range gincommon.MetricsConstLabels() {
-		constLabels[k] = v
-	}
-	constLabels["domain"] = "iam"
-	constLabels["environment"] = appEnv
+	// gincommon.MetricsConstLabels() is {domain, service, environment} — the
+	// Tier 3 required labels — so every iam_catalog_admin_* collector carries
+	// exactly the identity gincommon's platform_http_* series do.
+	constLabels := gincommon.MetricsConstLabels()
 	catmetrics.Register(gincommon.MetricsRegisterer(), constLabels)
-	pgmetrics.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
-	events.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
+
+	// pgcommon and platform-events inject the same identity themselves, so
+	// they get the plain MetricsRegisterer (never gincommon.LabeledRegisterer).
+	// pgmetrics must be initialised before pgcommon.NewPool below: NewPool
+	// registers the platform_db_pool_* gauges only after InitWithIdentity.
+	pgWarn, err := pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), gincommon.MetricsRegisterer())
+	if err != nil {
+		panic("init pgcommon metrics: " + err.Error())
+	}
+	for _, w := range pgWarn {
+		log.Warn("pgcommon metric registration warning", map[string]interface{}{"warning": w.Error()})
+	}
+	evWarn, err := events.InitMetrics(events.MetricsIdentityFromLabels(constLabels), gincommon.MetricsRegisterer())
+	if err != nil {
+		panic("init platform-events metrics: " + err.Error())
+	}
+	for _, w := range evWarn {
+		log.Warn("platform-events metric registration warning", map[string]interface{}{"warning": w.Error()})
+	}
 
 	// ── 3. Database ───────────────────────────────────────────────────────
 	// No GUCProvider — this service has no RLS/tenant-context GUC to bridge
@@ -413,7 +435,7 @@ func validateRequiredEnv(appEnv string) {
 		os.Getenv("DATABASE_URL") == "" {
 		missing = append(missing, "MIGRATION_DATABASE_URL: required when PG_BOUNCER_MODE=true — migrations must bypass PgBouncer")
 	}
-	isProd := appEnv == "production" || appEnv == "staging"
+	isProd := appEnv == "prod" || appEnv == "staging"
 	if isProd {
 		if v := os.Getenv("VALKEY_URL"); v != "" && !strings.HasPrefix(v, "rediss://") {
 			missing = append(missing, "VALKEY_URL: must use rediss:// in production/staging")
@@ -421,7 +443,7 @@ func validateRequiredEnv(appEnv string) {
 	}
 	// Every IAM producer Glue-frames its events outside dev; without a
 	// registry the notifier would silently publish plain JSON. Keyed on "not
-	// dev" rather than isProd so the chart's APP_ENV=prod is covered too.
+	// dev" rather than isProd, so every non-dev environment is covered.
 	if !isDevEnv(appEnv) && os.Getenv("CATALOG_SNS_TOPIC_ARN") != "" && os.Getenv("GLUE_REGISTRY_NAME") == "" {
 		missing = append(missing, "GLUE_REGISTRY_NAME: required with CATALOG_SNS_TOPIC_ARN outside dev (Glue registry iam-catalog-events)")
 	}
@@ -446,7 +468,7 @@ func validateRequiredEnv(appEnv string) {
 // plain-JSON events (no Glue registry) are allowed.
 func isDevEnv(appEnv string) bool {
 	switch appEnv {
-	case "dev", "development", "local", "test":
+	case "dev", "local", "test":
 		return true
 	}
 	return false
@@ -464,7 +486,7 @@ func validatePostgresConfig(appEnv, dsn string, warnings []pgcommon.ConfigWarnin
 	if dsn == "" {
 		missing = append(missing, "DATABASE_URL (or PG_USER + PG_DBNAME): PostgreSQL connection required — no DSN could be built")
 	}
-	isProd := appEnv == "production" || appEnv == "staging"
+	isProd := appEnv == "prod" || appEnv == "staging"
 	if isProd {
 		for _, w := range warnings {
 			if w.Key == "PG_SSLMODE" || w.Key == "DATABASE_URL" {

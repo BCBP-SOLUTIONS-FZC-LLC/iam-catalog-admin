@@ -13,7 +13,6 @@ Exit codes:
 Rules enforced:
   1. Namespace must be one of:
        iam_catalog_admin_*  (Tier 3 — approved for this service)
-       catalog_admin_*      (deprecated parallel emission, allowed during sunset)
        iam_*                (Tier 2 — requires domain registry approval; validated
                             to exist only when explicitly present, not invented here)
        platform_*           (Tier 1 — requires governance approval; same caveat)
@@ -24,8 +23,8 @@ Rules enforced:
   4. Gauge names SHOULD describe the measured quantity (informational warning only).
   5. High-cardinality labels (user_id, tenant_id, email, request_id, event_id,
      session_id) MUST NOT appear as variable labels ([]string{...}) on any metric.
-  6. Deprecated catalog_admin_* metrics MUST have a Help string that starts with
-     "DEPRECATED:" so their status is machine-readable.
+  6. The pre-standard catalog_admin_* names were removed (no compatibility
+     period: never deployed) and MUST NOT be registered again.
 
 Usage:
   python3 scripts/validate_metrics.py
@@ -40,7 +39,7 @@ METRICS_FILE = Path(__file__).parent.parent / "internal" / "adapter" / "outbound
 
 # Namespaces approved for this service without external registry approval.
 APPROVED_TIER3_PREFIX = "iam_catalog_admin_"
-DEPRECATED_PREFIX = "catalog_admin_"
+REMOVED_PREFIX = "catalog_admin_"  # pre-standard twins, removed
 # Domain-shared (Tier 2) and platform-shared (Tier 1) prefixes — allowed if
 # already ratified, but this script flags any NEW names under these that aren't
 # in the approved set below.
@@ -91,14 +90,14 @@ def validate(registrations: list[dict]) -> list[str]:
 
         # ── Rule 1: namespace ───────────────────────────────────────────────
         is_tier3 = name.startswith(APPROVED_TIER3_PREFIX)
-        is_deprecated = name.startswith(DEPRECATED_PREFIX) and not is_tier3
+        is_removed = name.startswith(REMOVED_PREFIX) and not is_tier3
         is_tier2 = name.startswith("iam_") and not is_tier3
         is_tier1 = name.startswith("platform_")
 
-        if not (is_tier3 or is_deprecated or is_tier2 or is_tier1):
+        if not (is_tier3 or is_removed or is_tier2 or is_tier1):
             errors.append(
                 f"[NAMESPACE] '{name}': does not match any approved namespace. "
-                f"Expected iam_catalog_admin_* (Tier 3), catalog_admin_* (deprecated), "
+                f"Expected iam_catalog_admin_* (Tier 3), "
                 f"iam_* (Tier 2), or platform_* (Tier 1)."
             )
 
@@ -140,11 +139,11 @@ def validate(registrations: list[dict]) -> list[str]:
                     f"Prohibited labels: {sorted(HIGH_CARDINALITY_LABELS)}."
                 )
 
-        # ── Rule 6: deprecated metrics must document their status ───────────
-        if is_deprecated and not help_text.startswith("DEPRECATED:"):
+        # ── Rule 6: removed pre-standard names must not come back ───────────
+        if is_removed:
             errors.append(
-                f"[DEPRECATED] '{name}': deprecated catalog_admin_* metrics MUST have a "
-                f"Help string starting with 'DEPRECATED:' (got: '{help_text[:60]}...')."
+                f"[REMOVED] '{name}': the pre-standard catalog_admin_* names were removed; "
+                f"use iam_{name}."
             )
 
     return errors, warnings

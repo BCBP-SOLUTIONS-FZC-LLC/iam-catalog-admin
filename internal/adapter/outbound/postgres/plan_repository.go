@@ -10,7 +10,7 @@ import (
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -148,7 +148,6 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 		if err != nil {
 			if errors.Is(err, domain.ErrOptimisticLockConflict) {
 				catmetrics.OptimisticLockConflicts.WithLabelValues("plans").Inc()
-				catmetrics.DeprecatedOptimisticLockConflicts.WithLabelValues("plans").Inc()
 			}
 			return err
 		}
@@ -158,7 +157,6 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 		}
 		out = p
 		catmetrics.WritesTotal.WithLabelValues("plans", "update").Inc()
-		catmetrics.DeprecatedWritesTotal.WithLabelValues("plans", "update").Inc()
 		return nil
 	})
 	return out, err

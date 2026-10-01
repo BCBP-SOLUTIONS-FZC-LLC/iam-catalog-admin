@@ -8,7 +8,7 @@ import (
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -127,7 +127,6 @@ func (r *DepartmentRepository) Insert(ctx context.Context, d *domain.Department)
 		}
 		out = created
 		catmetrics.WritesTotal.WithLabelValues("departments", "insert").Inc()
-		catmetrics.DeprecatedWritesTotal.WithLabelValues("departments", "insert").Inc()
 		return nil
 	})
 	return out, err
@@ -165,7 +164,6 @@ func (r *DepartmentRepository) Update(ctx context.Context, id uuid.UUID, name *s
 		if err != nil {
 			if errors.Is(err, domain.ErrOptimisticLockConflict) {
 				catmetrics.OptimisticLockConflicts.WithLabelValues("departments").Inc()
-				catmetrics.DeprecatedOptimisticLockConflicts.WithLabelValues("departments").Inc()
 			}
 			return err
 		}
@@ -175,7 +173,6 @@ func (r *DepartmentRepository) Update(ctx context.Context, id uuid.UUID, name *s
 		}
 		out = updated
 		catmetrics.WritesTotal.WithLabelValues("departments", "update").Inc()
-		catmetrics.DeprecatedWritesTotal.WithLabelValues("departments", "update").Inc()
 		return nil
 	})
 	return out, err

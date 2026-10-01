@@ -107,6 +107,12 @@ history (§ "Revision history").
 
 ### Changed
 
+- **Migrated to the platform libraries' Enterprise Platform Observability Standard metrics contract** (platform-gincommon / platform-pgcommon / platform-events, unreleased). The libraries now emit only `platform_*` names; nothing of this service had been deployed, so there is no compatibility period.
+  - Identity: `gincommon.Config.Domain = "iam"` (else `OBSERVABILITY_DOMAIN`, now also in the Helm values and `.env-example`) and `Config.Environment = APP_ENV` (trimmed, lowercased). Every metric carries `{domain, service, environment}`; `version` is only on `platform_build_info`.
+  - `pgmetrics.InitWithRegisterer` → `pgmetrics.InitWithIdentity`, `events.InitWithRegisterer` → `events.InitMetrics`, both with the identity from `gincommon.MetricsConstLabels()`, run before `pgcommon.NewPool`; registration warnings are logged and an identity error aborts startup.
+  - Alerts (`deploy/monitoring/app-alerts.yml`, Helm `prometheusrule.yaml`) and the release health gate query `platform_http_requests_total` / `platform_http_request_duration_seconds_bucket` instead of the removed `http_requests_total` / `http_request_duration_seconds_bucket`, aggregated `by (domain, service, environment)`; the gate filters `domain="iam",environment="prod"`.
+  - `APP_NAME` (the `service` label) is now `iam-catalog-admin` (Helm, `.env-example`, Makefile, code default), was `catalog-admin-config`: gincommon derives the Tier 3 prefix from it, and `catalog-admin-config` would require `iam_catalog_admin_config_*` names. The binary and image entrypoint keep the `catalog-admin-config` name.
+  - `APP_ENV` must be `local|dev|test|staging|prod`. The prod/staging-only TLS checks and the Swagger docs gate keyed on `"production"`, which the chart (`APP_ENV: prod`) never set, so they were silently off in prod; they now key on `"prod"`. `isDevEnv` no longer accepts `development`.
 - **Audit delivery is on by default in-cluster** (LLD v1.44). Helm `AUDIT_LOG_BASE_URL` = `http://iam-audit-log.iam.svc.cluster.local:8080` (Audit LLD rev 0.17, AL-Q17). The audit egress rule is narrowed from any namespace to this release's own namespace, where Audit Log is deployed. The peer is `podSelector`-only, so no namespace name is hardcoded. Set the URL to `""` to turn delivery off.
 - **`AUDIT_PLATFORM_TENANT_ID` now defaults to Audit Log's published `platform_tenant` sentinel `00000000-0000-0000-0000-0000000000b1`** in the Helm chart and `.env-example` (Audit LLD rev 0.15, AL-D14; LLD v1.43). Delivery still waits on `AUDIT_LOG_BASE_URL`: Audit Log's own mesh address is its open AL-Q17.
 
@@ -192,5 +198,6 @@ history (§ "Revision history").
 
 ### Removed
 
+- The deprecated `catalog_admin_*` twins of the `iam_catalog_admin_*` business metrics (and `scripts/validate_metrics.py` now rejects that prefix). No shipped rule or dashboard used them.
 - Reverted a local `audit_log` table — no Audit Log Service ingest contract exists yet.
 - Superseded rollout/gap-analysis docs; content is now in the LLD's own decision register.

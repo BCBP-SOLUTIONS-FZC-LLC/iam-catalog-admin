@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	platmock "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events/mock"
+	platmock "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 

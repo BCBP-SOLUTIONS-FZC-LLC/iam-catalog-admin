@@ -35,16 +35,19 @@ groups:
     rules:
       - alert: IAMCatalogAdminHighErrorRate
         expr: |
-          sum(rate(http_requests_total{job="iam-catalog-admin", status_class="5xx"}[5m]))
+          sum by (domain, service, environment) (rate(platform_http_requests_total{job="iam-catalog-admin", status_class="5xx"}[5m]))
             /
-          sum(rate(http_requests_total{job="iam-catalog-admin"}[5m]))
+          sum by (domain, service, environment) (rate(platform_http_requests_total{job="iam-catalog-admin"}[5m]))
           > 0.05
         for: 5m
         labels:
+          # platform_http_* is a Proposed registry entry (awaiting
+          # observability governance ratification); route accordingly.
+          metric_status: proposed
           severity: warning
           team: platform
         annotations:
-          summary: iam-catalog-admin 5xx error rate above 5%
+          summary: iam-catalog-admin ({{ $labels.environment }}) 5xx error rate above 5%
           description: >-
             {{ $value | humanizePercentage }} of requests are returning 5xx errors
             over the last 5 minutes. Investigate recent deployments and dependency
@@ -52,16 +55,19 @@ groups:
 
       - alert: IAMCatalogAdminCriticalErrorRate
         expr: |
-          sum(rate(http_requests_total{job="iam-catalog-admin", status_class="5xx"}[5m]))
+          sum by (domain, service, environment) (rate(platform_http_requests_total{job="iam-catalog-admin", status_class="5xx"}[5m]))
             /
-          sum(rate(http_requests_total{job="iam-catalog-admin"}[5m]))
+          sum by (domain, service, environment) (rate(platform_http_requests_total{job="iam-catalog-admin"}[5m]))
           > 0.20
         for: 2m
         labels:
+          # platform_http_* is a Proposed registry entry (awaiting
+          # observability governance ratification); route accordingly.
+          metric_status: proposed
           severity: critical
           team: platform
         annotations:
-          summary: iam-catalog-admin 5xx error rate above 20%
+          summary: iam-catalog-admin ({{ $labels.environment }}) 5xx error rate above 20%
           description: >-
             {{ $value | humanizePercentage }} of requests are returning 5xx errors.
             Escalate immediately — every CAT-I1/CAT-I2 consumer (Core, Group Mapping)
@@ -71,7 +77,7 @@ groups:
       # distinct from the two all-route alerts above, which don't isolate
       # the internal/bulk-read routes Core and Group Mapping depend on for
       # cache population. Uses iam_catalog_admin_requests_total (§11.2's own
-      # route+exact-status metric), not the generic http_requests_total.
+      # route+exact-status metric), not the generic platform_http_requests_total.
       - alert: IAMCatalogAdminInternalErrorRate
         expr: |
           sum(rate(iam_catalog_admin_requests_total{job="iam-catalog-admin", route=~"/api/v1/internal/.*", status=~"5.."}[5m]))
@@ -95,14 +101,17 @@ groups:
       - alert: IAMCatalogAdminHighLatency
         expr: |
           histogram_quantile(0.99,
-            sum by (le) (rate(http_request_duration_seconds_bucket{job="iam-catalog-admin"}[5m]))
+            sum by (le, domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{job="iam-catalog-admin"}[5m]))
           ) > 0.25
         for: 10m
         labels:
+          # platform_http_* is a Proposed registry entry (awaiting
+          # observability governance ratification); route accordingly.
+          metric_status: proposed
           severity: warning
           team: platform
         annotations:
-          summary: iam-catalog-admin p99 latency above 250ms
+          summary: iam-catalog-admin ({{ $labels.environment }}) p99 latency above 250ms
           description: >-
             The p99 request duration is {{ $value | humanizeDuration }}, well above
             the 100ms p99 write / 40ms p99 read SLOs (LLD §11.1).
@@ -110,14 +119,17 @@ groups:
       - alert: IAMCatalogAdminCriticalLatency
         expr: |
           histogram_quantile(0.99,
-            sum by (le) (rate(http_request_duration_seconds_bucket{job="iam-catalog-admin"}[5m]))
+            sum by (le, domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{job="iam-catalog-admin"}[5m]))
           ) > 1.0
         for: 5m
         labels:
+          # platform_http_* is a Proposed registry entry (awaiting
+          # observability governance ratification); route accordingly.
+          metric_status: proposed
           severity: critical
           team: platform
         annotations:
-          summary: iam-catalog-admin p99 latency above 1s
+          summary: iam-catalog-admin ({{ $labels.environment }}) p99 latency above 1s
           description: >-
             The p99 request duration is {{ $value | humanizeDuration }}. Points at
             Postgres or Valkey degradation, not this service's own logic.

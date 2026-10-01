@@ -1,10 +1,10 @@
 // Package metrics registers this service's own business metrics, following the
 // Enterprise Platform Observability Standard (Tier 3 service-specific metrics):
 // primary names use the iam_catalog_admin_* prefix (<domain>_<service>_<metric>),
-// distinct from the generic HTTP request metrics platform-gincommon's
-// ObservabilityMiddlewares already registers automatically (http_requests_total/
-// http_request_duration_seconds — shared, service-agnostic names/labels across
-// the whole IAM fleet). RequestsTotal/RequestDuration are this service's own
+// distinct from the generic Tier 1 HTTP request metrics platform-gincommon's
+// ObservabilityMiddlewares already registers automatically
+// (platform_http_requests_total/platform_http_request_duration_seconds — shared,
+// service-agnostic names/labels across the whole platform). RequestsTotal/RequestDuration are this service's own
 // LLD §11.2 metrics — exact status code and a real bucketed histogram, not
 // status_class/generic le buckets.
 //
@@ -13,11 +13,9 @@
 // ("iam") enables cross-domain PromQL filtering even for Tier 3 metrics whose
 // domain is also encoded in the metric name prefix.
 //
-// Backward compatibility: the deprecated catalog_admin_* series are emitted in
-// parallel during the sunset period. Remove the Deprecated* vars and their
-// registration once all dashboards, alerts, and SLO rules have migrated to the
-// iam_catalog_admin_* names (deploy/monitoring/ files in this repo are already
-// migrated — only external consumers need a sunset window).
+// The pre-standard catalog_admin_* twins are removed, with no compatibility
+// period: like the platform libraries' legacy names, they were never deployed
+// to dev or production, so no dashboard, alert or stored series depends on them.
 package metrics
 
 import (
@@ -59,8 +57,7 @@ var (
 	// 100ms) so burn-rate `le` selectors are exact, not interpolated.
 	RequestDuration *prometheus.HistogramVec
 	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome
-	// (delivered|rejected|retry), LLD §7.6.1/§11.2. No deprecated twin: it
-	// is new, so there is no legacy series to sunset.
+	// (delivered|rejected|retry), LLD §7.6.1/§11.2.
 	AuditDeliveryTotal *prometheus.CounterVec
 	// AuditEntries is the pending_audit_entries row count by status
 	// (pending|failed), refreshed by the drainer every tick. A growing
@@ -73,25 +70,12 @@ var (
 	// AuditEntries is reported either way, so a forgotten URL in production
 	// still shows up as a growing pending count.
 	AuditDeliveryEnabled prometheus.Gauge
-
-	// ── Deprecated legacy metrics — backward-compat sunset period ──────────
-	//
-	// These catalog_admin_* series are emitted in parallel with the
-	// iam_catalog_admin_* primaries above per the Enterprise Platform
-	// Observability Standard's backward-compatibility requirement. They carry
-	// identical values. Remove after the approved sunset date.
-	DeprecatedCacheHits               *prometheus.CounterVec
-	DeprecatedCacheMisses             *prometheus.CounterVec
-	DeprecatedWritesTotal             *prometheus.CounterVec
-	DeprecatedOptimisticLockConflicts *prometheus.CounterVec
-	DeprecatedRequestsTotal           *prometheus.CounterVec
-	DeprecatedRequestDuration         *prometheus.HistogramVec
 )
 
 // build (re)creates every collector above with constLabels applied and assigns
 // them to the package vars. Called at package init with no labels (so code and
 // tests that reference these vars work before Register runs) and again from
-// Register with the production {service, version, environment} labels — the
+// Register with the production {domain, service, environment} labels — the
 // second build wins because Register always runs before the metrics are scraped
 // or incremented in the real binary.
 func build(constLabels prometheus.Labels) {
@@ -170,76 +154,6 @@ func build(constLabels prometheus.Labels) {
 		},
 	)
 
-	// Deprecated legacy series — catalog_admin_* without the environment label
-	// (matching their original label set so existing Prometheus rules that don't
-	// select on environment continue to work unmodified during the sunset window).
-	legacyLabels := legacyConstLabels(constLabels)
-	DeprecatedCacheHits = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_cache_hits_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_cache_hits_total. Emitted in parallel during the backward-compat sunset period.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"key"},
-	)
-	DeprecatedCacheMisses = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_cache_misses_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_cache_misses_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"key"},
-	)
-	DeprecatedWritesTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_writes_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_writes_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"table", "op"},
-	)
-	DeprecatedOptimisticLockConflicts = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_optimistic_lock_conflicts_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_optimistic_lock_conflicts_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"table"},
-	)
-	DeprecatedRequestsTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_requests_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_requests_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"route", "status"},
-	)
-	DeprecatedRequestDuration = prometheus.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:        "catalog_admin_request_duration_seconds",
-			Help:        "DEPRECATED: use iam_catalog_admin_request_duration_seconds.",
-			Buckets:     []float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
-			ConstLabels: legacyLabels,
-		},
-		[]string{"route"},
-	)
-}
-
-// legacyConstLabels returns a copy of constLabels with "environment" and "domain"
-// stripped. The deprecated catalog_admin_* series preserve their original label set
-// ({service, version}) so existing Prometheus queries without environment/domain
-// selectors continue to work during the sunset window without a cardinality change.
-func legacyConstLabels(constLabels prometheus.Labels) prometheus.Labels {
-	if len(constLabels) == 0 {
-		return constLabels
-	}
-	out := make(prometheus.Labels, len(constLabels))
-	for k, v := range constLabels {
-		if k != "environment" && k != "domain" {
-			out[k] = v
-		}
-	}
-	return out
 }
 
 func init() {
@@ -252,9 +166,9 @@ var registerOnce sync.Once
 // them on reg. constLabels must include at minimum "domain", "service", and
 // "environment" (Enterprise Platform Observability Standard Tier 3 required
 // labels) so that these iam_catalog_admin_* collectors carry the same base
-// labels as gincommon's own http_requests_total/etc. Pass
-// gincommon.MetricsRegisterer() and a merged map of
-// gincommon.MetricsConstLabels() + {"domain": "iam", "environment": appEnv}.
+// labels as gincommon's own platform_http_* series. Pass
+// gincommon.MetricsRegisterer() and gincommon.MetricsConstLabels() (which is
+// exactly {domain, service, environment}).
 //
 // Idempotent via sync.Once: the first caller wins. Needed because the e2e test
 // suite builds a fresh RouterConfig per test via the same composition-root call
@@ -271,20 +185,15 @@ func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	reg.MustRegister(
 		CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts,
 		RequestsTotal, RequestDuration, AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled,
-		DeprecatedCacheHits, DeprecatedCacheMisses, DeprecatedWritesTotal,
-		DeprecatedOptimisticLockConflicts, DeprecatedRequestsTotal, DeprecatedRequestDuration,
 	)
 	// Pre-initialise known label values so dashboards show 0 rather than
 	// "no data" before the first request.
 	for _, key := range []string{"cat:departments", "cat:plans"} {
 		CacheHits.WithLabelValues(key)
 		CacheMisses.WithLabelValues(key)
-		DeprecatedCacheHits.WithLabelValues(key)
-		DeprecatedCacheMisses.WithLabelValues(key)
 	}
 	for _, table := range []string{"departments", "plans"} {
 		OptimisticLockConflicts.WithLabelValues(table)
-		DeprecatedOptimisticLockConflicts.WithLabelValues(table)
 	}
 	for _, outcome := range []string{"delivered", "rejected", "retry"} {
 		AuditDeliveryTotal.WithLabelValues(outcome)
@@ -295,7 +204,4 @@ func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	WritesTotal.WithLabelValues("departments", "insert")
 	WritesTotal.WithLabelValues("departments", "update")
 	WritesTotal.WithLabelValues("plans", "update")
-	DeprecatedWritesTotal.WithLabelValues("departments", "insert")
-	DeprecatedWritesTotal.WithLabelValues("departments", "update")
-	DeprecatedWritesTotal.WithLabelValues("plans", "update")
 }

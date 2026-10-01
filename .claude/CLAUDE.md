@@ -215,8 +215,8 @@ iam-catalog-admin/
 │           │                          #   000003_plans_audit_query_window_days
 │           ├── valkey/                # cache impl (go-redis/v9)
 │           │   └── cache.go           # DepartmentsKey/PlansKey constants, hit/miss metrics
-│           ├── metrics/               # custom Prometheus counters/histogram/gauges (iam_catalog_admin_*;
-│           │                          #   deprecated catalog_admin_* twins emitted in parallel)
+│           ├── metrics/               # custom Prometheus counters/histogram/gauges (iam_catalog_admin_*)
+│           │                          #
 │           │   └── metrics.go
 │           ├── auditlog/              # AL-5 client — Audit Log direct-write ingest (CAT-D14)
 │           │   └── client.go          # 201/200 ok; 429/5xx transient; other 4xx ErrAuditEntryRejected
@@ -279,9 +279,9 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.3.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon  v1.3.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events    v1.4.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.4.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2  v2.0.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2    v2.0.0
 )
 ```
 
@@ -290,7 +290,7 @@ require (
 - `platform-pgcommon` — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
   (`pkg/migrate.Runner`), `RunInTx`, `IsUniqueViolation`/`IsCheckViolation`/`ConstraintName`/
   `IsConnectionException`/`IsInsufficientResources`/`IsPgError` helpers,
-  `pgmetrics.InitWithRegisterer`, `Config.Tracer` via `NewOTelTracer`.
+  `pgmetrics.InitWithIdentity`, `Config.Tracer` via `NewOTelTracer`.
 
 **Direct dependency: `platform-events` v1.4.0** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher` + `events.WithCodec`); no transactional
@@ -332,8 +332,9 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   served on a **separate port** (`METRICS_PORT`, default 9090) from the API port (`APP_PORT`,
   default 8081) so NetworkPolicy can grant scrape access without also granting API access.
   Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingFromEnv()`
-  always, `ObservabilityMiddlewares` primed before `catmetrics.Register` /
-  `pgmetrics.InitWithRegisterer`, `pgCfg.Tracer = NewOTelTracer`. EventNotifier wiring:
+  always, `ObservabilityMiddlewares` (with `Domain: "iam"`, else `OBSERVABILITY_DOMAIN`) primed
+  before `catmetrics.Register` / `pgmetrics.InitWithIdentity` / `events.InitMetrics` (all
+  before `pgcommon.NewPool`), `pgCfg.Tracer = NewOTelTracer`. EventNotifier wiring:
   `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set (platform-events `NewSNSPublisher`
   via `config.LoadSNS()` — `AWS_REGION` + `AWS_ENDPOINT_URL` routes to Floci in local dev),
   else `NoopEventNotifier`; init failures fall back to noop with a warning log. Shutdown order: HTTP `Shutdown` → metrics server `Shutdown` →
@@ -423,11 +424,10 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   down. Tight default timeouts (50 ms read/write, 100 ms dial) so a slow Valkey degrades to a fast
   miss rather than stalling the request.
 - **`internal/adapter/outbound/metrics/metrics.go`** — `iam_catalog_admin_*` business metrics,
-  registered onto `gincommon.MetricsRegisterer()` with `MetricsConstLabels()` + `{domain,
-  environment}`; deprecated `catalog_admin_*` twins (original `{service, version}` labels) are
-  emitted in parallel for the sunset window. Includes the audit metrics
+  registered onto `gincommon.MetricsRegisterer()` with `MetricsConstLabels()` (`{domain, service,
+  environment}`); the pre-standard `catalog_admin_*` twins were removed. Includes the audit metrics
   `iam_catalog_admin_audit_delivery_total{outcome}`, `iam_catalog_admin_pending_audit_entries{status}`
-  and `iam_catalog_admin_audit_delivery_enabled` (no deprecated twins). `Register` is idempotent via
+  and `iam_catalog_admin_audit_delivery_enabled`. `Register` is idempotent via
   `sync.Once` — needed because `test/e2e` builds a fresh `RouterConfig` per test via the same
   composition-root call path.
 - **`internal/adapter/outbound/events/sns_notifier.go`** — `SNSEventNotifier` publishes a

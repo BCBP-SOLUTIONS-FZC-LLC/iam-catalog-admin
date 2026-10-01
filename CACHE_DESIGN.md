@@ -25,8 +25,7 @@ whole-catalog keys; there was no whole-catalog-plus-per-row caching requirement 
 skipping it keeps the cache invalidation logic simple (one key to evict per table, not N+1).
 
 Cache hit/miss is recorded per key via `internal/adapter/outbound/metrics` (`iam_catalog_admin_cache_hits_total`,
-`iam_catalog_admin_cache_misses_total`; deprecated `catalog_admin_*` twins are still emitted in
-parallel), instrumented at the Valkey adapter layer
+`iam_catalog_admin_cache_misses_total`), instrumented at the Valkey adapter layer
 (`internal/adapter/outbound/valkey/cache.go`) rather than in the core service layer, so the
 hexagonal boundary (`core/service` → `port.Cache`, no adapter imports) stays intact.
 

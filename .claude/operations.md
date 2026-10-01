@@ -72,12 +72,10 @@ than a fully agreed contract.
 ## Metrics
 
 All `iam_catalog_admin_*` collectors are registered onto `gincommon.MetricsRegisterer()` with
-`gincommon.MetricsConstLabels()` plus `{domain: "iam", environment}` (same registry as
-`http_requests_total`), via `metrics.Register` (`internal/adapter/outbound/metrics/metrics.go`) —
-idempotent via `sync.Once`. **Deprecated `catalog_admin_*` twins** of the six request/cache/write/
-conflict series below are still emitted in parallel, with their original `{service, version}`
-labels only, for external consumers during the sunset window; `deploy/monitoring/` already uses the
-`iam_catalog_admin_*` names.
+`gincommon.MetricsConstLabels()` — `{domain, service, environment}`, the same identity as
+`platform_http_requests_total` — via `metrics.Register` (`internal/adapter/outbound/metrics/metrics.go`),
+idempotent via `sync.Once`. The pre-standard `catalog_admin_*` twins were removed with no
+compatibility period (never deployed), like the platform libraries' own legacy names.
 
 - `iam_catalog_admin_requests_total{route, status}` — every CAT-1 through CAT-I2 call's terminal
   outcome, recorded by `requestMetricsMiddleware` (`router.go`) scoped to the `/api/v1` group.
@@ -106,8 +104,9 @@ labels only, for external consumers during the sunset window; `deploy/monitoring
 - `iam_catalog_admin_optimistic_lock_conflicts_total{table}` — CAT-2/CAT-5's `409` rate. A sustained
   nonzero rate is itself diagnostic of a caller retry-storm or tooling bug — writes are rare
   enough in steady state that any sustained rate is unexpected.
-- Generic HTTP metrics from `gincommon.ObservabilityMiddlewares` (`http_requests_total`,
-  `http_request_duration_seconds`) — shared shape across the whole IAM fleet, distinct from (and
+- Tier 1 HTTP metrics from `gincommon.ObservabilityMiddlewares` (`platform_http_requests_total`,
+  `platform_http_request_duration_seconds`, `platform_build_info{version}`, ...) — shared shape
+  across the whole platform, `{domain, service, environment}` labelled, distinct from (and
   in addition to) the `iam_catalog_admin_*` metrics above.
 - `iam_catalog_admin_audit_delivery_total{outcome}` — AL-5 delivery attempts: `delivered`,
   `rejected` (row parked `failed`), `retry`. Recorded by the drainer loop in
@@ -117,10 +116,12 @@ labels only, for external consumers during the sunset window; `deploy/monitoring
   (`runAuditBacklog`), so a forgotten `AUDIT_LOG_BASE_URL` still shows a growing backlog. Every
   replica reports the same count, so alerts use `max()`, not `sum()`.
 - `iam_catalog_admin_audit_delivery_enabled` — gauge, `1` when `AUDIT_LOG_BASE_URL` is set and the
-  drainer runs, `0` when entries only accumulate. None of the three audit metrics has a deprecated
-  `catalog_admin_*` twin.
-- `pgcommon_*` pool/query/retry instruments from `pgmetrics.InitWithRegisterer` — same
-  `gincommon.MetricsRegisterer()` as HTTP and `iam_catalog_admin_*` collectors.
+  drainer runs, `0` when entries only accumulate.
+- `platform_db_*` pool/query/retry instruments from `pgmetrics.InitWithIdentity` (called before
+  `pgcommon.NewPool`, so the pool gauges `platform_db_pool_connections{state}` /
+  `platform_db_pool_max_connections` are registered), and platform-events' `platform_*` metrics
+  from `events.InitMetrics` — both with the identity taken from `gincommon.MetricsConstLabels()`,
+  on the same `gincommon.MetricsRegisterer()` as HTTP and `iam_catalog_admin_*` collectors.
 
 **Not emitted by this service, but relevant to full observability:** `om:departments`/`om:plans`/
 `gm:departments` cache-miss rate and stale-if-error activation count are Core's and Group Mapping
@@ -186,8 +187,9 @@ growth is a manual "add replicas" decision, not an automated scale target.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `APP_ENV` | `dev` | `dev`/`staging`/`production` — non-`dev` sets `gin.ReleaseMode` and escalates certain config warnings to startup panics |
-| `APP_NAME` | `catalog-admin-config` | Service name, used in logs |
+| `APP_ENV` | `dev` | `local`/`dev`/`test`/`staging`/`prod` only (the platform libraries reject `production`) — non-`dev` sets `gin.ReleaseMode`; `prod`/`staging` escalate certain config warnings to startup panics |
+| `APP_NAME` | `iam-catalog-admin` | Service name: logs and the `service` metric label (must match the `iam_catalog_admin_` prefix) |
+| `OBSERVABILITY_DOMAIN` | `iam` | `domain` metric label |
 | `APP_PORT` | `8081` | API HTTP listen port |
 | `METRICS_PORT` | `9090` | **Separate** listener for `/metrics` — never shares a port with the API |
 | `BUILD_VERSION` | `dev` | Injected via `-ldflags` at build time |

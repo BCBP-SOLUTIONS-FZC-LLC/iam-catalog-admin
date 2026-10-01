@@ -22,8 +22,7 @@ func TestReadyz_ValkeyDown_Returns503(t *testing.T) {
 
 // Scenario CAH-H-05: GET /metrics → 200 with iam_catalog_admin_* metric families
 // (Tier 3 names under the Enterprise Platform Observability Standard). The
-// deprecated catalog_admin_* parallel series are also present during the
-// backward-compat sunset period.
+// pre-standard catalog_admin_* twins were removed and must not come back.
 func TestMetrics_CatAdminCountersPresent(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
@@ -31,7 +30,7 @@ func TestMetrics_CatAdminCountersPresent(t *testing.T) {
 
 	body := fetchMetrics(t, env)
 	assert.Contains(t, body, "iam_catalog_admin_")
-	assert.Contains(t, body, "catalog_admin_") // deprecated parallel emission
+	assert.NotRegexp(t, `(?m)^catalog_admin_`, body) // removed pre-standard twins
 }
 
 // Scenario CAH-H-06: GET /healthz requires no identity headers
@@ -100,7 +99,7 @@ func TestObservability_DeptCreate_WritesMetricIncrements(t *testing.T) {
 
 	body := fetchMetrics(t, env)
 	assert.Contains(t, body, "iam_catalog_admin_writes_total")
-	assert.Contains(t, body, "catalog_admin_writes_total") // deprecated parallel emission
+	assert.NotRegexp(t, `(?m)^catalog_admin_writes_total`, body) // removed pre-standard twin
 }
 
 // Scenario CA-OBS-02: iam_catalog_admin_writes_total increments after dept patch
@@ -115,7 +114,7 @@ func TestObservability_DeptPatch_WriteUpdateMetricIncrements(t *testing.T) {
 
 	body := fetchMetrics(t, env)
 	assert.Contains(t, body, "iam_catalog_admin_writes_total")
-	assert.Contains(t, body, "catalog_admin_writes_total") // deprecated parallel emission
+	assert.NotRegexp(t, `(?m)^catalog_admin_writes_total`, body) // removed pre-standard twin
 }
 
 // Scenario CA-OBS-03: iam_catalog_admin_writes_total increments after plan patch
@@ -127,12 +126,12 @@ func TestObservability_PlanPatch_WritesMetricIncrements(t *testing.T) {
 
 	body := fetchMetrics(t, env)
 	assert.Contains(t, body, "iam_catalog_admin_writes_total")
-	assert.Contains(t, body, "catalog_admin_writes_total") // deprecated parallel emission
+	assert.NotRegexp(t, `(?m)^catalog_admin_writes_total`, body) // removed pre-standard twin
 }
 
 // Scenario CA-OBS-05 / CROSS-CA-09/10: cache counters and OCC counters present in /metrics.
-// Asserts both iam_catalog_admin_* (Tier 3 primary) and deprecated catalog_admin_* names
-// during the backward-compat sunset period.
+// Asserts the iam_catalog_admin_* (Tier 3) names, the absence of the removed
+// pre-standard catalog_admin_* twins, and gincommon's Tier 1 platform_http_* series.
 func TestObservability_AllExpectedCountersPresent(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
@@ -154,13 +153,12 @@ func TestObservability_AllExpectedCountersPresent(t *testing.T) {
 	assert.Contains(t, body, "iam_catalog_admin_cache_misses_total")
 	assert.Contains(t, body, "iam_catalog_admin_writes_total")
 	assert.Contains(t, body, "iam_catalog_admin_optimistic_lock_conflicts_total")
-	// Deprecated parallel emissions — present during the backward-compat sunset period.
-	assert.Contains(t, body, "catalog_admin_cache_hits_total")
-	assert.Contains(t, body, "catalog_admin_cache_misses_total")
-	assert.Contains(t, body, "catalog_admin_writes_total")
-	assert.Contains(t, body, "catalog_admin_optimistic_lock_conflicts_total")
-	// Generic HTTP metrics from gincommon.ObservabilityMiddlewares.
-	assert.Contains(t, body, "http_requests_total")
+	// The pre-standard catalog_admin_* twins were removed.
+	assert.NotRegexp(t, `(?m)^catalog_admin_`, body)
+	// Tier 1 HTTP metrics from gincommon.ObservabilityMiddlewares, carrying
+	// the {domain, service, environment} identity.
+	assert.Contains(t, body, "platform_http_requests_total")
+	assert.Regexp(t, `platform_http_requests_total\{[^}]*domain="iam"`, body)
 }
 
 // Scenario CA-OBS-06: GET /asyncapi.yaml → 200 with YAML event contract.

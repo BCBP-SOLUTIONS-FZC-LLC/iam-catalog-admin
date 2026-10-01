@@ -56,10 +56,18 @@ resources:
 
 # Plaintext env vars (ConfigMap-equivalent — no secret material).
 env:
+  # Must be one of local|dev|test|staging|prod: the platform libraries reject
+  # anything else (e.g. "production") at startup.
   APP_ENV: prod
+  # Enterprise Platform Observability Standard domain (the `domain` label on
+  # every metric). Also defaulted in code; set here so the deployment states it.
+  OBSERVABILITY_DOMAIN: iam
   APP_PORT: "8081"
   METRICS_PORT: "9090"
-  APP_NAME: catalog-admin-config
+  # Service identity: the `service` metric label. platform-gincommon derives the
+  # required Tier 3 metric prefix from it (iam-catalog-admin → iam_catalog_admin_),
+  # so it must stay iam-catalog-admin to match this service's metric names.
+  APP_NAME: iam-catalog-admin
   CATALOG_TTL_SECONDS: "60" # LLD §12/§6 — cat:departments/cat:plans TTL
   PG_SSLMODE: require
   PG_MAX_CONNS: "10" # LLD §12 — "sized for a read-heavy, write-rare workload"

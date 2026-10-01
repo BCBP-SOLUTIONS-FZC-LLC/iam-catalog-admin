@@ -3,11 +3,13 @@
 # -----------------------------
 -include .env
 
-APP_NAME      ?= catalog-admin-config
+# APP_NAME is the service identity (gincommon ServiceName → the `service`
+# label and the iam_catalog_admin_ Tier 3 metric prefix), not the binary name.
+APP_NAME      ?= iam-catalog-admin
 APP_ENV       ?= dev
 GO            ?= go
 BUILD_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-BINARY        := bin/$(APP_NAME)
+BINARY        := bin/catalog-admin-config
 
 # Private modules — resolved via SSH (git@github.com:) using the global URL
 # rewrite. No tokens needed for local dev; an SSH key registered with the

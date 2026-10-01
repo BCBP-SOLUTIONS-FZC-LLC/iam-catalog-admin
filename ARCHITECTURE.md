@@ -535,14 +535,14 @@ pg collectors together.
   `iam_catalog_admin_optimistic_lock_conflicts_total{table}` (feeds the §11.5 alert),
   `iam_catalog_admin_cache_hits_total{key}` / `iam_catalog_admin_cache_misses_total{key}`
   (`internal/adapter/outbound/metrics`), plus the generic per-route HTTP metrics
-  (`http_requests_total`/`http_request_duration_seconds`) `platform-gincommon` registers for free
-  and `pgcommon_*` pool/query instruments from `pgmetrics.InitWithRegisterer` — all on
+  (`platform_http_requests_total`/`platform_http_request_duration_seconds`) `platform-gincommon`
+  registers for free and `platform_db_*` pool/query instruments from `pgmetrics.InitWithIdentity`
+  (called before `pgcommon.NewPool`) — all on
   `gincommon.MetricsRegisterer()`.
   Prefixed `iam_catalog_admin_` (`<domain>_<service>_<metric>`, the Enterprise Platform
-  Observability Standard's Tier 3 naming) with `{domain, service, environment}` const labels; the
-  earlier `catalog_admin_*` names are still emitted in parallel as deprecated twins (original
-  `{service, version}` labels) for external consumers during the sunset window —
-  `deploy/monitoring/` already uses the new names.
+  Observability Standard's Tier 3 naming) with `{domain, service, environment}` const labels
+  (`gincommon.Config.Domain = "iam"`); the earlier `catalog_admin_*` names were removed with no
+  compatibility period (never deployed).
   Audit delivery adds `iam_catalog_admin_audit_delivery_total{outcome}`
   (`delivered`/`rejected`/`retry`), the `iam_catalog_admin_pending_audit_entries{status}`
   backlog gauge (reported even while delivery is disabled) and the

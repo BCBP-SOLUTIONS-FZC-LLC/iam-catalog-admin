@@ -7,7 +7,7 @@ repository's to build:
   rate/latency for CAT-1 through CAT-I2 by route, `cat:departments`/
   `cat:plans` cache hit ratio, and optimistic-lock-conflict rate. Every
   panel queries a metric this service emits on its own `/metrics` port
-  (`catalog_admin_*`, LLD §11.2) — no cross-service dependency.
+  (`iam_catalog_admin_*`, LLD §11.2) — no cross-service dependency.
 - **Consumer Health** — not shipped here. §11.4 itself says this panel is
   "sourced from Core's and Group Mapping's own metrics, not this
   service's" (`om:departments`/`om:plans`/`gm:departments` cache-miss rate

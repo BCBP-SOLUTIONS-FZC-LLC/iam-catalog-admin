@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	plateventsconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/config"
-	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	plateventsconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/config"
+	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 )
