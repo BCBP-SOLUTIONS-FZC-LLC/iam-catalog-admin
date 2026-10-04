@@ -738,7 +738,8 @@ See the root `README.md`'s **Testing** section for the full breakdown and how to
 In one line: `test/unit` (fakes, no I/O) → `internal/**/*_test.go` (white-box, same tiers) →
 `test/postgres` (real Postgres, doubles as the migration test) → `test/integration` (floci Glue +
 SNS + SQS) → `test/e2e` (real Postgres + real Valkey + the actual production router, driven over
-`net/http`). Every test in the Postgres and e2e
+`net/http`) → `test/e2ebinary` (the real compiled binary against the docker-compose stack and a
+fake Audit Log — the only tier that runs `main()`, CI's parallel `e2e-binary` job). Every test in the Postgres and e2e
 tiers calls `t.Parallel()` — each already provisions its own fully isolated container, so
 concurrent execution is safe and turns the per-test container-boot cost from a serial tax into a
 parallel one (measured ~4x wall-time improvement on a 10-CPU box).

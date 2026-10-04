@@ -177,6 +177,10 @@ jobs:
           exit-code: '1'
           severity: CRITICAL,HIGH,UNKNOWN
           ignore-unfixed: true
+          # Reasoned, expiring suppressions only (see the file's header). The
+          # SARIF step below stays unfiltered so they remain visible in the
+          # Security tab.
+          trivyignores: .trivyignore
           cache-dir: /tmp/trivy-cache
 
       # SARIF format: uploads to GitHub Security tab.

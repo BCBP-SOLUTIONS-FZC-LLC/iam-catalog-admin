@@ -321,6 +321,7 @@ Run `make help` for the full list.
 | `make test-postgres` | Real Postgres via testcontainers — migrations + repositories + triggers |
 | `make test-integration` | Glue + SNS + SQS event tests against floci (requires Docker) |
 | `make test-e2e` | Full HTTP stack (real router + middleware) against real Postgres + Valkey |
+| `make test-e2e-binary` | The real compiled binary against the docker-compose stack + a fake Audit Log (`make build` and `make docker-up` first) |
 | `make test-ci` | unit + postgres + integration + e2e with `-race` + merged coverage, as CI runs it |
 | `make race` | Unit + white-box tests with `-race` |
 | `make run` | Run the server locally (kills `APP_PORT` first) |
@@ -423,6 +424,8 @@ cross-service-test; outbound SNS publishing is unit-tested via `mock.Publisher`,
 - **`test/integration/`** (tag `integration`) — floci Glue + SNS + SQS: `DepartmentCatalogChanged`
   goes out Glue-framed with the registered `dataschema`, and an unregistered definition fails
   startup.
+- **`test/e2ebinary/`** (tag `e2ebinary`) — the real compiled binary (`make build`) over HTTP against the docker-compose stack (Postgres, Valkey, floci SNS/SQS/Glue) and a fake Audit Log, `-tags=e2ebinary` — the one tier that runs `main()`: readiness, metrics port and identity, a department write end to end (Glue-framed event on `catalog-orgm-q`, audit entry delivered), the `iam-system` refusal, startup failure on missing env, graceful shutdown. Not in `test-ci`'s coverage; CI runs it as the parallel `e2e-binary` job (iam-authz-enrichment's pattern). Run locally with `make build &&
+  make docker-up && make test-e2e-binary`.
 
 Every test in `test/postgres`/`test/e2e` calls `t.Parallel()` — each spins up its own fully
 isolated Postgres container (e2e also gets its own `miniredis` + `httptest.Server`), so they run
@@ -590,12 +593,15 @@ a wedged advisory lock from a prior crashed pod fails fast with a diagnosable lo
 Nine workflow files:
 
 - **`ci.yml`** — orchestrator. Runs `validate-test.yml` and `validate-quality.yml` in parallel with
-  a Docker build (Hadolint → Buildx cached build → Trivy CVE scan). On push to `main`: builds+pushes
+  a Docker build (Hadolint → Buildx cached build → Trivy CVE scan, failing on CRITICAL/HIGH/UNKNOWN
+  fixed findings except `.trivyignore`'s reasoned entries, each with an `exp:` date). On push to `main`: builds+pushes
   to GHCR, signed keylessly via Cosign.
 - **`validate-test.yml`** (reusable) — `make test-ci` (unit + postgres + integration + e2e,
   `-race`, merged coverage) → coverage threshold gate (**98%**, pinned explicitly) → event schema
   sync check (`schema-gov extract --check`) → `go-arch-lint` (currently clean) → Swagger staleness
-  check (`check-swagger-stale.sh`).
+  check (`check-swagger-stale.sh`). In parallel, the **`e2e-binary`** job starts the compose stack
+  (`docker compose up -d --wait postgres valkey floci`), runs `make build` and `make test-e2e-binary`
+  against the real binary, and dumps the dependency logs on failure.
 - **`validate-quality.yml`** (reusable) — `go mod verify` → `gofmt` check → `go mod tidy` drift
   check → `go vet` → `govulncheck` → metric naming (`validate_metrics.py`) → `metricslint` (scrape,
   references, inventory drift) → alert runbook links (`check-alert-runbooks.py`) → Dockerfile

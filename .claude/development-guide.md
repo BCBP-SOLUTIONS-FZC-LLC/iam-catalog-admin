@@ -132,7 +132,8 @@ highlights most relevant to day-to-day work:
    package it exercises, e.g. `internal/core/service/*_extended_test.go`) → implement in the
    service → wire in the handler → update swaggo annotations → `make swag` → `make test-postgres`
    if the change touches a migration or a DB-trigger interaction → `make test-e2e` for a
-   full-stack check.
+   full-stack check, and `make build && make test-e2e-binary` (with `make docker-up`) when the
+   change touches `main.go`, env handling or wiring.
 2. **DB schema/trigger change:** Write the migration SQL (`.up.sql` + `.down.sql`) → run
    `make test-postgres` → verify constraint/trigger tests in `test/postgres/constraints_test.go`.
 3. **Cache invalidation change:** Update both the cache-writer (service method, post-write) and
@@ -154,6 +155,12 @@ highlights most relevant to day-to-day work:
    gate and the `go-arch-lint` architecture check.
 
 # Troubleshooting
+
+**`make docker-up` Postgres exits: "data directory was initialized by PostgreSQL version 16, which
+is not compatible with this version 17":** the `catalog_admin_pg` volume predates the compose
+file's move to `postgres:17-alpine`. `docker compose down -v` (or `docker volume rm
+iam-catalog-admin_catalog_admin_pg`) recreates it — this deletes local dev data. `make
+test-e2e-binary` can instead be pointed at any Postgres 17 via `E2E_PG_ADMIN_URL`.
 
 **Optimistic lock conflict (409) on CAT-2/CAT-5:** Concurrent edit detected — the client must
 re-read the current `record_version` (returned in the `409` body) and retry.

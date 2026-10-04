@@ -79,6 +79,7 @@ make test            # Unit tests only (no Docker required)
 make test-unit       # Unit tests only (no Docker required)
 make test-postgres   # Postgres-backed repository/migration tests (requires Docker, -tags=integration)
 make test-e2e        # Full-stack HTTP tests against real Postgres+Valkey (requires Docker, -tags=e2e)
+make test-e2e-binary # Real compiled binary vs the compose stack (make build + make docker-up, -tags=e2ebinary)
 make test-integration # Glue + SNS + SQS event tests against floci (requires Docker, -tags=integration)
 make test-ci         # unit + postgres + integration + e2e with merged coverage (used in CI; gate 98%)
 make schema-check    # schema-gov extract --check: embedded schema vs api/asyncapi.yaml (CI gate)
@@ -104,6 +105,7 @@ To run a single test:
 go test ./test/unit/... -run TestDepartmentService_Patch -v
 go test ./test/postgres/... -tags=integration -run TestRoles_AppRoleHasNoBYPASSRLS -v
 go test ./test/e2e/... -tags=e2e -run TestDepartmentCreate -v
+go test ./test/e2ebinary/... -tags=e2ebinary -run TestBinary_GracefulShutdown -v   # after make build + make docker-up
 ```
 
 **Test package groups** (mirrors `iam-org-membership`'s tiered layout). `test/integration` is the
@@ -126,6 +128,9 @@ own `_test.go` files must be in the Makefile's `TEST_INTERNAL_PKGS`** (`cmd/...`
   `-tags=integration`.
 - `test/e2e/` — full-stack HTTP tests against real Postgres+Valkey, `-tags=e2e`. Same `test/dbseed`
   wrapper for direct-SQL assertions.
+- `test/e2ebinary/` — the real compiled binary (`make build`) over HTTP against the docker-compose stack (Postgres, Valkey, floci SNS/SQS/Glue) and a fake Audit Log, `-tags=e2ebinary` — the one tier that runs `main()`: readiness, metrics port and identity, a department write end to end (Glue-framed event on `catalog-orgm-q`, audit entry delivered), the `iam-system` refusal, startup failure on missing env, graceful shutdown. Not in `test-ci`'s coverage; CI runs it as the parallel `e2e-binary` job (iam-authz-enrichment's pattern). Each run creates and drops its own database and uses
+  Valkey DB 9; `E2E_PG_ADMIN_URL`/`E2E_VALKEY_URL`/`E2E_AWS_ENDPOINT_URL`/`E2E_BINARY_PATH`
+  override the compose defaults.
 
 Audit coverage: `test/unit/audit_delivery_service_test.go` (DrainOnce outcomes),
 `test/postgres/audit_test.go` (same-transaction enqueue and rollback, drain lifecycle, claim lease then retry backoff),

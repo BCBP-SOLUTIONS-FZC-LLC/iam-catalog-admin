@@ -294,7 +294,8 @@ aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `valid
 
 1. **`ci.yml`** (push/PR) — parallel: `validate-test` + `validate-quality` + `build-image`
    (Hadolint + `.dockerignore` check as its first steps, fail-fast before the expensive build) →
-   `trivy` (CVE scan) + `smoke` (image smoke tests) → `pr-summary` (PR only) / `push` (push to
+   `trivy` (CVE scan; fails on CRITICAL/HIGH/UNKNOWN fixed findings, minus `.trivyignore`'s
+   reasoned, expiring entries — the SARIF upload stays unfiltered) + `smoke` (image smoke tests) → `pr-summary` (PR only) / `push` (push to
    `main`/`master` only, builds + pushes to GHCR, Cosign keyless-signs and self-verifies).
    `paths-ignore: ['**.md', 'docs/architecture/**']` skips the whole pipeline for docs-only
    commits.
@@ -303,7 +304,10 @@ aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `valid
    `TESTCONTAINERS_RYUK_DISABLED=true`; e2e Go timeout 7 min) → coverage gate **≥ 98%** (last
    measured 99.9%)
    (`.github/scripts/coverage-gate.sh`) → `go-arch-lint` architecture check
-   (`.github/scripts/arch-lint.sh`, enforcing `.go-arch-lint.yml`'s hexagonal rules).
+   (`.github/scripts/arch-lint.sh`, enforcing `.go-arch-lint.yml`'s hexagonal rules). A parallel
+   **`e2e-binary`** job (iam-authz-enrichment's pattern) brings up the docker-compose stack, builds the
+   binary and runs `make test-e2e-binary` against it — the only CI step that runs `main()`. Both jobs
+   gate `ci.yml`'s and `release.yml`'s downstream jobs.
 3. **`validate-quality.yml`** (reusable) — `gofmt` check, `go mod tidy` drift check, `go vet`,
    `make lint` (currently just an alias for `vet` — no golangci-lint config yet), `govulncheck`,
    metric naming (`validate_metrics.py`, incl. "gincommon constructors only"), `metricslint`

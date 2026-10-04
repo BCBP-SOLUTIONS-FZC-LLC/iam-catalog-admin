@@ -27,6 +27,7 @@ TEST_UNIT_PKGS := ./test/unit/...
 TEST_PG_PKGS   := ./test/postgres/...
 TEST_INT_PKGS  := ./test/integration/...
 TEST_E2E_PKGS  := ./test/e2e/...
+TEST_E2E_BINARY_PKGS := ./test/e2ebinary/...
 
 # White-box (package-internal) tests run alongside test/unit — these
 # exercise package-private helpers (isOperatorOrSystemErrorSQLState, requireOperator,
@@ -49,7 +50,7 @@ COVER_PKG_LIST := $(shell $(GO) list ./internal/... ./pkg/... 2>/dev/null | tr '
 # Every build tag a test file here declares (integration and e2e test suites). vet and lint run a
 # second pass with all of them — CI's quality gate calls `make vet` /
 # `make lint`, so without it the tagged test files were never checked.
-ALL_TEST_TAGS := integration,e2e
+ALL_TEST_TAGS := integration,e2e,e2ebinary
 
 SCHEMA_GOV_IMAGE ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
 GLUE_REGISTRY_NAME ?= iam-catalog-events
@@ -71,6 +72,7 @@ help:
 	@echo "  make test-unit       - unit tests only (no Docker required)"
 	@echo "  make test-postgres   - Postgres-backed repository/migration tests (requires Docker)"
 	@echo "  make test-integration - Glue + SNS + SQS event tests against floci (requires Docker)"
+	@echo "  make test-e2e-binary - real compiled binary against the docker-compose stack (make build + make docker-up)"
 	@echo "  make test-e2e        - full-stack HTTP tests against real Postgres+Valkey (requires Docker)"
 	@echo "  make test-ci         - unit + postgres + integration + e2e with merged coverage (used in CI)"
 	@echo "  make race            - unit tests with -race"
@@ -166,6 +168,15 @@ test-postgres:
 .PHONY: test-e2e
 test-e2e:
 	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 420s -v
+
+# test-e2e-binary drives the real compiled binary (run `make build` first)
+# over HTTP against the docker-compose stack (`make docker-up`: Postgres,
+# Valkey, floci with the SNS topic, queues and Glue schema) and a fake Audit
+# Log — the one tier that runs main() itself (test/e2ebinary's package doc).
+# Not part of test-ci's coverage: CI runs it as its own e2e-binary job.
+.PHONY: test-e2e-binary
+test-e2e-binary:
+	$(GO) test $(TEST_E2E_BINARY_PKGS) -tags=e2ebinary -count=1 -timeout 300s -v
 
 .PHONY: test-integration
 test-integration:
