@@ -14,9 +14,14 @@ the single biggest structural difference from every RLS-scoped sibling service.
   No JWT parsing in this service.
 - `x-tenant-id` is required and 401-enforced on every route even though it's never read again
   after parsing (CAT-D12) — platform-wide header-contract uniformity, not a functional need here.
-- Internal routes (`/api/v1/internal/*`) are additionally gated by Kubernetes NetworkPolicy —
+- Because the headers are trusted, the network is the boundary: the Helm NetworkPolicy admits the
+  API port only from the gateway namespace and `networkPolicy.internalCallers` (org-membership,
+  `group-mapping`, audit-log by `app.kubernetes.io/name`), not every pod in the namespace. A new
+  CAT-I1/CAT-I2 consumer must be added there.
+- Internal routes (`/api/v1/internal/*`) are gated by that NetworkPolicy —
   `RequireSystemRole` (the `iam-system` role check) is defense-in-depth on top of that, not the
-  primary boundary.
+  primary boundary. Operator routes refuse the `iam-system` service identity (403), so it can
+  only read, and no write is audited without an actor.
 - **Outbound, the one edge is Audit Log AL-5** (background drainer only, never a request path).
   The client calls it as the `iam-system` principal (`x-user-id: …0000a1`,
   `x-tenant-roles: iam-system`, `x-tenant-id: <AUDIT_PLATFORM_TENANT_ID>`) over the same mesh mTLS.
@@ -71,10 +76,11 @@ than a fully agreed contract.
 
 ## Metrics
 
-All `iam_catalog_admin_*` collectors are registered onto `gincommon.MetricsRegisterer()` with
-`gincommon.MetricsConstLabels()` — `{domain, service, environment}`, the same identity as
-`platform_http_requests_total` — via `metrics.Register` (`internal/adapter/outbound/metrics/metrics.go`),
-idempotent via `sync.Once`. The pre-standard `catalog_admin_*` twins were removed with no
+All `iam_catalog_admin_*` collectors are built with gincommon's Tier 3 constructors on
+`gincommon.MetricsRegisterer()`, carrying `gincommon.MetricsConstLabels()` — `{domain, service,
+environment}`, the same identity as `platform_http_requests_total` — via `metrics.Register`
+(`internal/adapter/outbound/metrics/metrics.go`, idempotent; a no-op until the identity is set).
+See `docs/observability/` for tiers, the generated inventory and the alert runbooks. The pre-standard `catalog_admin_*` twins were removed with no
 compatibility period (never deployed), like the platform libraries' own legacy names.
 
 - `iam_catalog_admin_requests_total{route, status}` — every CAT-1 through CAT-I2 call's terminal
@@ -108,8 +114,9 @@ compatibility period (never deployed), like the platform libraries' own legacy n
   `platform_http_request_duration_seconds`, `platform_build_info{version}`, ...) — shared shape
   across the whole platform, `{domain, service, environment}` labelled, distinct from (and
   in addition to) the `iam_catalog_admin_*` metrics above.
-- `iam_catalog_admin_audit_delivery_total{outcome}` — AL-5 delivery attempts: `delivered`,
-  `rejected` (row parked `failed`), `retry`. Recorded by the drainer loop in
+- `iam_catalog_admin_audit_delivery_total{outcome}` — AL-5 delivery attempts: `success`
+  (delivered), `failure` (rejected, row parked `failed`), `error` (transient, retried) — the
+  registry's fixed `outcome` vocabulary. Recorded by the drainer loop in
   `cmd/catalog-admin-config/audit_delivery.go` (the service layer may not import metrics).
 - `iam_catalog_admin_pending_audit_entries{status}` — gauge of `pending_audit_entries` rows by
   `status` (`pending`/`failed`), refreshed each drainer tick — also when delivery is disabled
@@ -133,9 +140,9 @@ scrape access without also granting API access.
 
 ## Tracing and logging
 
-OTel Go SDK, W3C Trace Context (`gincommon.InitTracingFromEnv()`, always installed —
+OTel Go SDK, W3C Trace Context (`gincommon.InitTracingWithConfig`, always installed with the metrics identity —
 in-process spans get valid trace IDs even without a collector; OTLP export is a no-op until
-`OTEL_EXPORTER_OTLP_ENDPOINT` is set). `pgcommon.Config.Tracer` (`pgadapter.NewOTelTracer`)
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set). `pgcommon.Config.Tracer` (`gincommon.NewSpanTracer`)
 adds a `db.query` span per query on the same TracerProvider. A typical trace:
 `inbound.http → core.service.<use_case> → outbound.postgres → outbound.valkey (cat:* read/DEL)` —
 no `outbound.*` call to any other IAM service on the request path. The audit drainer's AL-5 POSTs
@@ -160,6 +167,12 @@ A "Catalog / Admin Config" Grafana folder:
   routes it would have watched no longer exist in Core at all.
 
 ## Alerts (`deploy/monitoring/app-alerts.yml` / `prometheusrule.yaml`)
+
+Every alert (these, the SLO burn-rate alerts and the schema-registry alerts) carries a `runbook`
+annotation pointing at its entry in `docs/observability/runbooks.md`;
+`.github/scripts/check-alert-runbooks.py` (in `make metrics-lint`) fails CI otherwise. That
+directory also holds the Observability Standard implementation notes, the generated metric
+inventory (`make metrics-inventory`) and the renamed metric names.
 
 | Condition | Severity | Alert name |
 |---|---|---|
@@ -195,19 +208,22 @@ growth is a manual "add replicas" decision, not an automated scale target.
 | `BUILD_VERSION` | `dev` | Injected via `-ldflags` at build time |
 | `DOCS_ENABLED` | `false` | Gates Swagger UI in production (always on outside production) |
 | `DOCS_AUTH_TOKEN` | — | If set alongside `DOCS_ENABLED=true` in production, gates `/swagger/*` behind `Authorization: Bearer <token>` |
+| `SHUTDOWN_DELAY` | `5s` (Helm) / `1s` (local) | Keep serving this long after SIGTERM before draining (endpoint-removal lag); plus the 30 s drain must fit `terminationGracePeriodSeconds` (45) |
+| `GOMEMLIMIT` | `230MiB` (Helm) | Go GC soft limit, ~90% of the memory limit; change it with `resources.limits.memory` |
 | `CATALOG_TTL_SECONDS` | `60` | `cat:departments`/`cat:plans` cache TTL. Malformed value logs a warning and falls back to 60s (not silently discarded — see CHANGELOG) |
 | `DATABASE_URL` | — | Full DSN; takes precedence over `PG_*` vars |
-| `PG_HOST` / `PG_PORT` / `PG_USER` / `PG_PASSWORD` / `PG_DBNAME` | — | Used if `DATABASE_URL` unset |
-| `PG_SSLMODE` | `require` (prod) / `disable` (local) | Escalated to a startup panic in prod/staging if insecure |
+| `PG_HOST` / `PG_PORT` / `PG_USER` / `PG_PASSWORD` / `PG_DBNAME` / `PG_SSLMODE` | — | DSN parts, used only if `DATABASE_URL` is unset (local dev). Helm uses the `DATABASE_URL` secret, so sslmode goes in that URL; an insecure one panics at startup in prod/staging |
 | `PG_MAX_CONNS` | `10` | Sized for read-heavy, write-rare workload |
-| `PG_MIN_CONNS` | *(unset — pgcommon default 2)* | Do not set to `0`; `pgcommon.ConfigFromEnv` rejects it and warns |
+| `PG_MIN_CONNS` | *(unset)* | pgcommon default: 2, or 0 with `PG_BOUNCER_MODE=true` |
 | `PG_BOUNCER_MODE` | `true` (prod) / `false` (local) | If `true`, `MIGRATION_DATABASE_URL` (or `DATABASE_URL`) is **required** — checked at startup |
 | `MIGRATION_DATABASE_URL` | — | Direct (non-PgBouncer) DSN for migrations — `pg_advisory_lock` is session-scoped |
-| `PG_STATEMENT_TIMEOUT` | — | e.g. `5s`; appended to the DSN via `ApplyStatementTimeout`, called from `DSNFromEnv` — skipped when `DATABASE_URL` is set (may lack a `?` query string to append onto) |
+| `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | `5s` / `2s` (Helm) | Applied by pgcommon with `SET LOCAL` on every transaction (PgBouncer-safe), never to the migration connection; a statement or lock timeout answers `503 db_unavailable` |
 | `PG_SLOW_QUERY_THRESHOLD` | `200ms` | Slow-query log threshold |
 | `VALKEY_URL` | `localhost:6381` (local) | Redis connection string; **must** use `rediss://` in production/staging (checked at startup) |
-| `OTEL_SERVICE_NAME` | — | Service name for OTel |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP collector — provider always installed; export no-op until set |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | collector (Helm) | OTLP gRPC collector; unset means `localhost:4317`. Trace `service.name` is `APP_NAME` (`InitTracingWithConfig`), not `OTEL_SERVICE_NAME` |
+| `OTEL_TRACES_EXPORTER` | — | `none` turns export off (local dev without a collector) |
+| `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_TRACES_SAMPLER_RATIO` / `OTEL_PROPAGATOR_BAGGAGE` / `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED` | `false` / `0.1` / `false` / `false` (Helm) | platform-gincommon tracing options; insecure and ratio 1.0 are the defaults in dev/local |
+| `LOG_LEVEL` / `LOG_SAMPLING` | `info` / `false` (Helm) | platform-gincommon logger; default `debug` in dev/local |
 
 No RLS/GUC vars exist — no tenant context (LLD §9).
 
@@ -251,8 +267,10 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
 - **IRSA role required when `CATALOG_SNS_TOPIC_ARN` is set** — the service uses AWS SDK v2 for
   SNS publishing (Gap-12); in Kubernetes, IRSA provides the pod identity for `sns:Publish`. For
   local dev, Floci (`AWS_ENDPOINT_URL=http://localhost:4568`) is used instead.
-- **Termination:** `terminationGracePeriodSeconds: 45` — 30 s HTTP drain (`main.go`'s shutdown
-  timeout) + 15 s buffer. No outbox/SQS-consumer drain step — there is no outbox and no in-process
+- **Termination:** `terminationGracePeriodSeconds: 45` — 5 s `SHUTDOWN_DELAY` (keep serving while
+  the endpoint removal propagates; the distroless image has no `sleep` for a `preStop` hook) + 30 s
+  HTTP drain (`main.go`'s shutdown timeout) + 10 s buffer. `GOMEMLIMIT: 230MiB` (~90% of the
+  256Mi limit; change both together). No outbox/SQS-consumer drain step — there is no outbox and no in-process
   SQS consumer; SNS publishing is fire-and-forget and completes inside the HTTP request lifetime.
   The audit drainer stops on `cancelBackground`; a row mid-delivery stays durable and is retried
   once its claim lease lapses (idempotency key makes the redelivery harmless).
@@ -282,11 +300,14 @@ aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `valid
    commits.
 2. **`validate-test.yml`** (reusable) — `make test-ci` (race + coverage across unit/postgres/
    integration/e2e,
-   `TESTCONTAINERS_RYUK_DISABLED=true`) → coverage gate **≥ 98%**
+   `TESTCONTAINERS_RYUK_DISABLED=true`; e2e Go timeout 7 min) → coverage gate **≥ 98%** (last
+   measured 99.9%)
    (`.github/scripts/coverage-gate.sh`) → `go-arch-lint` architecture check
    (`.github/scripts/arch-lint.sh`, enforcing `.go-arch-lint.yml`'s hexagonal rules).
 3. **`validate-quality.yml`** (reusable) — `gofmt` check, `go mod tidy` drift check, `go vet`,
    `make lint` (currently just an alias for `vet` — no golangci-lint config yet), `govulncheck`,
+   metric naming (`validate_metrics.py`, incl. "gincommon constructors only"), `metricslint`
+   (production scrape, rule/dashboard references, inventory drift), alert runbook links,
    Dockerfile base-image digest-pin check (rejects a floating `FROM golang:...` tag without
    `@sha256:...`).
 4. **`release.yml`** (tag push `v*`) — validate → build (cross-compiles all target platforms,

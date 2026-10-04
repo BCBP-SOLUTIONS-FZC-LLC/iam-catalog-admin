@@ -72,6 +72,10 @@ type RouterConfig struct {
 	AsyncAPISpec []byte
 }
 
+// DefaultRequestTimeout is the per-request deadline when RouterConfig's
+// GinConfig leaves RequestTimeout unset.
+const DefaultRequestTimeout = 30 * time.Second
+
 // Router owns the Gin engine for this service.
 type Router struct {
 	engine *gin.Engine
@@ -128,10 +132,17 @@ func NewRouter(cfg RouterConfig) *Router {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		c.Next()
 	})
-	// 30 s hard deadline on every request.
-	r.Use(gincommon.TimeoutMiddleware(30 * time.Second))
-	// Panic recovery, request-ID, tracing, correlation, metrics, logging.
-	r.Use(gincommon.ObservabilityMiddlewares(cfg.GinConfig)...)
+	// Panic recovery, request-ID, tracing, correlation, metrics, logging —
+	// and, innermost, the request deadline (GinConfig.RequestTimeout,
+	// defaulted to DefaultRequestTimeout). Inside observability, a timeout is
+	// recorded as the 503 the client gets; registered outside it (the old
+	// r.Use(TimeoutMiddleware) first), metrics and logs recorded 200.
+	// Matches iam-org-membership's router.
+	ginCfg := cfg.GinConfig
+	if ginCfg.RequestTimeout <= 0 {
+		ginCfg.RequestTimeout = DefaultRequestTimeout
+	}
+	r.Use(gincommon.ObservabilityMiddlewares(ginCfg)...)
 	// Normalize platform-gincommon 401 responses to include the code field.
 	r.Use(NormalizeAuthErrors())
 
@@ -272,8 +283,7 @@ func requestMetricsMiddleware() gin.HandlerFunc {
 			route = c.Request.URL.Path
 		}
 		status := strconv.Itoa(c.Writer.Status())
-		catmetrics.RequestsTotal.WithLabelValues(route, status).Inc()
-		catmetrics.RequestDuration.WithLabelValues(route).Observe(time.Since(start).Seconds())
+		catmetrics.ObserveRequest(route, status, time.Since(start).Seconds())
 	}
 }
 

@@ -169,8 +169,16 @@ repository port or service signature changed and no wider transaction boundary i
 
 Cache invalidation (`DELETE cat:<table>`) always runs **after** the DB write commits
 successfully, never before or interleaved with it — a pre-commit `DELETE` would race a concurrent
-reader into repopulating the cache with the stale pre-write value. A `DELETE` failure is logged but
-never rolls back or fails the write (CAT-FAIL-1) — the 60 s TTL self-heals regardless.
+reader into repopulating the cache with the stale pre-write value. It is a **delayed double delete**
+(`invalidateCatalogKey`, `internal/core/service/cache_invalidation.go`): once right after the commit
+and again 2 s later, both detached from the request's context — a reader that loaded the old
+catalog just before the commit and `SET` it just after the first delete is cleared by the second. A
+`DELETE` failure is logged but never rolls back or fails the write (CAT-FAIL-1) — the 60 s TTL
+self-heals regardless.
+
+The `DepartmentCatalogChanged` publish (CAT-1/CAT-2) runs after the invalidation, on a context
+detached from the request's cancellation and capped at 3 s (`eventPublishTimeout`), so neither a
+client disconnect nor a hung SNS call affects the already-committed write; a failure is logged.
 
 ## Failure invariants (LLD §11.2)
 
@@ -190,9 +198,9 @@ never rolls back or fails the write (CAT-FAIL-1) — the 60 s TTL self-heals reg
 | CAT-I1/CAT-I2 call times out | Caller-side timeout (50 ms budget) | No effect | Caller falls through to its `:stale` key; if that's *also* empty (e.g. a brand-new Core replica on first boot), the caller's admin/JIT write path returns `503 catalog_unavailable` — never a silently wrong answer |
 | Optimistic-lock conflict on CAT-2/CAT-5 | `record_version` mismatch | `409 optimistic_lock_conflict` | Caller re-fetches and retries |
 | A CAT-1/2/5 write succeeds but the cache `DEL` fails | Logged error, post-commit | Self-heals within 60 s TTL | None |
-| Audit Log unreachable or returning `429`/`5xx` | `iam_catalog_admin_audit_delivery_total{outcome="retry"}`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min | None on writes; entries stay pending with backoff, delivered on recovery | None |
+| Audit Log unreachable or returning `429`/`5xx` | `iam_catalog_admin_audit_delivery_total{outcome="error"}`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min | None on writes; entries stay pending with backoff, delivered on recovery | None |
 | Delivery not configured (`AUDIT_LOG_BASE_URL` unset) | `iam_catalog_admin_audit_delivery_enabled == 0`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min of pending rows | None on writes; entries accumulate durably, delivered once the URL is set | None |
-| AL-5 permanently rejects an entry (non-429 `4xx`) | `outcome="rejected"`; `IAMCatalogAdminAuditEntriesRejected` | Row parked `failed` — that change is missing from the audit trail until replayed (reset to `pending`) | None |
+| AL-5 permanently rejects an entry (non-429 `4xx`) | `outcome="failure"`; `IAMCatalogAdminAuditEntriesRejected` | Row parked `failed` — that change is missing from the audit trail until replayed (reset to `pending`) | None |
 
 # Migration History (Wave 1 — complete)
 

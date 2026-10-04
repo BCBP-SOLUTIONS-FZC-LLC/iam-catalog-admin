@@ -35,15 +35,21 @@ func TestSecurity_OversizedBody_Returns413(t *testing.T) {
 	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
 }
 
-// Scenario CA-SEC-02: SQL injection in code field → 201 stored literally (parameterized queries)
-func TestSecurity_SQLInjectionInCode_StoredLiterally(t *testing.T) {
+// Scenario CA-SEC-02: SQL injection → stored literally in free text (parameterized
+// queries), and rejected as a code by the code format rule.
+func TestSecurity_SQLInjection_StoredLiterallyOrRejected(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	injectionCode := `'; DROP TABLE departments; --`
+	injection := `'; DROP TABLE departments; --`
 	status, raw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
-		map[string]any{"code": injectionCode, "name": "SQL Inject Test"})
+		map[string]any{"code": "sec02_sqli", "name": injection})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	assert.Equal(t, injectionCode, decodeMap(t, raw)["code"], "injection string must be stored literally")
+	assert.Equal(t, injection, decodeMap(t, raw)["name"], "injection string must be stored literally")
+
+	status, raw = doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
+		map[string]any{"code": injection, "name": "SQL Inject Test"})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "code", decodeMap(t, raw)["field"])
 }
 
 // Scenario CA-SEC-03: XSS payload in name → 201 stored as plain text (API is JSON, no HTML rendering)
@@ -237,37 +243,53 @@ func TestBusinessLogic_OperatorDeptListRoute_NotFound(t *testing.T) {
 // Boundary values
 // ═════════════════════════════════════════════════════════════════════════
 
-// Scenario CA-BV-01: very long code (200 chars) → 201 (Postgres text type, no length limit)
-func TestBoundary_VeryLongCode_Stored(t *testing.T) {
+// Scenario CA-BV-01: code length limit — 64 characters stored, 65 → 400
+func TestBoundary_CodeLengthLimit(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	longCode := "bv01_" + strings.Repeat("a", 195)
+	maxCode := "bv01_" + strings.Repeat("a", 59)
 	status, raw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
-		map[string]any{"code": longCode, "name": "Long Code"})
+		map[string]any{"code": maxCode, "name": "Long Code"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	assert.Equal(t, longCode, decodeMap(t, raw)["code"])
+	assert.Equal(t, maxCode, decodeMap(t, raw)["code"])
+
+	status, raw = doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
+		map[string]any{"code": maxCode + "a", "name": "Too Long Code"})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "code", decodeMap(t, raw)["field"])
 }
 
-// Scenario CA-BV-02: very long name (500 chars) → 201
-func TestBoundary_VeryLongName_Stored(t *testing.T) {
+// Scenario CA-BV-02: name length limit — 200 characters stored, 201 → 400
+func TestBoundary_NameLengthLimit(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	longName := strings.Repeat("B", 500)
+	maxName := strings.Repeat("B", 200)
 	status, raw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
-		map[string]any{"code": "bv02", "name": longName})
+		map[string]any{"code": "bv02", "name": maxName})
 	require.Equal(t, http.StatusCreated, status, string(raw))
-	assert.Equal(t, longName, decodeMap(t, raw)["name"])
+	assert.Equal(t, maxName, decodeMap(t, raw)["name"])
+
+	status, raw = doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
+		map[string]any{"code": "bv02_long", "name": maxName + "B"})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "name", decodeMap(t, raw)["field"])
 }
 
-// Scenario CA-BV-03: very long plan display_name → 200
-func TestBoundary_VeryLongPlanDisplayName_Stored(t *testing.T) {
+// Scenario CA-BV-03: plan display_name length limit — 201 characters → 400
+// (no version bump), then 200 characters → 200
+func TestBoundary_PlanDisplayNameLengthLimit(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	longName := strings.Repeat("C", 500)
+	maxName := strings.Repeat("C", 200)
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
-		map[string]any{"display_name": longName, "record_version": 1})
+		map[string]any{"display_name": maxName + "C", "record_version": 1})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "display_name", decodeMap(t, raw)["field"])
+
+	status, raw = doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
+		map[string]any{"display_name": maxName, "record_version": 1})
 	require.Equal(t, http.StatusOK, status, string(raw))
-	assert.Equal(t, longName, decodeMap(t, raw)["display_name"])
+	assert.Equal(t, maxName, decodeMap(t, raw)["display_name"])
 }
 
 // Scenario CA-BV-04: feature_set with null value {key: null} → 200 (nil is valid scalar per PLAN-6d)
@@ -429,4 +451,24 @@ func TestIdempotency_SequentialPatches_VersionMonotonicallyIncreases(t *testing.
 	_, raw2 := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "Name V3", "record_version": 2})
 	assert.EqualValues(t, 3, decodeMap(t, raw2)["record_version"])
+}
+
+// Scenario CA-SEC-08: the iam-system service identity with platform_operator
+// → 403 on a write (it is for the internal CAT-I1/CAT-I2 reads only), and no
+// audit entry is enqueued.
+func TestSecurity_ServiceIdentityCannotWrite(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	serviceOperator := func(req *http.Request) {
+		req.Header.Set("x-user-id", "iam-system")
+		req.Header.Set("x-tenant-id", "00000000-0000-0000-0000-000000000000")
+		req.Header.Set("x-tenant-roles", "platform_operator,iam-system")
+	}
+	status, raw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", serviceOperator,
+		map[string]any{"code": "sec08_svc", "name": "Service Write"})
+	require.Equal(t, http.StatusForbidden, status, string(raw))
+	assert.Equal(t, "insufficient_role", decodeMap(t, raw)["code"])
+
+	status, _ = doJSON(t, env, http.MethodGet, "/api/v1/internal/departments", serviceOperator, nil)
+	assert.Equal(t, http.StatusOK, status, "the service identity keeps its internal reads")
 }

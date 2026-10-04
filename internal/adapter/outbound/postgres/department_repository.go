@@ -126,7 +126,7 @@ func (r *DepartmentRepository) Insert(ctx context.Context, d *domain.Department)
 			return err
 		}
 		out = created
-		catmetrics.WritesTotal.WithLabelValues("departments", "insert").Inc()
+		catmetrics.IncWrite("departments", "insert")
 		return nil
 	})
 	return out, err
@@ -163,7 +163,7 @@ func (r *DepartmentRepository) Update(ctx context.Context, id uuid.UUID, name *s
 		updated, err := deptUpdateFromTx(ctx, tx, id, sql, args)
 		if err != nil {
 			if errors.Is(err, domain.ErrOptimisticLockConflict) {
-				catmetrics.OptimisticLockConflicts.WithLabelValues("departments").Inc()
+				catmetrics.IncOptimisticLockConflict("departments")
 			}
 			return err
 		}
@@ -172,7 +172,7 @@ func (r *DepartmentRepository) Update(ctx context.Context, id uuid.UUID, name *s
 			return err
 		}
 		out = updated
-		catmetrics.WritesTotal.WithLabelValues("departments", "update").Inc()
+		catmetrics.IncWrite("departments", "update")
 		return nil
 	})
 	return out, err

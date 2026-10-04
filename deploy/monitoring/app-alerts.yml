@@ -14,6 +14,7 @@ groups:
           severity: critical
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadmindown"
           summary: iam-catalog-admin has no healthy instances
           description: >-
             No iam-catalog-admin pods have been scraped as healthy for 2 minutes.
@@ -26,6 +27,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminreplicasmissing"
           summary: iam-catalog-admin running below its 2-replica baseline
           description: >-
             Fewer than 2 replicas are healthy. Current healthy count: {{ $value }}.
@@ -47,6 +49,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminhigherrorrate--iamcatalogadmincriticalerrorrate"
           summary: iam-catalog-admin ({{ $labels.environment }}) 5xx error rate above 5%
           description: >-
             {{ $value | humanizePercentage }} of requests are returning 5xx errors
@@ -67,6 +70,7 @@ groups:
           severity: critical
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminhigherrorrate--iamcatalogadmincriticalerrorrate"
           summary: iam-catalog-admin ({{ $labels.environment }}) 5xx error rate above 20%
           description: >-
             {{ $value | humanizePercentage }} of requests are returning 5xx errors.
@@ -89,6 +93,7 @@ groups:
           severity: critical
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadmininternalerrorrate"
           summary: iam-catalog-admin CAT-I1/CAT-I2 error rate above 10%
           description: >-
             {{ $value | humanizePercentage }} of CAT-I1 (bulk departments)/CAT-I2
@@ -111,6 +116,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminhighlatency--iamcatalogadmincriticallatency"
           summary: iam-catalog-admin ({{ $labels.environment }}) p99 latency above 250ms
           description: >-
             The p99 request duration is {{ $value | humanizeDuration }}, well above
@@ -129,6 +135,7 @@ groups:
           severity: critical
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminhighlatency--iamcatalogadmincriticallatency"
           summary: iam-catalog-admin ({{ $labels.environment }}) p99 latency above 1s
           description: >-
             The p99 request duration is {{ $value | humanizeDuration }}. Points at
@@ -148,6 +155,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminoptimisticlockconflicts"
           summary: iam-catalog-admin sustained optimistic-lock conflicts on {{ $labels.table }}
           description: >-
             CAT-2/CAT-5 writes to {{ $labels.table }} have been hitting
@@ -169,6 +177,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminauditentriesrejected"
           summary: Audit Log permanently rejected {{ $value }} iam-catalog-admin audit entries
           description: >-
             pending_audit_entries holds rows AL-5 rejected with a non-retryable 4xx
@@ -183,6 +192,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminauditdeliverystalled"
           summary: iam-catalog-admin audit entries undelivered for 15 minutes
           description: >-
             {{ $value }} audit entries have been waiting for over 15 minutes; the drainer

@@ -3,8 +3,12 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"github.com/google/uuid"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 	"github.com/gin-gonic/gin"
@@ -229,4 +233,48 @@ func TestDepartmentHandler_List_ActiveOnlyQueryParam(t *testing.T) {
 	var resp DepartmentListResponse
 	require.NoError(t, json.Unmarshal(listW.Body.Bytes(), &resp))
 	assert.Empty(t, resp.Items)
+}
+
+// TestDepartmentHandler_Create_RejectsMalformedInput: codes and names are
+// validated before reaching Postgres (400 with the offending field), and a
+// valid name is stored trimmed.
+func TestDepartmentHandler_Create_RejectsMalformedInput(t *testing.T) {
+	cases := map[string]struct {
+		body  string
+		field string
+	}{
+		"code with spaces":   {`{"code":" OPS ","name":"Ops"}`, "code"},
+		"code too long":      {`{"code":"` + strings.Repeat("A", 65) + `","name":"Ops"}`, "code"},
+		"name with NUL":      {`{"code":"OPS","name":"Op\u0000s"}`, "name"},
+		"name too long":      {`{"code":"OPS","name":"` + strings.Repeat("n", 201) + `"}`, "name"},
+		"name control chars": {`{"code":"OPS","name":"Op\ns"}`, "name"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, _ := newDepartmentHandlerForTest()
+			c, w := newTestContext(t, http.MethodPost, "/api/v1/operator/departments", []byte(tc.body), []string{"platform_operator"})
+			h.Create(c)
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Contains(t, w.Body.String(), `"field":"`+tc.field+`"`)
+		})
+	}
+
+	h, _ := newDepartmentHandlerForTest()
+	c, w := newTestContext(t, http.MethodPost, "/api/v1/operator/departments", []byte(`{"code":"FIELD_OPS","name":"  Field Ops  "}`), []string{"platform_operator"})
+	h.Create(c)
+	require.Equal(t, http.StatusCreated, w.Code)
+	assert.Contains(t, w.Body.String(), `"name":"Field Ops"`)
+}
+
+// A body that fails mid-read (client reset, chunked-encoding error) is a 400,
+// not a 500, and never reaches the service.
+func TestDepartmentHandler_Patch_UnreadableBody_Returns400(t *testing.T) {
+	h, _ := newDepartmentHandlerForTest()
+	id := uuid.New().String()
+	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/departments/"+id, nil, []string{"platform_operator"})
+	c.Request.Body = io.NopCloser(iotest.ErrReader(errors.New("connection reset")))
+	setParams(c, gin.Params{{Key: "id", Value: id}})
+	h.Patch(c)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "could not read request body")
 }

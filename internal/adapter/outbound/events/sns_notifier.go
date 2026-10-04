@@ -45,14 +45,23 @@ var _ port.EventNotifier = (*SNSEventNotifier)(nil)
 // attribute injection is needed. codec is applied to every payload before
 // publish (NewValidatingCodec over a GlueCodec; over NoopCodec only when no
 // Glue registry is configured, dev/test).
-func NewSNSEventNotifier(topicARN string, codec platevents.Codec) (*SNSEventNotifier, error) {
+// Logger is the structured logger platform-events' SNS publisher reports
+// publish failures and retries through (the gincommon Zap logger satisfies it).
+type Logger interface {
+	Debug(msg string, fields map[string]interface{})
+	Info(msg string, fields map[string]interface{})
+	Warn(msg string, fields map[string]interface{})
+	Error(msg string, fields map[string]interface{})
+}
+
+func NewSNSEventNotifier(topicARN string, codec platevents.Codec, logger Logger) (*SNSEventNotifier, error) {
 	if codec == nil {
 		return nil, fmt.Errorf("sns_notifier: codec is required")
 	}
 	snsEnv := plateventsconfig.LoadSNS()
 	snsEnv.TopicARN = topicARN
 	pub, err := platevents.NewSNSPublisher(
-		plateventsconfig.SNSConfigFromEnv(snsEnv, nil),
+		plateventsconfig.SNSConfigFromEnv(snsEnv, logger),
 		platevents.WithAttributes(map[string]string{
 			"EventType": EventDepartmentCatalogChanged,
 		}),

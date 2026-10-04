@@ -16,15 +16,17 @@ Rules enforced:
        iam_*                (Tier 2 — requires domain registry approval; validated
                             to exist only when explicitly present, not invented here)
        platform_*           (Tier 1 — requires governance approval; same caveat)
-  2. Counter metrics (prometheus.NewCounterVec / prometheus.NewCounter) MUST end
+  2. Counter metrics (gincommon.NewCounterVec / gincommon.NewCounter) MUST end
      with _total.
-  3. Histogram metrics (prometheus.NewHistogramVec / prometheus.NewHistogram) MUST
-     end with _seconds.
+  3. Histogram metrics (gincommon.NewHistogramVec) MUST end with _seconds.
   4. Gauge names SHOULD describe the measured quantity (informational warning only).
   5. High-cardinality labels (user_id, tenant_id, email, request_id, event_id,
      session_id) MUST NOT appear as variable labels ([]string{...}) on any metric.
   6. The pre-standard catalog_admin_* names were removed (no compatibility
      period: never deployed) and MUST NOT be registered again.
+  7. Collectors MUST be built with platform-gincommon's Tier 3 constructors
+     (identity injected, rules enforced at startup); any prometheus.New* call
+     is rejected.
 
 Usage:
   python3 scripts/validate_metrics.py
@@ -51,30 +53,28 @@ HIGH_CARDINALITY_LABELS = {
     "event_id", "session_id",
 }
 
-# Patterns to extract metric registrations from Go source.
-# Matches: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "...", ...}, ...)
+# Patterns to extract metric registrations from Go source. Collectors are
+# built with platform-gincommon's Tier 3 constructors, e.g.
+#   gincommon.NewCounterVec(reg, "iam_catalog_admin_x_total", "help", "label", ...)
+#   gincommon.NewHistogramVec(reg, "..._seconds", "help", []float64{...}, "label")
+# Every quoted string after the help text is a label name.
 _REGISTRATION_RE = re.compile(
-    r'prometheus\.New(Counter|CounterVec|Histogram|HistogramVec|Gauge|GaugeVec|Summary|SummaryVec)'
-    r'\s*\(\s*prometheus\.\w+\s*\{[^}]*?Name:\s*"([^"]+)"'
-    r'(?:[^}]*?Help:\s*"([^"]*)")?',
+    r'gincommon\.New(Counter|CounterVec|Gauge|GaugeVec|HistogramVec)\(\s*\w+\s*,'
+    r'\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"(.*?)\)\)',
     re.DOTALL,
 )
-_LABELS_RE = re.compile(r'\[\]string\s*\{([^}]*)\}')
+# Direct client_golang construction bypasses gincommon's identity injection
+# and construction-time checks (iam-org-membership's check-metric-naming.sh
+# rule), so it is rejected outright.
+_RAW_PROMETHEUS_RE = re.compile(r'prometheus\.New(Counter|CounterVec|Gauge|GaugeVec|Histogram|HistogramVec|Summary|SummaryVec)\s*\(')
 
 
 def parse_registrations(source: str) -> list[dict]:
-    """Return list of {kind, name, help, labels_raw} dicts."""
+    """Return list of {kind, name, help, labels} dicts."""
     results = []
     for m in _REGISTRATION_RE.finditer(source):
-        kind = m.group(1)
-        name = m.group(2)
-        help_text = m.group(3) or ""
-        # Grab the []string{...} following this registration block for labels.
-        tail = source[m.start():]
-        labels_match = _LABELS_RE.search(tail[:800])
-        labels_raw = labels_match.group(1) if labels_match else ""
-        labels = [l.strip().strip('"') for l in labels_raw.split(",") if l.strip().strip('"')]
-        results.append({"kind": kind, "name": name, "help": help_text, "labels": labels})
+        labels = re.findall(r'"([^"]+)"', m.group(4))
+        results.append({"kind": m.group(1), "name": m.group(2), "help": m.group(3), "labels": labels})
     return results
 
 
@@ -163,6 +163,13 @@ def main(argv: list[str]) -> int:
         return 1
 
     errors, warnings = validate(registrations)
+    for m in _RAW_PROMETHEUS_RE.finditer(source):
+        line = source.count("\n", 0, m.start()) + 1
+        errors.append(
+            f"[CONSTRUCTOR] {path.name}:{line}: prometheus.New{m.group(1)} — build collectors with "
+            f"gincommon.NewCounterVec / NewCounter / NewGaugeVec / NewGauge / NewHistogramVec, which "
+            f"inject the identity and enforce the standard at startup."
+        )
 
     for w in warnings:
         print(f"WARN  {w}")

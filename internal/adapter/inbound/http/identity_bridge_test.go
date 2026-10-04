@@ -20,7 +20,7 @@ import (
 func buildIdentityRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	cfg := gincommon.Config{ServiceName: "catalog-admin-config-test"}
+	cfg := gincommon.Config{ServiceName: "iam-catalog-admin", Domain: "iam", Environment: "test"}
 	r.Use(gincommon.ProtectedMiddlewares(cfg)...)
 	r.Use(IdentityBridgeMiddleware())
 	r.GET("/", func(c *gin.Context) {

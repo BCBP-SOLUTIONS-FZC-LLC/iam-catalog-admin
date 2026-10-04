@@ -139,6 +139,7 @@ groups:
           slo: SLO-1
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo1publicreadlatencyfastburn--iamcatalogadminslo1publicreadlatencyslowburn"
           summary: "SLO-1 fast-burn: CAT-6/CAT-7 department read latency degraded"
           description: >-
             {{ $value | humanizePercentage }} of /api/v1/departments*
@@ -155,6 +156,7 @@ groups:
           slo: SLO-1
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo1publicreadlatencyfastburn--iamcatalogadminslo1publicreadlatencyslowburn"
           summary: "SLO-1 slow-burn: department read latency below target for 15m+"
 
       # SLO-2: fast burn.
@@ -169,6 +171,7 @@ groups:
           slo: SLO-2
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo2internallatencyfastburn--iamcatalogadminslo2internallatencyslowburn"
           summary: "SLO-2 fast-burn: CAT-I1/CAT-I2 internal latency degraded"
           description: >-
             {{ $value | humanizePercentage }} of /api/v1/internal/* requests
@@ -185,6 +188,7 @@ groups:
           slo: SLO-2
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo2internallatencyfastburn--iamcatalogadminslo2internallatencyslowburn"
           summary: "SLO-2 slow-burn: internal bulk-read latency below target for 15m+"
 
       # SLO-3: fast burn.
@@ -199,6 +203,7 @@ groups:
           slo: SLO-3
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo3operatorlatencyfastburn--iamcatalogadminslo3operatorlatencyslowburn"
           summary: "SLO-3 fast-burn: operator route latency degraded"
           description: >-
             {{ $value | humanizePercentage }} of /api/v1/operator/* requests
@@ -216,4 +221,5 @@ groups:
           slo: SLO-3
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo3operatorlatencyfastburn--iamcatalogadminslo3operatorlatencyslowburn"
           summary: "SLO-3 slow-burn: operator route latency below target for 15m+"

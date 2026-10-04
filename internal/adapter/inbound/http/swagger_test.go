@@ -42,7 +42,7 @@ func TestSwagger_ProductionWrongToken_Returns401(t *testing.T) {
 
 	const secret = "prod-secret"
 	router := NewRouter(RouterConfig{
-		GinConfig: gincommon.Config{ServiceName: "test", Domain: "iam", Environment: "test"},
+		GinConfig: gincommon.Config{ServiceName: "iam-catalog-admin", Domain: "iam", Environment: "test"},
 		Docs: DocsConfig{
 			Environment: "prod",
 			Enabled:     true,

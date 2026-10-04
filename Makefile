@@ -79,7 +79,9 @@ help:
 	@echo "  make cover           - merged coverage HTML report across unit+postgres+integration+e2e (requires Docker)"
 	@echo "  make cover-func      - merged coverage summary by function across unit+postgres+integration+e2e (requires Docker)"
 	@echo "  make validate-metrics - validate metric names/suffixes against the observability standard"
-	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + test-ci + build"
+	@echo "  make metrics-lint    - platform-gincommon metricslint: scrape, references, inventory drift"
+	@echo "  make metrics-inventory - regenerate docs/observability/metric-registry.md"
+	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + metrics-lint + test-ci + build"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"
@@ -163,7 +165,7 @@ test-postgres:
 
 .PHONY: test-e2e
 test-e2e:
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 300s -v
+	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 420s -v
 
 .PHONY: test-integration
 test-integration:
@@ -195,7 +197,7 @@ _test-integration: | .coverage
 
 .PHONY: _test-e2e
 _test-e2e: | .coverage
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 300s \
+	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 420s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/e2e.out
 
 # Merge the four per-suite profiles into a single coverage.out (max-count
@@ -289,8 +291,22 @@ swag-check:
 validate-metrics:
 	python3 scripts/validate_metrics.py
 
+# metrics-lint: platform-gincommon's metricslint over a real /metrics scrape
+# (registry compliance, label vocabulary), rule/dashboard/doc references,
+# docs/observability/metric-registry.md drift, and every alert's runbook link.
+.PHONY: metrics-lint
+metrics-lint:
+	bash .github/scripts/metricslint.sh
+	python3 .github/scripts/check-alert-runbooks.py
+
+# metrics-inventory: regenerate docs/observability/metric-registry.md from the
+# pinned registry and a real scrape (metrics-lint fails when it is stale).
+.PHONY: metrics-inventory
+metrics-inventory:
+	METRICS_INVENTORY_WRITE=1 bash .github/scripts/metricslint.sh
+
 .PHONY: ci
-ci: tidy fmt-check vet lint arch-lint validate-metrics test-ci build
+ci: tidy fmt-check vet lint arch-lint validate-metrics metrics-lint test-ci build
 
 # -----------------------------
 # COVERAGE

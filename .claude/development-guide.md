@@ -109,10 +109,17 @@ highlights most relevant to day-to-day work:
   `DepartmentsKey`/`PlansKey`), read-through in the relevant service method, invalidate
   post-commit in the write path, and add a row to `CACHE_DESIGN.md`'s table and
   [api-and-events.md](api-and-events.md#caching).
-- **New business metric:** Add to `internal/adapter/outbound/metrics/metrics.go`'s `build()`
-  function (both the `var` declaration and the `prometheus.New*Vec` construction), pre-initialize
-  known label values in `registerOnto` so dashboards show `0` rather than "no data" before the
-  first event, and document it in [operations.md](operations.md#metrics).
+- **New business metric:** Add to `internal/adapter/outbound/metrics/metrics.go`: the `var`, its
+  construction in `build()` with gincommon's constructor wrapped in `must(...)`
+  (`gincommon.NewCounterVec`/`NewGaugeVec`/`NewGauge`/`NewHistogramVec` — never `prometheus.New*`,
+  which `validate_metrics.py` rejects), a nil-safe recording helper, and pre-initialized label
+  values in `registerOnto`. Record a sample in `exerciseEveryCollector` (`standard_test.go`), run
+  `make metrics-inventory` and commit `docs/observability/metric-registry.md`, and document it in
+  [operations.md](operations.md#metrics). If it backs a new alert, add a heading to
+  `docs/observability/runbooks.md` and run `.github/scripts/check-alert-runbooks.py --write`.
+- **New consumer of CAT-I1/CAT-I2:** add its pod labels to `networkPolicy.internalCallers` in
+  `deploy/helm/values.yaml` (the API port is closed to every other pod), and have it call as
+  `x-user-id: iam-system` with the `iam-system` role.
 - **Changing `DepartmentCatalogChanged` or adding an event:** edit `api/asyncapi.yaml` first.
   - Run `make extract-schemas` and commit the regenerated `internal/adapter/outbound/events/schemas/*.json`; CI's `extract --check` fails on drift.
   - For a new event, also add it to `schemaFiles` in `events/schemas.go` and `name_for` in `.github/scripts/stage-produced-event-schemas.sh`, and give it an HLD §9.4 catalogue entry (CAT-EVT-5).
@@ -140,7 +147,9 @@ highlights most relevant to day-to-day work:
    drifted from each other more than once; each time, a dedicated audit pass found and fixed it.
    Treat the LLD as living documentation that must track the code, not a one-time artifact.
 6. **Before opening a PR:** `make ci` (tidy + fmt-check + vet + lint + arch-lint +
-   validate-metrics + test-ci + build) locally
+   validate-metrics + metrics-lint + test-ci + build) locally. On a machine where other suites
+   are loading Docker the e2e tier can exceed its 7-minute timeout; run it alone with a longer
+   `-timeout` to confirm, rather than raising the Makefile limit
    mirrors what `validate-quality.yml`/`validate-test.yml` run in CI, including the ≥98% coverage
    gate and the `go-arch-lint` architecture check.
 
@@ -166,7 +175,7 @@ than crashing, since cache TTL misconfiguration is low-stakes. Fix the env var a
 startup log — `"audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset"` means the drainer never
 started (entries are safe; they accumulate until the URL is set, and
 `iam_catalog_admin_audit_delivery_enabled` reads `0`). Otherwise Audit Log is
-unreachable or erroring (`iam_catalog_admin_audit_delivery_total{outcome="retry"}`, `last_error` on
+unreachable or erroring (`iam_catalog_admin_audit_delivery_total{outcome="error"}`, `last_error` on
 the rows); check the NetworkPolicy egress (`networkPolicy.auditLogEgress`). If the pod panics at
 startup with `AUDIT_PLATFORM_TENANT_ID: required with AUDIT_LOG_BASE_URL`, set the sentinel UUID
 Audit Log publishes. For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
@@ -215,14 +224,14 @@ after a sub-code override (CAT-D9). Status mapping lives in `domainErrorStatus`
 
 | `code` | HTTP | Extra field(s) | Meaning |
 |---|---|---|---|
-| `validation_error` | 400 | — | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), a negative limit/trial-days field, an `audit_query_window_days` below 1, or an unrecognized `custom_branding` (CAT-5). The generic 400 — `no_mutable_field`/`invalid_feature_value`/`invalid_uuid` are its more specific siblings. |
+| `validation_error` | 400 | — | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), a `code` outside `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, a `name`/`display_name` over 200 characters or with control characters (the body carries `field`), a Postgres data exception (SQLSTATE class `22`), a negative limit/trial-days field, an `audit_query_window_days` below 1, or an unrecognized `custom_branding` (CAT-5). The generic 400 — `no_mutable_field`/`invalid_feature_value`/`invalid_uuid` are its more specific siblings. |
 | `unsupported_media_type` | 415 | — | A POST/PUT/PATCH `Content-Type` isn't `application/json` (`RequireJSONContentType`). |
 | `request_entity_too_large` | 413 | — | Request body exceeds the 1 MB cap (`Content-Length` pre-check or `http.MaxBytesReader`). |
 | `invalid_uuid` | 400 | — | A path parameter (e.g. CAT-2/CAT-7's `:id`) is missing or not a valid UUID (`parseUUIDParam`). A sub-code over `validation_error`. |
 | `no_mutable_field` | 400 | — | CAT-2 body has neither `name` nor `is_active`; or CAT-5 body has no mutable field set at all. |
 | `invalid_feature_value` | 400 | `key` | CAT-5's `feature_set` contains a non-scalar value (nested object/array barred). |
 | `missing_identity_headers` | 401 | — | `x-user-id`/`x-tenant-id` absent or not a valid UUID (`IdentityBridgeMiddleware`), or a defense-in-depth re-check finds no identity context at all. |
-| `insufficient_role` | 403 | — | Caller lacks the role a route requires — `platform_operator` for CAT-1–5, `iam-system` for CAT-I1/I2. |
+| `insufficient_role` | 403 | — | Caller lacks the role a route requires — `platform_operator` for CAT-1–5, `iam-system` for CAT-I1/I2 — or calls an operator route as the `iam-system` service identity, which is for the internal reads only. |
 | `department_not_found` | 404 | — | No `departments` row for the given ID (CAT-2, CAT-7). |
 | `plan_not_found` | 404 | — | No `plans` row for the given tier code (CAT-4, CAT-5), including an unrecognized code. |
 | `field_immutable` | 422 | `field` (`"code"` or `"is_system"`) | CAT-2 body includes `code` or `is_system` (D-2/D-10, D-7/D-11). |
@@ -230,7 +239,7 @@ after a sub-code override (CAT-D9). Status mapping lives in `domainErrorStatus`
 | `system_name_immutable` | 422 | `field` (always `"name"`) | CAT-2 attempted a `name` change on an `is_system=true` department (D-11). Distinct from `field_immutable` — this is about *which department*, not which field. |
 | `optimistic_lock_conflict` | 409 | `record_version` (int) | CAT-2/CAT-5's `record_version` didn't match the current row. |
 | `duplicate_code` | 409 | — | CAT-1's `code` already exists (unique violation on `uq_departments_code`, D-10). Sub-code over `conflict`. |
-| `db_unavailable` | 503 | — | A raw Postgres error whose SQLSTATE class (`08`/`53`/`57`/`58`) indicates connectivity/resource exhaustion, not a logic error. |
+| `db_unavailable` | 503 | — | A Postgres error whose SQLSTATE class (`08`/`53`/`57`/`58`, incl. `57014` statement timeout) or code (`55P03` lock timeout) indicates connectivity, resource exhaustion or a timeout, not a logic error. |
 | `dependency_unavailable` | 503 | — | A DB error that isn't a recognized SQL-protocol error, `DomainError`, `pgx.ErrNoRows`, or a context cancellation — catch-all for "something else broke the DB connection." |
 | `catalog_unavailable` | 503 | — | Emitted by a **consumer** (Core, Group Mapping), never by this service — the downstream consequence of this service being unavailable while a consumer's cache is also empty/stale-if-error-expired (§11.1). |
 | `method_not_allowed` | 405 | — | `DELETE /operator/departments/:id` (CAT-3), or any route hit with a disallowed HTTP verb generically (the router's `NoMethod` handler). |
@@ -242,6 +251,6 @@ design (CAT-FAIL-1).
 
 ---
 
-**LLD version:** v1.42 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
+**LLD version:** v1.46 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
 history table before assuming any section number or claim above is still current; this service's
 own history shows the LLD gets corrected via dedicated audit passes fairly often.

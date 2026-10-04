@@ -63,27 +63,52 @@ env:
   # every metric). Also defaulted in code; set here so the deployment states it.
   OBSERVABILITY_DOMAIN: iam
   APP_PORT: "8081"
+  # Serve this long after SIGTERM before draining, so the endpoint removal
+  # reaches kube-proxy / the gateway first. Delay + 30s drain must fit in
+  # terminationGracePeriodSeconds.
+  SHUTDOWN_DELAY: 5s
+  # Go GC soft memory limit, ~90% of resources.limits.memory (256Mi), so
+  # the runtime collects harder near the limit instead of being OOM-killed.
+  # Keep it in step with the memory limit.
+  GOMEMLIMIT: 230MiB
   METRICS_PORT: "9090"
   # Service identity: the `service` metric label. platform-gincommon derives the
   # required Tier 3 metric prefix from it (iam-catalog-admin → iam_catalog_admin_),
   # so it must stay iam-catalog-admin to match this service's metric names.
   APP_NAME: iam-catalog-admin
+  # Swagger UI / OpenAPI JSON. Off in production; when enabled outside dev,
+  # gate it with the optional DOCS_AUTH_TOKEN secret (optionalEnvFromSecret).
+  DOCS_ENABLED: "false"
   CATALOG_TTL_SECONDS: "60" # LLD §12/§6 — cat:departments/cat:plans TTL
-  PG_SSLMODE: require
+
+  # ── PostgreSQL (platform-pgcommon ConfigFromEnv) ──────────────────────────
+  # The connection comes from the DATABASE_URL secret, which pgcommon uses
+  # verbatim — so sslmode belongs in that URL (sslmode=require or stronger;
+  # validatePostgresConfig fails startup on an insecure one in prod/staging),
+  # and PG_HOST/PG_PORT/PG_USER/PG_DBNAME/PG_SSLMODE are not set here.
   PG_MAX_CONNS: "10" # LLD §12 — "sized for a read-heavy, write-rare workload"
-  # PG_MIN_CONNS intentionally omitted: pgcommon.ConfigFromEnv's own
-  # validation (platform-pgcommon v1.1.1+) rejects "0" as an invalid,
-  # non-positive value and falls back to its documented default of 2,
-  # logging a warning on every startup if set explicitly to "0" — this used
-  # to be set to "0" here, which is silently corrected by that validation
-  # now that this service adopted ConfigFromEnv. Omitted rather than set to
-  # "2" explicitly so pgcommon's own recommended default stays authoritative
-  # if it ever changes.
+  # PG_MIN_CONNS omitted: with PG_BOUNCER_MODE=true pgcommon defaults it to 0.
   PG_BOUNCER_MODE: "true"
   PG_SLOW_QUERY_THRESHOLD: 200ms
+  # Applied by pgcommon with SET LOCAL on every transaction (PgBouncer-safe),
+  # never to the migration connection. A statement or lock timeout answers
+  # 503 db_unavailable.
   PG_STATEMENT_TIMEOUT: 5s
-  OTEL_SERVICE_NAME: catalog-admin-config
-  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  PG_LOCK_TIMEOUT: 2s
+
+  # ── Tracing and logs (platform-gincommon) ─────────────────────────────────
+  # service.name/version/namespace/environment come from APP_NAME,
+  # BUILD_VERSION, OBSERVABILITY_DOMAIN and APP_ENV (InitTracingWithConfig).
+  # Set OTEL_TRACES_EXPORTER: none to turn export off.
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+  OTEL_EXPORTER_OTLP_INSECURE: "false"
+  OTEL_TRACES_SAMPLER_RATIO: "0.1"
+  OTEL_PROPAGATOR_BAGGAGE: "false"
+  OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED: "false"
+  LOG_LEVEL: "info"          # debug | info | warn | error
+  LOG_SAMPLING: "false"      # zap sampling of repetitive entries
+
+  # ── Events (platform-events) ──────────────────────────────────────────────
   # DepartmentCatalogChanged publishing (Gap-12). Empty = NoopEventNotifier.
   # When the topic is set, GLUE_REGISTRY_NAME is required outside dev: the
   # event is Glue-framed like every IAM event, and the pod fails startup if
@@ -103,6 +128,7 @@ env:
   AUDIT_DELIVERY_INTERVAL: 5s
   AUDIT_DELIVERY_BATCH_SIZE: "50"
   AUDIT_LOG_TIMEOUT: 5s
+  # SNS publish and the startup Glue lookup (credentials via IRSA).
   AWS_REGION: ap-south-1
 
 # Secret-backed env vars (rendered into a Secret unless existingSecret is
@@ -113,6 +139,13 @@ envFromSecret:
   - DATABASE_URL
   - MIGRATION_DATABASE_URL
   - VALKEY_URL
+
+# Secret-backed env vars that may be absent: rendered with
+# secretKeyRef.optional, and into the chart's Secret only when a value is
+# given. DOCS_AUTH_TOKEN gates the Swagger UI when DOCS_ENABLED=true outside
+# dev (an empty one logs a warning and leaves it unauthenticated).
+optionalEnvFromSecret:
+  - DOCS_AUTH_TOKEN
 
 # Set to an externally-managed Secret name (e.g. one populated by External
 # Secrets Operator) to skip rendering deploy/helm/templates/secret.yaml.
@@ -128,8 +161,9 @@ secretValues:
   DATABASE_URL: ""
   MIGRATION_DATABASE_URL: ""
   VALKEY_URL: ""
+  DOCS_AUTH_TOKEN: ""
 
-# 30s HTTP drain (main.go's shutdown timeout) + 15s buffer. No outbox/SQS
+# 5s SHUTDOWN_DELAY + 30s HTTP drain (main.go's shutdown timeout) + 10s buffer. No outbox/SQS
 # consumer to drain — this service has neither (LLD §7, CAT-EVT-1/2).
 terminationGracePeriodSeconds: 45
 
@@ -188,6 +222,18 @@ networkPolicy:
       kubernetes.io/metadata.name: monitoring
     podSelector:
       app.kubernetes.io/name: prometheus
+  # Pods allowed to call the API port from inside the cluster: the
+  # CAT-I1/CAT-I2 consumers. Each entry is a podSelector (matchLabels) and an
+  # optional namespaceSelector (omitted = this release's namespace). The
+  # labels are each chart's app.kubernetes.io/name (its chart name unless
+  # nameOverride is set). Add a caller here before it can reach the service.
+  internalCallers:
+    - podSelector:
+        app.kubernetes.io/name: iam-org-membership   # om:departments / om:plans
+    - podSelector:
+        app.kubernetes.io/name: group-mapping        # gm:departments
+    - podSelector:
+        app.kubernetes.io/name: iam-audit-log        # plans.audit_query_window_days
   additionalIngressRules: []
   additionalEgressRules: []
   # Egress to Audit Log's API, opened only when env.AUDIT_LOG_BASE_URL is

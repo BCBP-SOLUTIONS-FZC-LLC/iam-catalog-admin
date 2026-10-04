@@ -69,14 +69,14 @@ func (c *Cache) Get(ctx context.Context, key string) ([]byte, error) {
 	val, err := c.client.Get(ctx, key).Bytes()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
-			metrics.CacheMisses.WithLabelValues(key).Inc()
+			metrics.IncCacheMiss(key)
 			return nil, nil
 		}
 		// A real outage/timeout, not a miss — left out of the hit-ratio
 		// metric; Health() is the signal for Valkey being down.
 		return nil, err
 	}
-	metrics.CacheHits.WithLabelValues(key).Inc()
+	metrics.IncCacheHit(key)
 	return val, nil
 }
 

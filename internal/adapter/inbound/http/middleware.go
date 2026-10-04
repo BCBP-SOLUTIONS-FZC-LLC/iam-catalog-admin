@@ -8,11 +8,11 @@ package http
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
@@ -141,6 +141,12 @@ func RequireOperatorRole() gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusForbidden, er)
 			return
 		}
+		if rc.UserID == uuid.Nil {
+			er := newErrorResponse(c, "insufficient_role", serviceIdentityOnOperatorRoute)
+			er.Status = http.StatusForbidden
+			c.AbortWithStatusJSON(http.StatusForbidden, er)
+			return
+		}
 		c.Next()
 	}
 }
@@ -152,48 +158,83 @@ func NormalizeAuthErrors() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		buf := &bufferedWriter{ResponseWriter: c.Writer, buf: &bytes.Buffer{}}
 		c.Writer = buf
+		// Hand the real writer back to the outer middlewares (observability,
+		// gincommon's TimeoutMiddleware, panic recovery) however the chain
+		// exits — a panicking handler unwinds past the code after c.Next().
+		// Previously c.Writer stayed on the buffer and an empty Write always
+		// flushed a 200, so the timeout middleware's 503 was never sent.
+		defer func() { c.Writer = buf.ResponseWriter }()
 		c.Next()
-		if buf.status == http.StatusUnauthorized {
-			var raw map[string]any
-			if err := json.Unmarshal(buf.buf.Bytes(), &raw); err == nil {
-				if _, hasCode := raw["code"]; !hasCode {
-					raw["code"] = "missing_identity_headers"
-					raw["error"] = "missing_identity_headers"
-					rewritten, _ := json.Marshal(raw)
-					buf.ResponseWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
-					buf.ResponseWriter.WriteHeader(http.StatusUnauthorized)
-					_, _ = buf.ResponseWriter.Write(rewritten)
-					return
-				}
+		if buf.status == 0 {
+			return // passed through (or nothing written)
+		}
+		c.Writer = buf.ResponseWriter
+		body := buf.buf.Bytes()
+		var raw map[string]any
+		if err := json.Unmarshal(body, &raw); err == nil {
+			if _, hasCode := raw["code"]; !hasCode {
+				raw["code"] = "missing_identity_headers"
+				raw["error"] = "missing_identity_headers"
+				body, _ = json.Marshal(raw)
+				buf.ResponseWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
 			}
 		}
-		if buf.status != 0 {
-			buf.ResponseWriter.WriteHeader(buf.status)
+		buf.ResponseWriter.WriteHeader(buf.status)
+		if len(body) > 0 {
+			_, _ = buf.ResponseWriter.Write(body)
 		}
-		_, _ = buf.ResponseWriter.Write(buf.buf.Bytes())
 	}
 }
 
+// bufferedWriter holds back a 401 so NormalizeAuthErrors can rewrite it;
+// every other status is written through to the embedded writer as it comes.
+// Same semantics as iam-org-membership's bufferedWriter.
 type bufferedWriter struct {
 	gin.ResponseWriter
-	buf    *bytes.Buffer
-	status int
+	buf         *bytes.Buffer
+	status      int  // buffered status (401 only)
+	passthrough bool // another status was set: write straight through
 }
 
-func (w *bufferedWriter) WriteHeader(code int) { w.status = code }
+func (w *bufferedWriter) WriteHeader(code int) {
+	if w.passthrough {
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if code == http.StatusUnauthorized {
+		w.status = code
+		return
+	}
+	w.passthrough = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
 func (w *bufferedWriter) Write(b []byte) (int, error) {
+	if w.passthrough {
+		return w.ResponseWriter.Write(b)
+	}
 	if w.status == 0 {
-		w.status = http.StatusOK
+		// Write without a status: an implicit 200, never a 401.
+		w.passthrough = true
+		return w.ResponseWriter.Write(b)
 	}
 	return w.buf.Write(b)
 }
+
 func (w *bufferedWriter) Status() int {
-	if w.status == 0 {
+	if w.passthrough || w.status == 0 {
 		return w.ResponseWriter.Status()
 	}
 	return w.status
 }
-func (w *bufferedWriter) Written() bool { return w.buf.Len() > 0 || w.status != 0 }
+
+func (w *bufferedWriter) Written() bool {
+	if w.passthrough {
+		return w.ResponseWriter.Written()
+	}
+	return w.buf.Len() > 0 || w.status != 0
+}
+
 func (w *bufferedWriter) WriteString(s string) (int, error) {
 	return w.Write([]byte(s))
 }
@@ -203,6 +244,9 @@ func (w *bufferedWriter) WriteString(s string) (int, error) {
 // unchanged from iam-org-membership's middleware.go, trimmed to this
 // service's smaller error catalogue.
 func HandleError(c *gin.Context, err error) {
+	if leaveToRequestContext(c, err) {
+		return
+	}
 	// Detect oversized body from chunked requests that bypass the
 	// Content-Length pre-check in the router middleware (LLD §17,
 	// request_entity_too_large row).
@@ -229,7 +273,8 @@ func HandleError(c *gin.Context, err error) {
 	// 503 db_unavailable per LLD §17 without importing pgconn: classes
 	// 08/53 via pgcommon helpers, 57/58 via the SQLSTATE text pgconn
 	// puts in Error().
-	if pgcommon.IsConnectionException(err) || pgcommon.IsInsufficientResources(err) || isOperatorOrSystemErrorSQLState(err) {
+	if pgcommon.IsConnectionException(err) || pgcommon.IsInsufficientResources(err) || isOperatorOrSystemErrorSQLState(err) ||
+		pgcommon.IsLockNotAvailable(err) {
 		er := newErrorResponse(c, domain.ErrDBUnavailable.Error(), "database unavailable")
 		er.Status = http.StatusServiceUnavailable
 		c.AbortWithStatusJSON(http.StatusServiceUnavailable, er)
@@ -250,17 +295,45 @@ func HandleError(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(http.StatusInternalServerError, er)
 }
 
-// isOperatorOrSystemErrorSQLState reports whether err is a Postgres error
-// in SQLSTATE class 57 (operator_intervention) or 58 (system_error).
-// pgcommon v1.3.0 has no dedicated helper for these two, so we match the
-// "(SQLSTATE 57…)" / "(SQLSTATE 58…)" text pgconn puts in Error() instead
-// of type-asserting *pgconn.PgError (inbound HTTP must not import pgconn).
-func isOperatorOrSystemErrorSQLState(err error) bool {
-	if !pgcommon.IsPgError(err) {
+// clientClosedRequest is the de-facto status (nginx's 499) recorded when the
+// client went away before a response; nothing reads the body.
+const clientClosedRequest = 499
+
+// leaveToRequestContext handles errors caused by the request's own context
+// ending, which this handler must not report as its own failure:
+//
+//   - The request deadline expired (gincommon's Config.RequestTimeout): abort
+//     without writing, so gincommon's timeout middleware writes its 503 and
+//     counts it on platform_http_request_timeouts_total. Writing a response
+//     here (previously a 500 internal_error) would mark it started and the
+//     library would skip both.
+//   - The client disconnected: record 499 instead of a misleading 5xx.
+//
+// It only applies when the request context itself is done. Ported from
+// iam-org-membership's middleware.go.
+func leaveToRequestContext(c *gin.Context, err error) bool {
+	if c.Request == nil {
 		return false
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "SQLSTATE 57") || strings.Contains(msg, "SQLSTATE 58")
+	switch ctxErr := c.Request.Context().Err(); {
+	case ctxErr == nil:
+		return false
+	case errors.Is(ctxErr, context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded):
+		c.Abort()
+		return true
+	case errors.Is(ctxErr, context.Canceled) && errors.Is(err, context.Canceled):
+		c.AbortWithStatus(clientClosedRequest)
+		return true
+	}
+	return false
+}
+
+// isOperatorOrSystemErrorSQLState reports whether err is a Postgres error
+// in SQLSTATE class 57 (operator_intervention, including 57014
+// query_canceled) or 58 (system_error), via pgcommon's structured helpers —
+// inbound HTTP never imports pgconn.
+func isOperatorOrSystemErrorSQLState(err error) bool {
+	return pgcommon.IsOperatorIntervention(err) || pgcommon.IsQueryCanceled(err) || pgcommon.IsSystemError(err)
 }
 
 func errorResponseWithDetails(er ErrorResponse, details map[string]any) map[string]any {
@@ -346,8 +419,17 @@ func requireOperator(c *gin.Context) error {
 	if !rc.IsOperator() {
 		return domain.NewError(domain.ErrInsufficientRole, "platform_operator required")
 	}
+	if rc.UserID == uuid.Nil {
+		return domain.NewError(domain.ErrInsufficientRole, serviceIdentityOnOperatorRoute)
+	}
 	return nil
 }
+
+// serviceIdentityOnOperatorRoute rejects the iam-system service identity
+// (x-user-id: iam-system, mapped to uuid.Nil by IdentityBridgeMiddleware) on
+// operator routes. It exists for the mesh-internal CAT-I1/CAT-I2 reads only;
+// on a write it would also leave an audit entry with no attributable actor.
+const serviceIdentityOnOperatorRoute = "operator routes require a user identity; the iam-system service identity is for internal reads only"
 
 // requireSystem is the defense-in-depth gate re-checked inside every
 // /internal/* handler, mirroring requireOperator's pattern.

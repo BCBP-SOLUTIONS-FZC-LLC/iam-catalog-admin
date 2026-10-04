@@ -2,7 +2,7 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-catalog-admin`.
 
-`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.6) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.42, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, the audit drainer that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
+`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.6) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.46, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, the audit drainer that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
 
 **Does not own:** the audit trail itself (the Audit Log Service is the system of record; this service only buffers entries in `pending_audit_entries` until delivered); the per-tenant feature-flag override delta (`tenants.feature_flags` — stays on Core's own `tenants` row; this service supplies only the baseline `plans.feature_set`, and Core merges the two at I-8 read time); pricing/billing (Billing Service); usage metering against the entitlement ceilings this service defines (Usage & Metering Service); I-8 hot-path entitlement resolution (AuthZ Enrichment, via Core — this service has no relationship with AuthZ Enrichment at all, direct or indirect); tenant-facing department/plan *management* (`GET /api/v1/tenants/:id/departments` stays in Core); credentials, MFA, JWT issuance (Keycloak, via Realm Provisioner).
 
@@ -153,7 +153,10 @@ identity headers (`x-user-id`/`x-tenant-id`/`x-tenant-roles`, no JWT parsing in 
 `middleware.go`), an `IdentityBridgeMiddleware` role parse, and a route-group role gate
 (`RequireOperatorRole`/`RequireSystemRole` where applicable) plus an in-handler defense-in-depth
 re-check. `/api/v1/internal/*` additionally requires the `iam-system` role and is reachable only
-over the mesh (NetworkPolicy).
+over the mesh: the NetworkPolicy admits the API port from the gateway namespace and the named
+callers in `networkPolicy.internalCallers` only. Operator routes refuse the `iam-system` service
+identity. The 30 s request deadline runs innermost in gincommon's observability stack
+(`GinConfig.RequestTimeout`), so a timeout is answered — and recorded — as a 503.
 
 The flow below is CAT-I1, the read this service's two real consumers (Core Org & Membership,
 Group Mapping Service) depend on to populate their own local caches — the closest thing this
@@ -234,7 +237,11 @@ department write then publishes its best-effort `DepartmentCatalogChanged` hint 
 outbox flow" below). The diagram is CAT-2; CAT-1 (`Insert`, no pre-image) and CAT-5
 (`PlanRepository.Update`, no SNS hint) follow the same shape. Unlike `iam-org-membership`, a write here never opens more than one
 transaction, and nothing after the commit can fail it: audit delivery to Audit Log happens later,
-in the background (see "Audit delivery" below).
+in the background (see "Audit delivery" below). Inputs are validated before the transaction:
+department `code` against `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, `name`/`display_name` trimmed and
+limited to 200 characters with no control characters. After the commit, the `cat:*` key is deleted
+twice (immediately and 2 s later), and the `DepartmentCatalogChanged` publish runs detached from
+the request's cancellation and capped at 3 s, logged on failure.
 
 > Source: [`docs/architecture/mermaid/write-flow.mmd`](docs/architecture/mermaid/write-flow.mmd)
 
@@ -268,7 +275,8 @@ sequenceDiagram
     R->>DB: COMMIT
     R-->>S: *domain.Department, error
     S->>C: DEL cat:departments (invalidate, on success)
-    S-)SNS: DepartmentCatalogChanged (on success, best-effort)
+    S-)SNS: DepartmentCatalogChanged (on success, best-effort, capped at 3 s)
+    Note over S,C: 2 s later: DEL cat:departments again (delayed double delete)
     S-->>H: *domain.Department, error
     H-->>Op: 200 + body, or mapped error status
 ```
@@ -413,6 +421,12 @@ flowchart TD
     end
 ```
 
+**Invalidation is a delayed double delete.** A write deletes its `cat:*` key after the commit and
+again 2 s later (`internal/core/service/cache_invalidation.go`). Otherwise a read that loaded the
+catalog just before the commit could re-`SET` the old copy just after the first delete and serve
+it for the full 60 s TTL — after the event had already told consumers to reload. Failed deletes are
+logged; the TTL stays the backstop.
+
 Full key/TTL/invalidation table: `CACHE_DESIGN.md`. The short version: this service's own cache
 (`cat:*`, 60s) exists only to shield its own Postgres from `GET /departments` traffic; it is never
 the reason a write becomes visible or invisible. The two-tier consumer-side pattern
@@ -474,7 +488,9 @@ rename/retire) write. It consumes zero events.
 
 The notification is published via `platform-events.Publisher` (backed by `events.NewSNSPublisher`)
 after the DB write commits, inside `DepartmentService.notify()` →
-`SNSEventNotifier.NotifyDepartmentChanged()`. A publish error is logged and discarded; it never
+`SNSEventNotifier.NotifyDepartmentChanged()`. The publish runs on a context detached from the
+request's cancellation and capped at 3 s, so a client disconnect cannot drop it and a hung SNS call
+cannot hold the response. A publish error is logged (by the service and by the publisher) and never
 causes the originating CAT-1/CAT-2 response to fail. This is an **advisory cache-invalidation
 hint**, not a durable lifecycle event:
 
@@ -519,6 +535,8 @@ sns_notifier.go` for the implementation.
 
 ## Observability stack
 
+How this service implements the Enterprise Platform Observability Standard (identity, tiers, CI checks, SLOs), the generated metric inventory, renamed metric names and the alert runbooks are in [`docs/observability/`](docs/observability/README.md).
+
 Two observability concerns run per request: Prometheus metrics (synchronous, in-process) and
 OpenTelemetry spans (async, OTLP export, gated on `OTEL_EXPORTER_OTLP_ENDPOINT`).
 `gincommon.ObservabilityMiddlewares` and `catmetrics.Register()` are wired once in
@@ -544,12 +562,14 @@ pg collectors together.
   (`gincommon.Config.Domain = "iam"`); the earlier `catalog_admin_*` names were removed with no
   compatibility period (never deployed).
   Audit delivery adds `iam_catalog_admin_audit_delivery_total{outcome}`
-  (`delivered`/`rejected`/`retry`), the `iam_catalog_admin_pending_audit_entries{status}`
+  (`success` delivered / `failure` rejected / `error` retried), the `iam_catalog_admin_pending_audit_entries{status}`
   backlog gauge (reported even while delivery is disabled) and the
   `iam_catalog_admin_audit_delivery_enabled` gauge, all recorded by the drainer loop.
-- **Tracing** — OTel via `gincommon.InitTracingFromEnv()` (always installed; OTLP export is a
-  no-op until `OTEL_EXPORTER_OTLP_ENDPOINT` is set), plus a `db.query` span per query via
-  `NewOTelTracer`, and an `otelhttp` client span per AL-5 delivery.
+- **Tracing** — OTel via `gincommon.InitTracingWithConfig` (always installed, with the same
+  service/version/domain/environment identity as metrics; OTLP export is a no-op until
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and `OTEL_TRACES_EXPORTER=none` turns it off), plus a
+  `db.query` span per query via `gincommon.NewSpanTracer`, and an `otelhttp` client span per AL-5
+  delivery.
 - **Logs** — structured (Zap), via `platform-gincommon/pkg/logger`.
 - **Dashboards** — `deploy/monitoring/dashboards/catalog-admin-requests-writes.json` (request
   rate/latency per route, `cat:departments`/`cat:plans` cache hit ratio, optimistic-lock-conflict
@@ -621,8 +641,9 @@ retry-storm or a tooling bug, not expected contention (LLD §9.1).
 - **CAT-FAIL-1** — Cache is advisory; Postgres is the source of truth. A cache miss or Valkey
   outage falls through, never to a wrong answer.
 - **CAT-FAIL-4** — No transactional *event* outbox, no SQS consumer. `DepartmentCatalogChanged` is
-  published best-effort via `platform-events.Publisher` after the DB commit; a publish failure is
-  logged and discarded (cache TTL is the correctness backstop — CAT-D7). The one durable-delivery
+  published best-effort via `platform-events.Publisher` after the DB commit, capped at 3 s; a
+  publish failure is logged and the write still succeeds (cache TTL is the correctness backstop —
+  CAT-D7). The one durable-delivery
   path is `pending_audit_entries` → AL-5: a crash mid-delivery re-delivers the row once its claim
   lease lapses, and the stable idempotency key makes that harmless.
 - **`/readyz` fails on a Valkey-only outage** (CAT-D11) even though the cache is otherwise
@@ -684,11 +705,15 @@ topology on container start via Floci's ready-hook mount.
 seven. HPA: `minReplicas: 2` / `maxReplicas: 4`, CPU 70% / memory 75% (no custom RPS metric —
 checked directly against `iam-user-profile`'s own `prometheus-adapter-rule.yaml` and found this
 service's read-heavy/write-rare MVP scale doesn't warrant one). PDB `minAvailable: 1`.
-`terminationGracePeriodSeconds: 45` (30s HTTP drain + 15s buffer — no outbox to drain, unlike
-`iam-org-membership`'s 75s). A writable `/tmp` `emptyDir` is mounted despite
+`terminationGracePeriodSeconds: 45` (5s `SHUTDOWN_DELAY` — the app keeps serving while the
+endpoint removal propagates, since the distroless image has no `sleep` for a `preStop` hook — then
+the 30s HTTP drain, + 10s buffer; no outbox to drain, unlike `iam-org-membership`'s 75s).
+`GOMEMLIMIT: 230MiB`, ~90% of the 256Mi limit. A writable `/tmp` `emptyDir` is mounted despite
 `readOnlyRootFilesystem: true`, since anything in the process or its dependencies that assumes a
-writable temp dir would otherwise fail at the syscall. NetworkPolicy is scoped to the ingress
-controller's namespace plus a `monitoring`-namespace `prometheus` scrape on the metrics port.
+writable temp dir would otherwise fail at the syscall. NetworkPolicy admits the API port from the ingress
+controller's namespace and the named callers in `networkPolicy.internalCallers` (org-membership,
+group-mapping, audit-log by `app.kubernetes.io/name` — not the whole namespace, since roles are
+trusted gateway headers), plus a `monitoring`-namespace `prometheus` scrape on the metrics port.
 Egress to another IAM service exists only for Audit Log (`networkPolicy.auditLogEgress`, port
 8080), rendered only when `env.AUDIT_LOG_BASE_URL` is set (the chart default, `http://iam-audit-log.iam.svc.cluster.local:8080`);
 Audit Log shares this namespace, so the peer has no `namespaceSelector` (same namespace only) and an empty `podSelector` until Audit Log's pod labels are published.
@@ -722,8 +747,10 @@ Coverage is measured over `./internal/...,./pkg/...` via `make cover-func`/`make
 across all tiers (`scripts/merge_coverage.py`, max-count strategy — a Postgres-only file
 only shows real coverage once `test/postgres`'s profile is merged with `test/unit`'s).
 `.github/scripts/coverage-gate.sh` enforces **≥ 98%**, `validate-test.yml`'s `Coverage threshold
-gate` step pins that number explicitly — last measured at 98.5% merged across all four tiers
-(`.coverage/{unit,postgres,integration,e2e}.out`).
+gate` step pins that number explicitly — last measured at 99.9% merged across all four tiers
+(`.coverage/{unit,postgres,integration,e2e}.out`, 2026-10-04). `make metrics-lint` adds
+platform-gincommon's `metricslint` on the production scrape, the metric-inventory drift check and
+the alert-runbook link check.
 
 ---
 
@@ -802,15 +829,16 @@ call on the request path (its one outbound call, Audit Log AL-5, is background-o
 
 | STRIDE | Threat | Component | Mitigation |
 |--------|--------|-----------|------------|
-| **Spoofing** | A forged caller reaches `/api/v1/internal/*` and reads the full catalog, or spoofs the `iam-system` principal | HTTP inbound (`RequireSystemRole`) | Mesh mTLS + NetworkPolicy is the primary boundary (no public route to `/internal/*`); `RequireSystemRole` plus an in-handler `requireSystem` re-check is defense-in-depth — but since the catalog is global reference data with no confidentiality requirement, the actual harm ceiling of a bypass is low compared to a tenant-scoped IAM service |
-| **Spoofing** | A gateway-injected identity header is forged to impersonate an operator | `IdentityBridgeMiddleware` / `RequireOperatorRole` | The gateway strips client-supplied identity headers before mesh entry; this service validates header shape and role membership but does not itself re-authenticate — a compromised gateway is out of this service's blast-radius control, consistent with the platform-wide mesh-mTLS model |
+| **Spoofing** | A forged caller reaches `/api/v1/internal/*` and reads the full catalog, or spoofs the `iam-system` principal | HTTP inbound (`RequireSystemRole`) | Mesh mTLS + NetworkPolicy is the primary boundary (no public route to `/internal/*`; the API port admits only the gateway namespace and the named callers in `networkPolicy.internalCallers`, not every pod in the namespace); `RequireSystemRole` plus an in-handler `requireSystem` re-check is defense-in-depth — but since the catalog is global reference data with no confidentiality requirement, the actual harm ceiling of a bypass is low compared to a tenant-scoped IAM service |
+| **Spoofing** | A gateway-injected identity header is forged to impersonate an operator | `IdentityBridgeMiddleware` / `RequireOperatorRole` | The gateway strips client-supplied identity headers before mesh entry, and the NetworkPolicy limits which in-cluster pods can send them at all; operator routes refuse the `iam-system` service identity, so a write can never be audited without an actor. This service validates header shape and role membership but does not itself re-authenticate — a compromised gateway is out of this service's blast-radius control, consistent with the platform-wide mesh-mTLS model |
 | **Tampering** | A write updates a row concurrently with another, silently discarding one change | `record_version` optimistic locking | `UPDATE ... WHERE record_version=$N` returns 0 rows on a stale write → `409 optimistic_lock_conflict`, never a silent last-write-wins |
 | **Tampering** | A system department's `code`/`name`/lifecycle state is mutated outside its immutability contract | DB triggers + service-layer checks | `prevent_department_code_change`/`prevent_system_department_name_change` triggers plus `chk_system_department_active` CHECK are DB-level backstops for the same rule the handler already enforces at the request-shape level (raw-JSON pre-check on `code`/`is_system`) |
 | **Repudiation** | An operator write with no auditable actor | CAT-1/CAT-2/CAT-5 writes | Every CAT-1/CAT-2/CAT-5 write enqueues an audit entry (actor, IP, user agent, trace ID, before/after diff) in its own transaction, delivered to the Audit Log Service's AL-5 ingest by the background drainer (CAT-D14, CAT-Q7 resolved) — a committed write can't lose its entry, and a permanently rejected one raises `IAMCatalogAdminAuditEntriesRejected`. Structured request logging (`gincommon.ObservabilityMiddlewares`, `trace_id`/`request_id`/the operator's `sub`) remains alongside it |
 | **Information Disclosure** | Cache poisoning — a compromised `cat:departments`/`cat:plans` entry serves fabricated data | Valkey (`cat:*`) | Advisory-only (CAT-FAIL-1): every consumer already treats this service's data as a cached snapshot bounded by TTL, and a fabricated cache entry here would propagate no further than any other stale-data scenario this service's design already tolerates |
 | **Information Disclosure** | Neither catalog table holds PII, so there is no cross-tenant or cross-user leakage surface there | N/A / `pending_audit_entries` | Confirmed structurally: neither `departments` nor `plans` carries a `tenant_id` or a `user_id` column. The one exception is transient: an undelivered `pending_audit_entries` row carries the operator's user ID, IP and user agent (LLD §15.1), deleted once Audit Log accepts it |
 | **Denial of Service** | A caller floods CAT-1/CAT-2/CAT-5 writes | `RequireOperatorRole` + the platform's rate limiting upstream | Writes are operator-only and rare by design; a sustained nonzero `iam_catalog_admin_optimistic_lock_conflicts_total` rate is itself the early-warning signal for this pattern (LLD §9.1) |
-| **Denial of Service** | A slow/hung query holds a pool connection for the full HTTP deadline | `PG_STATEMENT_TIMEOUT` | Server-side `statement_timeout` releases the connection regardless of client behavior |
+| **Denial of Service** | A slow/hung query holds a pool connection for the full HTTP deadline | `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | pgcommon applies both with `SET LOCAL` on every transaction (PgBouncer-safe); a timeout releases the connection and answers `503 db_unavailable` |
+| **Denial of Service** | A hung SNS publish holds every department write | `notify` (`eventPublishTimeout`) | The publish is capped at 3 s after the commit; a failure is logged and the write still succeeds |
 | **Denial of Service** | A sustained Valkey outage silently amplifies load onto Postgres with no external signal | `/readyz` checks Valkey independently (CAT-D11) | `/readyz` fails fast on a Valkey-only outage, pulling the pod from rotation before every cache miss compounds DB load platform-wide — an explicit, documented trade-off against the "cache is advisory" framing elsewhere |
 | **Elevation of Privilege** | An authenticated caller without the `platform_operator` role reaches a write endpoint | `RequireOperatorRole` + in-handler `requireOperator` re-check | Every write route is gated twice — at the route-group middleware level and again inside the handler — so a route registered under the wrong group would still be caught by the second check |
 
@@ -882,6 +910,9 @@ LLD's own Decision Register (`docs/lld/iam-lld-catalog-admin-config-service.md` 
    with no query string at all — producing a malformed `...db&options=...` DSN that would have
    broken migrations at startup. Fixed to pick `?` vs `&` based on whether the DSN already has a
    query string; the exact untested failure case now has a dedicated regression test.
+   **Superseded (LLD v1.46):** `ApplyStatementTimeout` was removed altogether. platform-pgcommon v2
+   applies `PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT` itself with `SET LOCAL` per transaction, so the
+   DSN carries no timeout and migrations are no longer capped by it.
 5. **Two dead-code removals found the same review pass.** `DepartmentRepository.FindByCode` was
    fully implemented and tested but never called by any use case (departments are looked up by ID,
    never by code, in every real endpoint) — deleted from the port, the adapter, and every fake.
@@ -913,7 +944,8 @@ lifecycle").
 | [`.claude/operations.md`](.claude/operations.md) | Security, observability, configuration, CI/CD |
 | [`.claude/development-guide.md`](.claude/development-guide.md) | Design decisions, extending, workflow, troubleshooting, error codes |
 | [`docs/architecture/README.md`](docs/architecture/README.md) | Standalone Mermaid diagram set index (the `.mmd` files embedded above) |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.42) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.46) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
+| [`docs/observability/`](docs/observability/README.md) | Observability Standard implementation (identity, tiers, CI checks, SLOs), generated metric inventory, renamed metrics, one runbook per alert |
 | [`README.md`](README.md) | API overview, local dev, environment variables |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |
 

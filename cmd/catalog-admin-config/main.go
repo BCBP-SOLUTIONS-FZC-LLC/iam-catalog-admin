@@ -24,7 +24,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/glue"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/api"
 	_ "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/docs/swagger"
@@ -45,6 +44,11 @@ import (
 
 // buildVersion is injected by -ldflags at build time (see Dockerfile / Makefile).
 var buildVersion = "dev"
+
+// defaultShutdownDelay is how long the server keeps serving after SIGTERM
+// before draining (SHUTDOWN_DELAY). It plus the 30 s HTTP drain must stay
+// under the pod's terminationGracePeriodSeconds (45).
+const defaultShutdownDelay = 5 * time.Second
 
 func main() {
 	// Trimmed and lowercased exactly as platform-gincommon / -pgcommon /
@@ -68,21 +72,6 @@ func main() {
 	httpadapter.SetLogger(log)
 	valkeyadapter.SetLogger(log)
 
-	// ── 2. Tracing — always install gincommon's TracerProvider so in-process
-	// spans get valid trace IDs even when OTEL_EXPORTER_OTLP_ENDPOINT is unset
-	// (dev). ObservabilityMiddlewares' EnsureInitTelemetry is then a no-op.
-	// Matches iam-org-membership / iam-realm-provisioner: export is a no-op
-	// until a collector is configured; the provider itself is never gated.
-	//
-	// Gap-13 verified CLOSED: iam-org-membership's catalogadmin HTTP client
-	// uses httpx.NewClient which wraps otelhttp.NewTransport — the W3C
-	// traceparent header is injected automatically on every outbound call.
-	// This service receives it here via gincommon.ObservabilityMiddlewares
-	// (which includes the OTel server-side trace extraction middleware),
-	// so the full org_membership → catalog-admin trace chain is intact.
-	// No code change was required; this comment confirms the verification.
-	shutdownTracing := gincommon.InitTracingFromEnv()
-
 	cfg := gincommon.Config{
 		Logger:       log,
 		ServiceName:  envOr("APP_NAME", "iam-catalog-admin"),
@@ -92,7 +81,38 @@ func main() {
 		// is also set in the Helm values / compose / .env-example.
 		Domain:      envOr("OBSERVABILITY_DOMAIN", "iam"),
 		Environment: appEnv,
+		// RequestTimeout appends gincommon's TimeoutMiddleware as the
+		// innermost observability handler, so metrics, the access log and
+		// the server span record the same 503 the client receives (NewRouter
+		// also defaults it). Matches iam-org-membership.
+		RequestTimeout: httpadapter.DefaultRequestTimeout,
 	}
+
+	// ── 2. Tracing — always install gincommon's TracerProvider so in-process
+	// spans get valid trace IDs even when OTEL_EXPORTER_OTLP_ENDPOINT is unset
+	// (dev), with the SAME identity as metrics (service, version, domain,
+	// environment) — InitTracingFromEnv read domain/environment from the
+	// environment on its own, so traces could disagree with metrics.
+	// ObservabilityMiddlewares' EnsureInitTelemetry is then a no-op. Matches
+	// iam-org-membership's cmd/server/main.go.
+	//
+	// Gap-13 verified CLOSED: iam-org-membership's catalogadmin HTTP client
+	// uses httpx.NewClient which wraps otelhttp.NewTransport — the W3C
+	// traceparent header is injected automatically on every outbound call.
+	// This service receives it here via gincommon.ObservabilityMiddlewares
+	// (which includes the OTel server-side trace extraction middleware),
+	// so the full org_membership → catalog-admin trace chain is intact.
+	shutdownTracing, err := gincommon.InitTracingWithConfig(gincommon.TracingConfig{
+		ServiceName:  cfg.ServiceName,
+		BuildVersion: cfg.BuildVersion,
+		Domain:       cfg.Domain,
+		Environment:  cfg.Environment,
+		Logger:       log,
+	})
+	if err != nil {
+		panic("init tracing: " + err.Error())
+	}
+
 	// ObservabilityMiddlewares is gincommon's public metrics-init API. Call
 	// it here (before any collector registration) so iam_catalog_admin_* /
 	// platform_db_* / platform-events metrics land on
@@ -101,11 +121,12 @@ func main() {
 	// to the Gin engine; gincommon's metrics init is first-call-wins.
 	_ = gincommon.ObservabilityMiddlewares(cfg)
 
-	// gincommon.MetricsConstLabels() is {domain, service, environment} — the
-	// Tier 3 required labels — so every iam_catalog_admin_* collector carries
-	// exactly the identity gincommon's platform_http_* series do.
+	// Built with gincommon's Tier 3 constructors, which carry
+	// gincommon.MetricsConstLabels() ({domain, service, environment}) — exactly
+	// the identity gincommon's platform_http_* series do — and reject a name
+	// or label that breaks the standard at startup.
+	catmetrics.Register(gincommon.MetricsRegisterer())
 	constLabels := gincommon.MetricsConstLabels()
-	catmetrics.Register(gincommon.MetricsRegisterer(), constLabels)
 
 	// pgcommon and platform-events inject the same identity themselves, so
 	// they get the plain MetricsRegisterer (never gincommon.LabeledRegisterer).
@@ -144,11 +165,9 @@ func main() {
 	for _, w := range pgWarnings {
 		log.Warn("postgres config warning", map[string]interface{}{"key": w.Key, "reason": w.Reason})
 	}
-	// DSNFromEnv (not a bare ApplyStatementTimeout(pgCfg.DSN)) so
-	// PG_STATEMENT_TIMEOUT is skipped when DATABASE_URL is set verbatim —
-	// it may have no `?` query string for ApplyStatementTimeout to safely
-	// append onto.
-	pgCfg.DSN = pgadapter.DSNFromEnv()
+	// pgCfg carries PG_STATEMENT_TIMEOUT / PG_LOCK_TIMEOUT as
+	// StatementTimeout / LockTimeout: pgcommon applies them with SET LOCAL on
+	// every transaction (PgBouncer-safe), so nothing is appended to the DSN.
 	validatePostgresConfig(appEnv, pgCfg.DSN, pgWarnings)
 
 	// pgcommon.Config.Logger (pgcommon v1.2.0+, pkg/domain.Logger) routes the
@@ -158,10 +177,9 @@ func main() {
 	// could not be implemented from outside the module at all.
 	pgCfg.Logger = pgadapter.NewDomainLogger(log)
 	// db.query spans export through the TracerProvider
-	// gincommon.InitTracingFromEnv installed above — same OTLP pipeline as
-	// HTTP spans from ObservabilityMiddlewares. Matches
-	// iam-org-membership / iam-realm-provisioner.
-	pgCfg.Tracer = pgadapter.NewOTelTracer(cfg.ServiceName)
+	// gincommon.InitTracingWithConfig installed above — same OTLP pipeline as
+	// HTTP spans from ObservabilityMiddlewares. Matches iam-org-membership.
+	pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)
 
 	migrationDSN := pgadapter.MigrationDSNFromEnv()
 
@@ -231,7 +249,7 @@ func main() {
 		if codecErr != nil {
 			panic(fmt.Sprintf("event codec: %v", codecErr))
 		}
-		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(topicARN, codec)
+		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(topicARN, codec, log)
 		if snsErr != nil {
 			log.Warn("SNS event notifier init failed, falling back to noop", map[string]interface{}{
 				"error":     snsErr.Error(),
@@ -301,7 +319,10 @@ func main() {
 	// API surface. Mirrors iam-org-membership's/iam-tender-acl's/
 	// iam-user-profile's identical split.
 	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", promhttp.Handler())
+	// gincommon.MetricsHandler serves exactly MetricsRegisterer's registry
+	// (HTTP + iam_catalog_admin_* + platform_db_* + platform-events), and a
+	// collector failing mid-scrape does not blank the page.
+	metricsMux.Handle("/metrics", gincommon.MetricsHandler())
 	metricsServer := &http.Server{
 		Addr:              ":" + envOr("METRICS_PORT", "9090"),
 		Handler:           metricsMux,
@@ -346,7 +367,15 @@ func main() {
 	}()
 
 	<-quit
-	log.Info("shutdown signal received — draining", nil)
+	// Keep serving for SHUTDOWN_DELAY (default 5s) before closing the
+	// listener: Kubernetes removes a terminating pod from its Endpoints at
+	// the same time as it sends SIGTERM, and kube-proxy / the gateway take a
+	// moment to stop routing to it. Closing at once would reset requests
+	// still arriving in that window. Done here rather than as a preStop
+	// sleep because the distroless image has no sleep binary.
+	delay := envDuration(log, "SHUTDOWN_DELAY", defaultShutdownDelay)
+	log.Info("shutdown signal received — waiting for endpoint removal, then draining", map[string]interface{}{"delay": delay.String()})
+	time.Sleep(delay)
 
 	// Order: (1) HTTP Shutdown — stop accepting new requests, drain
 	// in-flight; (2) metrics server Shutdown; (3) cancelBackground;

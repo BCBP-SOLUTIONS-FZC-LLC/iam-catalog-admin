@@ -95,13 +95,13 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	// this harness can never drift from the production route table
 	// (LLD §5, §10).
 	gin.SetMode(gin.TestMode)
-	cfg := gincommon.Config{ServiceName: "iam-catalog-admin-e2e", Domain: "iam", Environment: "test"}
+	cfg := gincommon.Config{ServiceName: "iam-catalog-admin", Domain: "iam", Environment: "test"}
 	// Prime gincommon's metrics-init API the same way main.go does, before
 	// Register, so iam_catalog_admin_* collectors land on MetricsRegisterer
 	// with matching {domain, service, environment} labels. NewRouter
 	// re-applies the same middleware slice; metrics init is first-call-wins.
 	_ = gincommon.ObservabilityMiddlewares(cfg)
-	catmetrics.Register(gincommon.MetricsRegisterer(), gincommon.MetricsConstLabels())
+	catmetrics.Register(gincommon.MetricsRegisterer())
 
 	router := httpadapter.NewRouter(httpadapter.RouterConfig{
 		GinConfig: cfg,
@@ -164,7 +164,7 @@ func setupE2EDB(t *testing.T, ctx context.Context) (*pgcommon.Pool, *dbseed.Pool
 	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{
 		DSN:      dsn,
 		MaxConns: 10,
-		Tracer:   pgadapter.NewOTelTracer("iam-catalog-admin-e2e"),
+		Tracer:   gincommon.NewSpanTracer("iam-catalog-admin-e2e"),
 	})
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)

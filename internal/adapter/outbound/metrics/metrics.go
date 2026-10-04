@@ -8,8 +8,11 @@
 // LLD §11.2 metrics — exact status code and a real bucketed histogram, not
 // status_class/generic le buckets.
 //
-// Required labels (domain, service, environment) are injected as ConstLabels via
-// Register so instrumentation code cannot omit or misspell them. The domain label
+// Every collector is built with platform-gincommon's Tier 3 constructors
+// (NewCounterVec / NewGaugeVec / NewGauge / NewHistogramVec), as in
+// iam-org-membership: the required labels (domain, service, environment) are
+// injected as ConstLabels by gincommon, so instrumentation code cannot omit or
+// misspell them, and naming/label rules are enforced at startup. The domain label
 // ("iam") enables cross-domain PromQL filtering even for Tier 3 metrics whose
 // domain is also encoded in the metric name prefix.
 //
@@ -22,6 +25,8 @@ import (
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 )
 
 var (
@@ -56,8 +61,10 @@ var (
 	// Bucket boundaries land exactly on §11.1's SLO thresholds (15ms/30ms/40ms/
 	// 100ms) so burn-rate `le` selectors are exact, not interpolated.
 	RequestDuration *prometheus.HistogramVec
-	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome
-	// (delivered|rejected|retry), LLD §7.6.1/§11.2.
+	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome, LLD
+	// §7.6.1/§11.2. outcome is a registry-controlled label, so its values are
+	// the registry's fixed set: AuditOutcomeDelivered (success),
+	// AuditOutcomeRejected (failure) and AuditOutcomeRetry (error).
 	AuditDeliveryTotal *prometheus.CounterVec
 	// AuditEntries is the pending_audit_entries row count by status
 	// (pending|failed), refreshed by the drainer every tick. A growing
@@ -72,120 +79,93 @@ var (
 	AuditDeliveryEnabled prometheus.Gauge
 )
 
-// build (re)creates every collector above with constLabels applied and assigns
-// them to the package vars. Called at package init with no labels (so code and
-// tests that reference these vars work before Register runs) and again from
-// Register with the production {domain, service, environment} labels — the
-// second build wins because Register always runs before the metrics are scraped
-// or incremented in the real binary.
-func build(constLabels prometheus.Labels) {
-	CacheHits = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_cache_hits_total",
-			Help:        "Cache hits against this service's own cat:* keys, labelled by key.",
-			ConstLabels: constLabels,
-		},
-		[]string{"key"},
-	)
-	CacheMisses = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_cache_misses_total",
-			Help:        "Cache misses against this service's own cat:* keys, labelled by key.",
-			ConstLabels: constLabels,
-		},
-		[]string{"key"},
-	)
-	WritesTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_writes_total",
-			Help:        "Departments/plans inserts and updates, labelled by table and op.",
-			ConstLabels: constLabels,
-		},
-		[]string{"table", "op"},
-	)
-	OptimisticLockConflicts = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_optimistic_lock_conflicts_total",
-			Help:        "CAT-2/CAT-5 409 optimistic_lock_conflict occurrences, labelled by table.",
-			ConstLabels: constLabels,
-		},
-		[]string{"table"},
-	)
-	RequestsTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_requests_total",
-			Help:        "CAT-1 through CAT-I2 terminal outcomes, labelled by route and exact HTTP status code.",
-			ConstLabels: constLabels,
-		},
-		[]string{"route", "status"},
-	)
-	RequestDuration = prometheus.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:        "iam_catalog_admin_request_duration_seconds",
-			Help:        "CAT-1 through CAT-I2 request latency in seconds, labelled by route. Feeds the §11.1 SLOs.",
-			Buckets:     []float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
-			ConstLabels: constLabels,
-		},
-		[]string{"route"},
-	)
+// AuditDeliveryTotal outcome values, from the observability registry's
+// fixed `outcome` vocabulary (success | failure | error).
+const (
+	// AuditOutcomeDelivered: AL-5 accepted the entry (201/200); row deleted.
+	AuditOutcomeDelivered = "success"
+	// AuditOutcomeRejected: AL-5 rejected it with a non-retryable 4xx; row
+	// parked failed.
+	AuditOutcomeRejected = "failure"
+	// AuditOutcomeRetry: transport error, 429 or 5xx; row retried with backoff.
+	AuditOutcomeRetry = "error"
+)
 
-	AuditDeliveryTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_audit_delivery_total",
-			Help:        "AL-5 audit-entry delivery attempts, labelled by outcome (delivered|rejected|retry).",
-			ConstLabels: constLabels,
-		},
-		[]string{"outcome"},
-	)
-	AuditEntries = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name:        "iam_catalog_admin_pending_audit_entries",
-			Help:        "pending_audit_entries rows awaiting AL-5 delivery, labelled by status (pending|failed).",
-			ConstLabels: constLabels,
-		},
-		[]string{"status"},
-	)
-
-	AuditDeliveryEnabled = prometheus.NewGauge(
-		prometheus.GaugeOpts{
-			Name:        "iam_catalog_admin_audit_delivery_enabled",
-			Help:        "1 when AL-5 audit delivery is configured (AUDIT_LOG_BASE_URL set), 0 when entries only accumulate.",
-			ConstLabels: constLabels,
-		},
-	)
-
+// build creates every collector above on reg with gincommon's Tier 3
+// constructors and assigns them to the package vars. gincommon injects
+// MetricsConstLabels() ({domain, service, environment}) itself and rejects at
+// construction any name outside iam_catalog_admin_*, a wrong suffix (_total /
+// _seconds), a prohibited label or a centrally injected one, so the identity
+// must already be set (gincommon.ObservabilityMiddlewares). Until Register
+// runs the vars are nil and the recording helpers below are no-ops.
+func build(reg prometheus.Registerer) {
+	CacheHits = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_cache_hits_total",
+		"Cache hits against this service's own cat:* keys, labelled by key.",
+		"key"))
+	CacheMisses = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_cache_misses_total",
+		"Cache misses against this service's own cat:* keys, labelled by key.",
+		"key"))
+	WritesTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_writes_total",
+		"Departments/plans inserts and updates, labelled by table and op.",
+		"table", "op"))
+	OptimisticLockConflicts = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_optimistic_lock_conflicts_total",
+		"CAT-2/CAT-5 409 optimistic_lock_conflict occurrences, labelled by table.",
+		"table"))
+	RequestsTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_requests_total",
+		"CAT-1 through CAT-I2 terminal outcomes, labelled by route and exact HTTP status code.",
+		"route", "status"))
+	RequestDuration = must(gincommon.NewHistogramVec(reg, "iam_catalog_admin_request_duration_seconds",
+		"CAT-1 through CAT-I2 request latency in seconds, labelled by route. Feeds the §11.1 SLOs.",
+		[]float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
+		"route"))
+	AuditDeliveryTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_audit_delivery_total",
+		"AL-5 audit-entry delivery attempts by outcome: success (delivered), failure (rejected by Audit Log, parked failed), error (transient, retried).",
+		"outcome"))
+	AuditEntries = must(gincommon.NewGaugeVec(reg, "iam_catalog_admin_pending_audit_entries",
+		"pending_audit_entries rows awaiting AL-5 delivery, labelled by status (pending|failed).",
+		"status"))
+	AuditDeliveryEnabled = must(gincommon.NewGauge(reg, "iam_catalog_admin_audit_delivery_enabled",
+		"1 when AL-5 audit delivery is configured (AUDIT_LOG_BASE_URL set), 0 when entries only accumulate."))
 }
 
-func init() {
-	build(nil)
+// must returns c, or panics like MustRegister: a construction or
+// registration error is a programming error caught at startup.
+func must[C any](c C, err error) C {
+	if err != nil {
+		panic("metrics: register service collector: " + err.Error())
+	}
+	return c
 }
 
-var registerOnce sync.Once
+var (
+	registerMu   sync.Mutex
+	registerDone bool
+)
 
-// Register (re)builds this package's collectors with constLabels and installs
-// them on reg. constLabels must include at minimum "domain", "service", and
-// "environment" (Enterprise Platform Observability Standard Tier 3 required
-// labels) so that these iam_catalog_admin_* collectors carry the same base
-// labels as gincommon's own platform_http_* series. Pass
-// gincommon.MetricsRegisterer() and gincommon.MetricsConstLabels() (which is
-// exactly {domain, service, environment}).
+// Register builds this package's collectors on reg with gincommon's
+// constructors, which carry gincommon.MetricsConstLabels() ({domain, service,
+// environment}, the Tier 3 required labels), so these iam_catalog_admin_*
+// collectors carry the same identity as gincommon's own platform_http_*
+// series. Call after gincommon.ObservabilityMiddlewares (which fixes the
+// identity) with gincommon.MetricsRegisterer(); before that it is a no-op,
+// so a later call still registers.
 //
-// Idempotent via sync.Once: the first caller wins. Needed because the e2e test
+// Idempotent: the first successful call wins. Needed because the e2e test
 // suite builds a fresh RouterConfig per test via the same composition-root call
 // path — without this, the second test's call would panic with "duplicate
 // metrics collector registration attempted".
-func Register(reg prometheus.Registerer, constLabels prometheus.Labels) {
-	registerOnce.Do(func() {
-		registerOnto(reg, constLabels)
-	})
+func Register(reg prometheus.Registerer) {
+	registerMu.Lock()
+	defer registerMu.Unlock()
+	if registerDone || len(gincommon.MetricsConstLabels()) == 0 {
+		return
+	}
+	registerOnto(reg)
+	registerDone = true
 }
 
-func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
-	build(constLabels)
-	reg.MustRegister(
-		CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts,
-		RequestsTotal, RequestDuration, AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled,
-	)
+func registerOnto(reg prometheus.Registerer) {
+	build(reg)
 	// Pre-initialise known label values so dashboards show 0 rather than
 	// "no data" before the first request.
 	for _, key := range []string{"cat:departments", "cat:plans"} {
@@ -195,7 +175,7 @@ func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	for _, table := range []string{"departments", "plans"} {
 		OptimisticLockConflicts.WithLabelValues(table)
 	}
-	for _, outcome := range []string{"delivered", "rejected", "retry"} {
+	for _, outcome := range []string{AuditOutcomeDelivered, AuditOutcomeRejected, AuditOutcomeRetry} {
 		AuditDeliveryTotal.WithLabelValues(outcome)
 	}
 	for _, status := range []string{"pending", "failed"} {
@@ -204,4 +184,72 @@ func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	WritesTotal.WithLabelValues("departments", "insert")
 	WritesTotal.WithLabelValues("departments", "update")
 	WritesTotal.WithLabelValues("plans", "update")
+}
+
+// ── Recording helpers — nil-safe, so code paths and tests that run before
+// Register (or without it) record nothing instead of panicking. ──────────
+
+// IncCacheHit counts a cat:* cache hit.
+func IncCacheHit(key string) {
+	if CacheHits != nil {
+		CacheHits.WithLabelValues(key).Inc()
+	}
+}
+
+// IncCacheMiss counts a cat:* cache miss (including Valkey being down).
+func IncCacheMiss(key string) {
+	if CacheMisses != nil {
+		CacheMisses.WithLabelValues(key).Inc()
+	}
+}
+
+// IncWrite counts a departments/plans insert or update.
+func IncWrite(table, op string) {
+	if WritesTotal != nil {
+		WritesTotal.WithLabelValues(table, op).Inc()
+	}
+}
+
+// IncOptimisticLockConflict counts a CAT-2/CAT-5 409 optimistic_lock_conflict.
+func IncOptimisticLockConflict(table string) {
+	if OptimisticLockConflicts != nil {
+		OptimisticLockConflicts.WithLabelValues(table).Inc()
+	}
+}
+
+// ObserveRequest records one /api/v1 request's terminal status and latency.
+func ObserveRequest(route, status string, seconds float64) {
+	if RequestsTotal != nil {
+		RequestsTotal.WithLabelValues(route, status).Inc()
+	}
+	if RequestDuration != nil {
+		RequestDuration.WithLabelValues(route).Observe(seconds)
+	}
+}
+
+// AddAuditDelivery adds n AL-5 delivery attempts with outcome
+// (AuditOutcomeDelivered / AuditOutcomeRejected / AuditOutcomeRetry).
+func AddAuditDelivery(outcome string, n int) {
+	if AuditDeliveryTotal != nil {
+		AuditDeliveryTotal.WithLabelValues(outcome).Add(float64(n))
+	}
+}
+
+// SetPendingAuditEntries sets the pending_audit_entries row count for status.
+func SetPendingAuditEntries(status string, n int64) {
+	if AuditEntries != nil {
+		AuditEntries.WithLabelValues(status).Set(float64(n))
+	}
+}
+
+// SetAuditDeliveryEnabled reports whether AL-5 delivery is configured.
+func SetAuditDeliveryEnabled(enabled bool) {
+	if AuditDeliveryEnabled == nil {
+		return
+	}
+	if enabled {
+		AuditDeliveryEnabled.Set(1)
+		return
+	}
+	AuditDeliveryEnabled.Set(0)
 }

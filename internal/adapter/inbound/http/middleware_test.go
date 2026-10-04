@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/requestctx"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,13 +28,34 @@ func runMiddleware(mw gin.HandlerFunc, req *http.Request) *httptest.ResponseReco
 
 func TestRequireOperatorRole(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqWithRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{Roles: []string{"platform_operator"}}))
+	reqWithRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{UserID: uuid.New(), Roles: []string{"platform_operator"}}))
 	w := runMiddleware(RequireOperatorRole(), reqWithRole)
 	assert.NotEqual(t, http.StatusForbidden, w.Code)
 
-	reqNoRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{Roles: []string{"tenant_admin"}}))
+	reqNoRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{UserID: uuid.New(), Roles: []string{"tenant_admin"}}))
 	w = runMiddleware(RequireOperatorRole(), reqNoRole)
 	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+// TestRequireOperator_RejectsServiceIdentity: the iam-system service identity
+// (x-user-id: iam-system → uuid.Nil) is refused on operator routes even with
+// the platform_operator role, at both the route gate and the in-handler
+// re-check, so no write can be made — or audited — without a real actor.
+func TestRequireOperator_RejectsServiceIdentity(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	sys := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{
+		UserID: uuid.Nil, Roles: []string{"platform_operator", "iam-system"},
+	}))
+	w := runMiddleware(RequireOperatorRole(), sys)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.Contains(t, w.Body.String(), "iam-system service identity")
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = sys
+	err := requireOperator(c)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrInsufficientRole)
 }
 
 func TestRequireSystemRole(t *testing.T) {
@@ -226,7 +248,7 @@ func TestHandleError_PgErrorUnavailableSQLState(t *testing.T) {
 	// pgcommon.IsConnectionException / IsInsufficientResources /
 	// isOperatorOrSystemErrorSQLState — without importing pgconn in
 	// production middleware.go (tests construct *pgconn.PgError).
-	for _, code := range []string{"08006", "53300", "57014", "57P01", "58030"} {
+	for _, code := range []string{"08006", "53300", "57014", "57P01", "58030", "55P03"} {
 		t.Run(code, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
 			w := httptest.NewRecorder()
@@ -335,27 +357,66 @@ func TestErrorResponseWithDetails_TraceIDAndRequestIDIncluded(t *testing.T) {
 
 func TestBufferedWriter_DirectMethods(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+
+	// Write without a status is an implicit 200, never a 401: it passes
+	// straight through to the real writer instead of being buffered.
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-
-	// Fresh writer: Write() before any WriteHeader() call must default
-	// status to 200, and Written()/Status() must reflect that.
 	buf := &bufferedWriter{ResponseWriter: c.Writer, buf: &bytes.Buffer{}}
 	assert.False(t, buf.Written())
+	assert.Equal(t, c.Writer.Status(), buf.Status(), "unset status delegates to the real writer")
 	n, err := buf.Write([]byte("hi"))
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
-	assert.Equal(t, http.StatusOK, buf.status)
-	assert.Equal(t, http.StatusOK, buf.Status())
-	assert.True(t, buf.Written())
-
 	n2, err := buf.WriteString("more")
 	require.NoError(t, err)
 	assert.Equal(t, 4, n2)
-	assert.Equal(t, "himore", buf.buf.String())
+	assert.True(t, buf.passthrough)
+	assert.True(t, buf.Written())
+	assert.Equal(t, http.StatusOK, buf.Status())
+	assert.Zero(t, buf.buf.Len())
+	assert.Equal(t, "himore", w.Body.String())
 
-	// A writer that never had Write/WriteHeader called falls back to the
-	// underlying ResponseWriter's own Status()/Written() reporting.
-	buf2 := &bufferedWriter{ResponseWriter: c.Writer, buf: &bytes.Buffer{}}
-	assert.Equal(t, c.Writer.Status(), buf2.Status())
+	// A non-401 status is written through as it comes.
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	buf = &bufferedWriter{ResponseWriter: c.Writer, buf: &bytes.Buffer{}}
+	buf.WriteHeader(http.StatusServiceUnavailable)
+	buf.WriteHeader(http.StatusServiceUnavailable) // second call after passthrough
+	_, _ = buf.Write([]byte("x"))
+	assert.Equal(t, http.StatusServiceUnavailable, buf.Status())
+	assert.True(t, buf.Written())
+	assert.Equal(t, "x", w.Body.String())
+
+	// A 401 is held back for NormalizeAuthErrors to rewrite.
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	buf = &bufferedWriter{ResponseWriter: c.Writer, buf: &bytes.Buffer{}}
+	buf.WriteHeader(http.StatusUnauthorized)
+	assert.True(t, buf.Written())
+	assert.Equal(t, http.StatusUnauthorized, buf.Status())
+	_, _ = buf.Write([]byte(`{"error":"x"}`))
+	assert.Equal(t, `{"error":"x"}`, buf.buf.String())
+	assert.Zero(t, w.Body.Len())
+}
+
+// TestNormalizeAuthErrors_NoWriteLeavesResponseUnstarted: a handler that
+// aborts without writing must not have a 200 flushed on its behalf, and the
+// outer middlewares must get the real writer back.
+func TestNormalizeAuthErrors_NoWriteLeavesResponseUnstarted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, engine := gin.CreateTestContext(w)
+	var outer gin.ResponseWriter
+	engine.Use(func(c *gin.Context) {
+		outer = c.Writer
+		c.Next()
+		assert.Same(t, outer, c.Writer, "real writer handed back")
+		assert.False(t, c.Writer.Written())
+	})
+	engine.Use(NormalizeAuthErrors())
+	engine.GET("/", func(c *gin.Context) { c.Abort() })
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	engine.HandleContext(c)
+	require.NotNil(t, outer)
 }

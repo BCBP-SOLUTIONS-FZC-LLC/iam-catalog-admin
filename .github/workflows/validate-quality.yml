@@ -109,6 +109,20 @@ jobs:
             exit 1
           fi
 
+      # platform-gincommon's own metricslint: registry compliance and label
+      # vocabulary on a real scrape, legacy/unregistered names in alert rules,
+      # dashboards and runbooks, and docs/observability/metric-registry.md drift.
+      - name: Observability standard lint (metricslint)
+        env:
+          GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+          GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+        run: bash .github/scripts/metricslint.sh
+
+      # Every alert carries a runbook annotation pointing at its entry in
+      # docs/observability/runbooks.md (`--write` repairs them).
+      - name: Alert runbook links
+        run: python3 .github/scripts/check-alert-runbooks.py
+
       # Enforce digest-pinned FROM lines in the Dockerfile. Floating tags (e.g.
       # golang:1.26.5-alpine without @sha256:...) can be silently overwritten by
       # upstream maintainers, breaking supply-chain guarantees.

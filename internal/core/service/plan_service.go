@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
@@ -107,8 +106,12 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 		return nil, domain.NewError(domain.ErrNoMutableField, "at least one field must be provided").
 			WithDetails(map[string]any{"code": "no_mutable_field"})
 	}
-	if patch.DisplayName != nil && strings.TrimSpace(*patch.DisplayName) == "" {
-		return nil, domain.NewError(domain.ErrValidation, "display_name must not be empty")
+	if patch.DisplayName != nil {
+		n, err := domain.NormalizeDisplayName("display_name", *patch.DisplayName)
+		if err != nil {
+			return nil, err
+		}
+		patch.DisplayName = &n
 	}
 	if patch.WorkflowTemplateLimit != nil && *patch.WorkflowTemplateLimit != nil && **patch.WorkflowTemplateLimit < 0 {
 		return nil, domain.NewError(domain.ErrValidation, "workflow_template_limit must be >= 0")
@@ -153,8 +156,6 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 	if err != nil {
 		return nil, err
 	}
-	if s.cache != nil {
-		_ = s.cache.Delete(ctx, "cat:plans")
-	}
+	invalidateCatalogKey(ctx, s.cache, "cat:plans", s.logger)
 	return p, nil
 }

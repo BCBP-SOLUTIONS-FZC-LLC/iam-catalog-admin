@@ -25,6 +25,10 @@ import (
 // maxErrorBody bounds how much of a rejection body is read into the error.
 const maxErrorBody = 512
 
+// maxDrainBody bounds how much of a response body is discarded so the
+// connection can be reused; a larger body just closes the connection.
+const maxDrainBody = 64 << 10
+
 // Client implements port.AuditLogClient.
 type Client struct {
 	baseURL        string
@@ -78,7 +82,12 @@ func (c *Client) WriteEntry(ctx context.Context, idempotencyKey string, entry do
 	if err != nil {
 		return fmt.Errorf("auditlog: AL-5 request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		// Drain (bounded) before closing so the keep-alive connection is
+		// reused; an unread body makes net/http drop the connection.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBody))
+		_ = resp.Body.Close()
+	}()
 
 	switch {
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:

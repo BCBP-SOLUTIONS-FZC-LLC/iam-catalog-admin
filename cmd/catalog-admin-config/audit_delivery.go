@@ -52,7 +52,7 @@ func startAuditDelivery(ctx context.Context, pool *pgcommon.Pool, log drainLogge
 	interval := envDuration(log, "AUDIT_DELIVERY_INTERVAL", 5*time.Second)
 	baseURL := os.Getenv("AUDIT_LOG_BASE_URL")
 	if baseURL == "" {
-		catmetrics.AuditDeliveryEnabled.Set(0)
+		catmetrics.SetAuditDeliveryEnabled(false)
 		log.Warn("audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset; CAT-1/CAT-2/CAT-5 audit entries accumulate in pending_audit_entries until it is set", nil)
 		go runAuditBacklog(ctx, service.NewAuditDeliveryService(pgadapter.NewPendingAuditEntryRepository(pool), nil), interval)
 		return false
@@ -67,7 +67,7 @@ func startAuditDelivery(ctx context.Context, pool *pgcommon.Pool, log drainLogge
 		pgadapter.NewPendingAuditEntryRepository(pool).WithClaimLease(lease),
 		auditlogclient.New(baseURL, tenant, timeout),
 	).WithLogger(log)
-	catmetrics.AuditDeliveryEnabled.Set(1)
+	catmetrics.SetAuditDeliveryEnabled(true)
 	go runAuditDelivery(ctx, svc, interval, batch, log)
 	log.Info("audit-entry delivery wired", map[string]interface{}{
 		"audit_log_base_url": baseURL, "platform_tenant_id": tenant.String(), "claim_lease": lease.String(),
@@ -90,9 +90,9 @@ func runAuditDelivery(ctx context.Context, d auditDrainer, interval time.Duratio
 				log.Warn("audit-entry drain failed", map[string]interface{}{"error": err.Error()})
 				break
 			}
-			catmetrics.AuditDeliveryTotal.WithLabelValues("delivered").Add(float64(res.Delivered))
-			catmetrics.AuditDeliveryTotal.WithLabelValues("rejected").Add(float64(res.Rejected))
-			catmetrics.AuditDeliveryTotal.WithLabelValues("retry").Add(float64(res.Retried))
+			catmetrics.AddAuditDelivery(catmetrics.AuditOutcomeDelivered, res.Delivered)
+			catmetrics.AddAuditDelivery(catmetrics.AuditOutcomeRejected, res.Rejected)
+			catmetrics.AddAuditDelivery(catmetrics.AuditOutcomeRetry, res.Retried)
 			if res.Delivered < batch {
 				break
 			}
@@ -132,7 +132,7 @@ func refreshBacklog(ctx context.Context, d backlogReporter) {
 		return
 	}
 	for status, n := range counts {
-		catmetrics.AuditEntries.WithLabelValues(status).Set(float64(n))
+		catmetrics.SetPendingAuditEntries(status, int64(n))
 	}
 }
 
