@@ -24,11 +24,11 @@ func sampleEntry() domain.AuditEntry {
 	return domain.AuditEntry{
 		EntryType: domain.AuditEntryDepartmentCreated, Action: domain.AuditActionCreate,
 		Actor:           domain.AuditActor{Type: domain.AuditActorUser, ID: uuid.NewString()},
-		Target:          domain.AuditTarget{Type: "department", ID: uuid.NewString()},
+		Target:          &domain.AuditTarget{Type: "department", ID: uuid.NewString()},
 		OccurredAt:      time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC),
 		SourceService:   domain.AuditSourceService,
 		SourceEventType: domain.AuditSourceDepartmentCreated,
-		Metadata:        map[string]any{"code": "OPS"},
+		Metadata:        json.RawMessage(`{"code":"OPS"}`),
 	}
 }
 
@@ -107,7 +107,7 @@ func TestWriteEntry_TransportErrorIsTransient(t *testing.T) {
 
 func TestWriteEntry_UnencodableEntryIsPermanent(t *testing.T) {
 	e := sampleEntry()
-	e.Metadata = map[string]any{"bad": func() {}}
+	e.Metadata = json.RawMessage("not valid json")
 	err := New("http://audit.invalid", platformTenant, time.Second).WriteEntry(context.Background(), "k", e)
 	require.ErrorIs(t, err, port.ErrAuditEntryRejected)
 }

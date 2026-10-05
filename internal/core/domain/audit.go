@@ -87,17 +87,17 @@ type AuditRequest struct {
 // tenant's), so tenant_id is the platform-scope tenant sentinel, which the
 // delivery client stamps at send time instead of storing it here.
 type AuditEntry struct {
-	EntryType       string         `json:"entry_type"`
-	Action          string         `json:"action"`
-	Actor           AuditActor     `json:"actor"`
-	Target          AuditTarget    `json:"target"`
-	OccurredAt      time.Time      `json:"occurred_at"`
-	SourceService   string         `json:"source_service"`
-	SourceEventType string         `json:"source_event_type"`
-	IPAddress       string         `json:"ip_address,omitempty"`
-	UserAgent       string         `json:"user_agent,omitempty"`
-	TraceID         string         `json:"trace_id,omitempty"`
-	Metadata        map[string]any `json:"metadata,omitempty"`
+	EntryType       string          `json:"entry_type"`
+	Action          string          `json:"action"`
+	Actor           AuditActor      `json:"actor"`
+	Target          *AuditTarget    `json:"target,omitempty"`
+	OccurredAt      time.Time       `json:"occurred_at"`
+	SourceService   string          `json:"source_service"`
+	SourceEventType string          `json:"source_event_type"`
+	IPAddress       string          `json:"ip_address,omitempty"`
+	UserAgent       string          `json:"user_agent,omitempty"`
+	TraceID         string          `json:"trace_id,omitempty"`
+	Metadata        json.RawMessage `json:"metadata,omitempty"`
 }
 
 // PendingAuditEntry is one claimed pending_audit_entries row. ID is the
@@ -124,7 +124,7 @@ func newAuditEntry(entryType, source, action string, target AuditTarget, occurre
 		EntryType:       entryType,
 		Action:          action,
 		Actor:           actor,
-		Target:          target,
+		Target:          &target,
 		OccurredAt:      occurredAt.UTC(),
 		SourceService:   AuditSourceService,
 		SourceEventType: source,
@@ -145,9 +145,10 @@ const maxAuditMetadataBytes = 8 << 10
 // long department name. The before/after values are dropped, and the entry
 // records which fields changed (or, if even that list is too long, how
 // many), so the change itself still reaches the audit trail.
-func capMetadata(m map[string]any) map[string]any {
-	if metadataFits(m) {
-		return m
+func capMetadata(m map[string]any) json.RawMessage {
+	b, err := json.Marshal(m)
+	if err == nil && len(b) <= maxAuditMetadataBytes {
+		return json.RawMessage(b)
 	}
 	out := map[string]any{"truncated": true}
 	if v, ok := m["record_version"]; ok {
@@ -160,12 +161,14 @@ func capMetadata(m map[string]any) map[string]any {
 		}
 		sort.Strings(fields)
 		out["changed_fields"] = fields
-		if !metadataFits(out) {
+		b2, err2 := json.Marshal(out)
+		if err2 != nil || len(b2) > maxAuditMetadataBytes {
 			delete(out, "changed_fields")
 			out["changed_field_count"] = len(fields)
 		}
 	}
-	return out
+	b, _ = json.Marshal(out)
+	return json.RawMessage(b)
 }
 
 func metadataFits(m map[string]any) bool {
