@@ -1,0 +1,12 @@
+# DLA-4792-1: tzdata timezone database update (2026b-0+deb12u1 → 2026c-0+deb12u1).
+#
+# Severity: UNKNOWN — not a security vulnerability. tzdata carries IANA
+# timezone rules (DST change dates, country-code mappings). Trivy reports
+# UNKNOWN because Debian LTS advisories for tzdata carry no CVSS score.
+#
+# The distroless base image SHA in the Dockerfile has been bumped to the
+# latest gcr.io/distroless/static-debian12:nonroot rebuild, which includes
+# the fixed tzdata package. This entry remains as an explicit audit trail
+# that the advisory was reviewed and acknowledged, and as a backstop for the
+# window between the next tzdata update and the next base-image rebuild.
+DLA-4792-1
