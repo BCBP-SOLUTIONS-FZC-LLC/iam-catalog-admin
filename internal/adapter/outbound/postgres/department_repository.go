@@ -202,6 +202,21 @@ func deptUpdateFromTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, sql string, 
 				"record_version": currentVersion,
 			})
 		}
+		// CHECK violations from DB-level triggers are translated to domain
+		// errors HERE (the outbound postgres adapter) so the service layer
+		// never needs to import pgcommon or inspect raw Postgres error codes.
+		// Both constraints are enforced by DB triggers: chk_system_department_active
+		// prevents retiring a system department; chk_system_department_name_immutable
+		// prevents renaming one.
+		if pgcommon.IsCheckViolation(err) {
+			switch pgcommon.ConstraintName(err) {
+			case "chk_system_department_active":
+				return nil, domain.NewError(domain.ErrSystemDepartmentCannotBeRetired, "system department cannot be retired")
+			case "chk_system_department_name_immutable":
+				return nil, domain.NewError(domain.ErrSystemNameImmutable, "system department name is immutable").
+					WithDetails(map[string]any{"field": "name"})
+			}
+		}
 		return nil, err
 	}
 	return updated, nil

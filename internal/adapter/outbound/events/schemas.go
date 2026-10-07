@@ -5,13 +5,17 @@ import (
 	"fmt"
 )
 
-// EventDepartmentCatalogChanged is this service's one produced event type,
-// and its Glue schema name in the iam-catalog-events registry.
-const EventDepartmentCatalogChanged = "DepartmentCatalogChanged"
+// EventDepartmentCatalogChanged and EventPlanCatalogChanged are the two event
+// types produced by this service, and their Glue schema names in the
+// iam-catalog-events registry.
+const (
+	EventDepartmentCatalogChanged = "DepartmentCatalogChanged"
+	EventPlanCatalogChanged       = "PlanCatalogChanged"
+)
 
-// schemasFS embeds the JSON Schema Draft-07 file schema-gov extract derives
-// from api/asyncapi.yaml's DepartmentCatalogChangedPayload (CI's
-// `make schema-check` fails on drift).
+// schemasFS embeds the JSON Schema Draft-07 files schema-gov extract derives
+// from api/asyncapi.yaml's payload schemas (CI's `make schema-check` fails
+// on drift).
 //
 //go:embed schemas/*.json
 var schemasFS embed.FS
@@ -19,6 +23,7 @@ var schemasFS embed.FS
 // schemaFiles maps each produced event type to its embedded schema file.
 var schemaFiles = map[string]string{
 	EventDepartmentCatalogChanged: "schemas/department_catalog_changed.json",
+	EventPlanCatalogChanged:       "schemas/plan_catalog_changed.json",
 }
 
 // ProducedSchemas returns the raw JSON Schema bytes for every produced event,

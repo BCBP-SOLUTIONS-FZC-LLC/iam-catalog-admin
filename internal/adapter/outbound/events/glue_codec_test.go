@@ -39,14 +39,22 @@ func (f *fakeGlue) GetSchemaByDefinition(_ context.Context, in *glue.GetSchemaBy
 	return &glue.GetSchemaByDefinitionOutput{SchemaVersionId: &id, Status: status}, nil
 }
 
-func registeredFake(t *testing.T) (*fakeGlue, string) {
+// registeredFake returns a fakeGlue pre-seeded with all produced schemas and
+// a map from schema name → generated version UUID.
+func registeredFake(t *testing.T) (*fakeGlue, map[string]string) {
 	t.Helper()
 	defs, err := ProducedSchemas()
 	require.NoError(t, err)
-	def, err := registeredDefinition(defs[EventDepartmentCatalogChanged])
-	require.NoError(t, err)
-	id := uuid.NewString()
-	return &fakeGlue{versions: map[string]string{def: id}}, id
+	versions := map[string]string{} // registered definition string → version UUID
+	ids := map[string]string{}      // schema name → version UUID
+	for name, raw := range defs {
+		def, err := registeredDefinition(raw)
+		require.NoError(t, err)
+		id := uuid.NewString()
+		versions[def] = id
+		ids[name] = id
+	}
+	return &fakeGlue{versions: versions}, ids
 }
 
 func TestPrependGlueHeader_ExactByteLayout(t *testing.T) {
@@ -83,25 +91,31 @@ func TestStripGlueHeader(t *testing.T) {
 	require.ErrorContains(t, err, "unexpected header version byte")
 }
 
-// NewGlueCodec looks the version up by this binary's own definition, in
+// NewGlueCodec looks each version up by this binary's own definition, in
 // exactly schema-gov's registered form, and stamps it on every Encode.
 func TestNewGlueCodec_ResolvesByDefinition(t *testing.T) {
-	fake, id := registeredFake(t)
+	fake, ids := registeredFake(t)
 
 	c, err := NewGlueCodec(context.Background(), fake, "iam-catalog-events")
 	require.NoError(t, err)
-	require.Len(t, fake.calls, 1)
-	assert.Equal(t, EventDepartmentCatalogChanged, *fake.calls[0].SchemaId.SchemaName)
-	assert.Equal(t, "iam-catalog-events", *fake.calls[0].SchemaId.RegistryName)
+	// One Glue call per produced schema at startup — order is non-deterministic.
+	require.Len(t, fake.calls, 2)
+	calledNames := make([]string, 0, 2)
+	for _, call := range fake.calls {
+		assert.Equal(t, "iam-catalog-events", *call.SchemaId.RegistryName)
+		calledNames = append(calledNames, *call.SchemaId.SchemaName)
+	}
+	assert.ElementsMatch(t, []string{EventDepartmentCatalogChanged, EventPlanCatalogChanged}, calledNames)
 
+	// Encoding departments still stamps the resolved version UUID.
 	payload := json.RawMessage(`{"department_id":"` + uuid.NewString() + `","code":"ENGINEERING","change_type":"retired"}`)
 	encoded, gotID, err := c.Encode(context.Background(), EventDepartmentCatalogChanged, payload)
 	require.NoError(t, err)
-	assert.Equal(t, id, gotID)
+	assert.Equal(t, ids[EventDepartmentCatalogChanged], gotID)
 	decoded, err := c.Decode(context.Background(), gotID, encoded)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(payload), string(decoded))
-	assert.Len(t, fake.calls, 1, "no per-event Glue call")
+	assert.Len(t, fake.calls, 2, "no per-event Glue call after startup")
 }
 
 func TestNewGlueCodec_UnregisteredDefinitionFailsStartup(t *testing.T) {
@@ -111,7 +125,7 @@ func TestNewGlueCodec_UnregisteredDefinitionFailsStartup(t *testing.T) {
 
 func TestNewGlueCodec_NotAvailableFailsStartup(t *testing.T) {
 	fake, _ := registeredFake(t)
-	fake.status = gluetypes.SchemaVersionStatusPending
+	fake.status = gluetypes.SchemaVersionStatusPending // all versions return PENDING
 	_, err := NewGlueCodec(context.Background(), fake, "iam-catalog-events")
 	require.ErrorContains(t, err, "not AVAILABLE")
 }

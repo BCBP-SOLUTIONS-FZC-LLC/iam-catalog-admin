@@ -22,8 +22,9 @@ Core Org & Membership owns the per-tenant override delta (`tenants.feature_flags
 merge at its own I-8 read time. This service never sees tenant data and is not on any hot path —
 writes are rare and operator-driven; reads are cached and served from a snapshot that is always
 allowed to be briefly stale (LLD §6, §9). A successful CAT-1/CAT-2 write publishes a
-`DepartmentCatalogChanged` event to `iam-catalog-events` (SNS) best-effort, dropping worst-case
-downstream propagation from ~11 minutes to <1 second when consumers are subscribed (Gap-12).
+`DepartmentCatalogChanged` event and a successful CAT-5 write publishes a `PlanCatalogChanged`
+event to `iam-catalog-events` (SNS) best-effort, dropping worst-case downstream propagation from
+~11 minutes to <1 second when consumers are subscribed (Gap-12 / om:plans gap).
 Every CAT-1/CAT-2/CAT-5 write is also audited in the Audit Log Service: the write's own
 transaction enqueues the entry into `pending_audit_entries`, and a background drainer delivers it
 to Audit Log's AL-5 direct-write ingest — never on the request path, so a down Audit Log never
@@ -162,13 +163,13 @@ iam-catalog-admin/
 │           ├── postgres/              # Repository impls (+ in-transaction audit enqueue, PendingAuditEntryRepository) + migrations 000001_init_schema, 000002_pending_audit_entries, 000003_plans_audit_query_window_days
 │           ├── auditlog/              # AL-5 client — used only by the background audit drainer
 │           ├── valkey/                # Cache adapter (go-redis/v9) — advisory only
-│           ├── events/                # SNSEventNotifier / NoopEventNotifier, GlueCodec + ValidatingCodec, embedded schema
+│           ├── events/                # SNSEventNotifier (two publishers: dept + plan) / NoopEventNotifier, GlueCodec + ValidatingCodec, embedded schemas (department_catalog_changed.json, plan_catalog_changed.json)
 │           └── metrics/               # iam_catalog_admin_* Prometheus metrics (deprecated catalog_admin_* twins in parallel)
 ├── pkg/requestctx/                    # Typed RequestContext{UserID, TenantID, Roles}
 ├── docs/
 │   ├── lld/                           # LLD v1.42 — §16 Decision Register + open-question register, §17 error taxonomy
 │   └── swagger/                       # Generated REST contract (make swag) — not hand-authored
-├── api/                               # asyncapi.yaml (DepartmentCatalogChanged contract) + embed.go
+├── api/                               # asyncapi.yaml (DepartmentCatalogChanged + PlanCatalogChanged event contracts) + embed.go
 ├── deploy/                            # Helm chart, monitoring alerts, SLO burn-rate rules, SNS/SQS infra reference
 └── test/                              # test/unit (black-box), test/postgres (real Postgres), test/integration (floci), test/e2e, test/dbseed
 ```
@@ -188,7 +189,7 @@ flow" section on `DepartmentCatalogChanged` best-effort SNS publishing.
 | `requestctx` | Nothing internal |
 | `observability` (`adapter/outbound/metrics`) | Nothing internal — a documented cross-cutting leaf, imported by the inbound HTTP adapter, the outbound Valkey/Postgres adapters and `cmd` |
 | `adapters_inbound` (`http`) | `service`, `port`, `domain`, `requestctx`, `observability` |
-| `adapters_outbound` (`postgres`, `valkey`, `events`, `auditlog`) | `port`, `domain`, `observability` |
+| `adapters_outbound` (`postgres`, `valkey`, `events`, `auditlog`) | `port`, `domain`, `observability`, `pgstate` |
 | `docs_swagger` / `api_embed` | Nothing internal |
 | `cmd` | Everything above |
 
@@ -197,10 +198,10 @@ flow" section on `DepartmentCatalogChanged` best-effort SNS publishing.
 
 ### Storage
 
-PostgreSQL is the only store. Two AWS services are used, both optional and both for the
-`DepartmentCatalogChanged` event path: SNS (`iam-catalog-events`, when `CATALOG_SNS_TOPIC_ARN` is
-set) and the Glue Schema Registry (one startup `GetSchemaByDefinition` lookup, when
-`GLUE_REGISTRY_NAME` is set). No Row-Level Security: no table
+PostgreSQL is the only store. Two AWS services are used, both optional and both for the event path: SNS
+(`iam-catalog-events`, when `CATALOG_SNS_TOPIC_ARN` is set, for both `DepartmentCatalogChanged` and
+`PlanCatalogChanged`) and the Glue Schema Registry (one startup `GetSchemaByDefinition` lookup per
+produced schema, when `GLUE_REGISTRY_NAME` is set). No Row-Level Security: no table
 has a `tenant_id` column, so there is nothing to isolate. A single `catalog_admin_app` DB role
 with `SELECT`/`INSERT`/`UPDATE` on both catalog tables (no `DELETE` grant — hard delete is also
 trigger-blocked, defense in depth), plus `DELETE` on the `pending_audit_entries` buffer
@@ -211,16 +212,17 @@ cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two publi
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon` | v1.3.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics |
+| `platform-gincommon` | v1.6.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics, `gincommon.MetricsHandler`, `gincommon.NewSpanTracer` |
 | `platform-pgcommon` | v1.3.0 | pgx/v5 pool, migrations, structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
-| `platform-events` | v1.4.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer) |
+| `platform-events/v2` | v2.1.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently |
 
-**Direct dependency: `platform-events` v1.4.0** — SNS publishing goes through
+**Direct dependency: `platform-events/v2` v2.1.0** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher`). There's no transactional outbox and no SQS
 consumer. The payload is **Glue-framed like every IAM event**: `events.WithCodec(ValidatingCodec(GlueCodec))`
 validates it against the embedded schema and prepends the Glue header, with the version resolved
-once at startup by definition from the `iam-catalog-events` registry. `aws-sdk-go-v2/service/glue`
-is a direct dependency for that one lookup. Set `GLUE_REGISTRY_NAME=iam-catalog-events` with
+once at startup by definition from the `iam-catalog-events` registry. The Glue client is
+constructed inside the events adapter via `NewGlueCodecFromEnv`, which resolves region/endpoint
+from `plateventsconfig.LoadSNS()`. Set `GLUE_REGISTRY_NAME=iam-catalog-events` with
 `CATALOG_SNS_TOPIC_ARN` (required outside dev); `make docker-up` provisions both in floci.
 
 ---

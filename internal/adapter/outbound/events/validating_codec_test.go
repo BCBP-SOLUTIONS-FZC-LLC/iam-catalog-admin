@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 )
 
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
@@ -34,12 +34,12 @@ func TestValidatingCodec_ValidPayloadReachesInner(t *testing.T) {
 	c, err := NewValidatingCodec(inner)
 	require.NoError(t, err)
 
-	for _, ct := range []string{"created", "renamed", "retired"} {
+	for _, ct := range []string{"created", "renamed", "retired", "reactivated"} {
 		payload := json.RawMessage(`{"department_id":"` + uuid.NewString() + `","code":"ENGINEERING","change_type":"` + ct + `"}`)
 		_, _, err := c.Encode(context.Background(), EventDepartmentCatalogChanged, payload)
 		require.NoError(t, err, ct)
 	}
-	assert.Equal(t, 3, inner.calls)
+	assert.Equal(t, 4, inner.calls)
 }
 
 // The schema is OPEN: an additive producer field must never be rejected.
@@ -95,5 +95,8 @@ func TestNewValidatingCodec_BadSchemas(t *testing.T) {
 }
 
 func TestProducedSchemaNames(t *testing.T) {
-	assert.Equal(t, []string{EventDepartmentCatalogChanged}, ProducedSchemaNames())
+	assert.ElementsMatch(t,
+		[]string{EventDepartmentCatalogChanged, EventPlanCatalogChanged},
+		ProducedSchemaNames(),
+	)
 }

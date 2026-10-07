@@ -119,6 +119,12 @@ labels only, for external consumers during the sunset window; `deploy/monitoring
 - `iam_catalog_admin_audit_delivery_enabled` — gauge, `1` when `AUDIT_LOG_BASE_URL` is set and the
   drainer runs, `0` when entries only accumulate. None of the three audit metrics has a deprecated
   `catalog_admin_*` twin.
+- `iam_catalog_admin_event_publish_total{event_type, outcome}` — Tier 3 counter tracking SNS
+  publish attempts for `DepartmentCatalogChanged` and `PlanCatalogChanged` by outcome
+  (`success`|`error`). Wired in `SNSEventNotifier.Notify*` methods.
+- `platform_dependency_request_seconds{dependency, result}` — Tier 1 platform-shared histogram
+  for outbound HTTP call duration (`dependency="auditlog"`,
+  `result=success|transient_error|rejected|error`). Wired in `auditlog/client.go`.
 - `pgcommon_*` pool/query/retry instruments from `pgmetrics.InitWithRegisterer` — same
   `gincommon.MetricsRegisterer()` as HTTP and `iam_catalog_admin_*` collectors.
 
@@ -134,11 +140,14 @@ scrape access without also granting API access.
 
 OTel Go SDK, W3C Trace Context (`gincommon.InitTracingFromEnv()`, always installed —
 in-process spans get valid trace IDs even without a collector; OTLP export is a no-op until
-`OTEL_EXPORTER_OTLP_ENDPOINT` is set). `pgcommon.Config.Tracer` (`pgadapter.NewOTelTracer`)
-adds a `db.query` span per query on the same TracerProvider. A typical trace:
-`inbound.http → core.service.<use_case> → outbound.postgres → outbound.valkey (cat:* read/DEL)` —
-no `outbound.*` call to any other IAM service on the request path. The audit drainer's AL-5 POSTs
-(`otelhttp` transport) are separate background client spans, not part of any request's trace. Structured JSON logs carry
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set). `pgcommon.Config.Tracer` is wired via
+`gincommon.NewSpanTracer(cfg.ServiceName)` so every query emits a `db.query` span on the same
+TracerProvider. AL-5 deliveries emit a client span via the package-level
+`gincommon.NewTracer("iam-catalog-admin/auditlog")` tracer in `auditlog/client.go`, with span
+errors recorded on transport failures, 429/5xx, and permanent rejections.
+`gincommon.InjectTraceContext(ctx, req.Header)` propagates W3C `traceparent` on outbound AL-5
+calls. A typical trace: `inbound.http → core.service → outbound.postgres → outbound.valkey` —
+no other IAM service on the request path. Structured JSON logs carry
 `trace_id`, `request_id`, `tenant_id`
 (logged on **every** request line, not just writes — the header is required but its parsed value
 is never used again, CAT-D12/LLD §13.3), and the `platform_operator` principal's `sub` for every
@@ -170,6 +179,7 @@ A "Catalog / Admin Config" Grafana folder:
 | Fewer than 2 pods reporting `up` for 5 min | warning | `IAMCatalogAdminReplicasMissing` |
 | Any `pending_audit_entries` row parked `failed` for 5 min (a CAT-1/2/5 change missing from the audit trail) | warning (SEV-3) | `IAMCatalogAdminAuditEntriesRejected` |
 | `pending_audit_entries` rows still pending for 15 min (Audit Log unreachable, or delivery not configured — `iam_catalog_admin_audit_delivery_enabled == 0`; nothing lost) | warning (SEV-3) | `IAMCatalogAdminAuditDeliveryStalled` |
+| `iam_catalog_admin_event_publish_total{outcome="error"}` rate > 0 sustained for 10 min (SNS publish failures; cache consumers self-heal on TTL) | warning (SEV-3) | `IAMCatalogAdminEventPublishErrors` |
 
 `IAMCatalogAdminDown` uses scrape-absence, not a literal `/readyz` HTTP check — the same proxy
 every sibling service in this platform uses (no blackbox-exporter probe anywhere in this stack). A
@@ -249,9 +259,11 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
 - **IRSA role required when `CATALOG_SNS_TOPIC_ARN` is set** — the service uses AWS SDK v2 for
   SNS publishing (Gap-12); in Kubernetes, IRSA provides the pod identity for `sns:Publish`. For
   local dev, Floci (`AWS_ENDPOINT_URL=http://localhost:4568`) is used instead.
-- **Termination:** `terminationGracePeriodSeconds: 45` — 30 s HTTP drain (`main.go`'s shutdown
-  timeout) + 15 s buffer. No outbox/SQS-consumer drain step — there is no outbox and no in-process
-  SQS consumer; SNS publishing is fire-and-forget and completes inside the HTTP request lifetime.
+- **Termination:** `terminationGracePeriodSeconds: 45` — 30 s API drain + 10 s metrics drain
+  (sequential in `main.go`) + 5 s buffer = 45 s. The metrics server `ReadHeaderTimeout` is 5 s so
+  it drains in seconds; only the API server may use its full 30 s. No outbox/SQS-consumer drain
+  step — there is no outbox and no in-process SQS consumer; SNS publishing completes inside the
+  HTTP request.
   The audit drainer stops on `cancelBackground`; a row mid-delivery stays durable and is retried
   once its claim lease lapses (idempotency key makes the redelivery harmless).
 - **Scaling triggers** (LLD §16.3): CPU > 70% or memory > 75% (the shipped HPA targets); a
@@ -302,7 +314,8 @@ aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `valid
    `schema-prune.yml` (orphaned-schema prune, dry-run by default), `schema-health-quarterly.yml`
    (read-only review summary) and `freeze-watchdog.yml` (daily `SCHEMA_FREEZE` age check).
 
-**Architecture lint** (`go-arch-lint`, `.go-arch-lint.yml`) is a **blocking** CI gate, not just a
-local dev tool — a cross-layer import (e.g. `core/service` importing an `adapter/` package
-directly) fails the build. See [CLAUDE.md](CLAUDE.md#dependency-rules-enforced-in-ci-via-go-arch-lint)
-for the actual dependency rules.
+**Architecture lint** (`go-arch-lint`, `.go-arch-lint.yml`) is a **blocking** CI gate — a
+cross-layer import fails the build. Ten components: `domain`, `port`, `service`, `requestctx`,
+`observability`, `pgstate` (new — SQLSTATE class 57/58 helper shared by `adapters_inbound` and
+`adapters_outbound`), `adapters_inbound`, `adapters_outbound`, `docs_swagger`, `api_embed`, `cmd`.
+See [CLAUDE.md](CLAUDE.md#dependency-rules-enforced-in-ci-via-go-arch-lint) for the actual rules.

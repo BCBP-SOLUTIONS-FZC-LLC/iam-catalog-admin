@@ -5,76 +5,98 @@ import (
 	"encoding/json"
 	"fmt"
 
-	plateventsconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/config"
-	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	plateventsconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/config"
+	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 )
 
-// SNSEventNotifier publishes DepartmentCatalogChanged events to the
-// iam-catalog-events SNS topic after every successful CAT-1 or CAT-2 write.
+// SNSEventNotifier publishes DepartmentCatalogChanged and PlanCatalogChanged
+// events to the iam-catalog-events SNS topic after every successful write.
 //
 // Downstream consumers subscribe to the topic via SQS:
-//   - iam-org-membership  → catalog-orgm-q     → clears om:departments
-//   - iam-group-mapping   → catalog-groupmap-q  → clears gm:departments
+//   - iam-org-membership  → catalog-orgm-q      → clears om:departments (Gap-12 fix)
+//   - iam-org-membership  → catalog-orgm-plans-q → clears om:plans (om:plans gap closed)
+//   - iam-group-mapping   → catalog-groupmap-q   → clears gm:departments
 //
-// This drops worst-case propagation from ~11 minutes (TTL chain) to <1 second
-// (Gap-12 fix). The notifier is fail-open: errors are returned to the caller
-// but DepartmentService.notify() always discards them — a missed notification
-// self-heals within the cat:departments 60s TTL.
+// Two separate SNS publishers are used — one per event type — because the
+// SQS filter policies route on the EventType MessageAttribute, which is
+// configured at publisher construction time (not per-publish).
 //
-// Publishing goes through platform-events' SNS publisher, which handles AWS
-// credential resolution (env vars, IRSA, EC2 instance profile) and sets the
-// EventType MessageAttribute required by the SQS filter policies on downstream
-// queues. Its codec (ValidatingCodec over GlueCodec) validates the payload and
-// Glue-frames it, setting the envelope's dataschema, like every other IAM
-// producer.
+// Both publishers are fail-open: errors are returned to the caller but
+// DepartmentService.notify() / PlanService.notify() always discard them —
+// a missed notification self-heals within the 60s cat:* TTL.
 type SNSEventNotifier struct {
-	publisher platevents.Publisher
+	deptPublisher platevents.Publisher
+	planPublisher platevents.Publisher
 }
 
 var _ port.EventNotifier = (*SNSEventNotifier)(nil)
 
-// NewSNSEventNotifier builds an SNSEventNotifier backed by platform-events'
-// SNS publisher. Region and endpoint are resolved via the platform-standard
-// env vars (AWS_REGION, AWS_ENDPOINT_URL). topicARN is supplied directly from
-// CATALOG_SNS_TOPIC_ARN (this service's own env var) by the caller.
-//
-// The EventType MessageAttribute is configured at publisher construction — all
-// messages from this notifier are DepartmentCatalogChanged, so no per-publish
-// attribute injection is needed. codec is applied to every payload before
-// publish (NewValidatingCodec over a GlueCodec; over NoopCodec only when no
-// Glue registry is configured, dev/test).
+// NewSNSEventNotifier builds an SNSEventNotifier backed by two platform-events
+// SNS publishers — one for department events and one for plan events. Region
+// and endpoint are resolved via AWS_REGION / AWS_ENDPOINT_URL. topicARN is
+// from CATALOG_SNS_TOPIC_ARN. codec is shared between both publishers
+// (ValidatingCodec over GlueCodec; over NoopCodec in dev/test).
 func NewSNSEventNotifier(topicARN string, codec platevents.Codec) (*SNSEventNotifier, error) {
 	if codec == nil {
 		return nil, fmt.Errorf("sns_notifier: codec is required")
 	}
 	snsEnv := plateventsconfig.LoadSNS()
 	snsEnv.TopicARN = topicARN
-	pub, err := platevents.NewSNSPublisher(
-		plateventsconfig.SNSConfigFromEnv(snsEnv, nil),
+	snsCfg := plateventsconfig.SNSConfigFromEnv(snsEnv, nil)
+
+	deptPub, err := platevents.NewSNSPublisher(
+		snsCfg,
 		platevents.WithAttributes(map[string]string{
 			"EventType": EventDepartmentCatalogChanged,
 		}),
 		platevents.WithCodec(codec),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("sns_notifier: create SNS publisher: %w", err)
+		return nil, fmt.Errorf("sns_notifier: create department SNS publisher: %w", err)
 	}
-	return &SNSEventNotifier{publisher: pub}, nil
+
+	planPub, err := platevents.NewSNSPublisher(
+		snsCfg,
+		platevents.WithAttributes(map[string]string{
+			"EventType": EventPlanCatalogChanged,
+		}),
+		platevents.WithCodec(codec),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("sns_notifier: create plan SNS publisher: %w", err)
+	}
+
+	return &SNSEventNotifier{deptPublisher: deptPub, planPublisher: planPub}, nil
 }
 
-// newSNSEventNotifierWithPublisher injects a stub publisher for unit tests.
+// newSNSEventNotifierWithPublisher injects a single stub publisher for unit
+// tests that only exercise department events. Delegates to
+// newSNSEventNotifierWithPublishers so any future SNSEventNotifier fields are
+// initialised in one place.
 func newSNSEventNotifierWithPublisher(pub platevents.Publisher) *SNSEventNotifier {
-	return &SNSEventNotifier{publisher: pub}
+	return newSNSEventNotifierWithPublishers(pub, pub)
 }
 
-// departmentCatalogChangedData is the event-specific payload embedded in the
-// platform-events envelope's data field.
+// newSNSEventNotifierWithPublishers injects separate stub publishers for unit
+// tests that exercise both department and plan event paths independently.
+func newSNSEventNotifierWithPublishers(deptPub, planPub platevents.Publisher) *SNSEventNotifier {
+	return &SNSEventNotifier{deptPublisher: deptPub, planPublisher: planPub}
+}
+
+// departmentCatalogChangedData is the payload embedded in DepartmentCatalogChanged.
 type departmentCatalogChangedData struct {
 	DepartmentID string `json:"department_id"`
 	Code         string `json:"code"`
 	ChangeType   string `json:"change_type"`
+}
+
+// planCatalogChangedData is the payload embedded in PlanCatalogChanged.
+type planCatalogChangedData struct {
+	Code       string `json:"code"`
+	ChangeType string `json:"change_type"`
 }
 
 // NotifyDepartmentChanged publishes a DepartmentCatalogChanged event to
@@ -103,8 +125,39 @@ func (n *SNSEventNotifier) NotifyDepartmentChanged(ctx context.Context, departme
 		platevents.WithSubject("departments"),
 		platevents.WithSchemaVersion("1.0"),
 	)
-	if err := n.publisher.Publish(ctx, env); err != nil {
+	if err := n.deptPublisher.Publish(ctx, env); err != nil {
+		metrics.RecordEventPublish(EventDepartmentCatalogChanged, "error")
 		return fmt.Errorf("sns_notifier: publish DepartmentCatalogChanged: %w", err)
 	}
+	metrics.RecordEventPublish(EventDepartmentCatalogChanged, "success")
+	return nil
+}
+
+// NotifyPlanChanged publishes a PlanCatalogChanged event to iam-catalog-events
+// after every successful CAT-5 write, so consumers (iam-org-membership) can
+// immediately clear their om:plans cache instead of waiting for TTL expiry.
+// Always best-effort — a missed notification self-heals within the 60s TTL.
+func (n *SNSEventNotifier) NotifyPlanChanged(ctx context.Context, code string) error {
+	// planCatalogChangedData contains only string fields — json.Marshal cannot
+	// return an error for this struct. The error branch is defensive only.
+	dataJSON, err := json.Marshal(planCatalogChangedData{
+		Code:       code,
+		ChangeType: "updated",
+	})
+	if err != nil {
+		return fmt.Errorf("sns_notifier: marshal plan payload: %w", err)
+	}
+	env := platevents.NewEnvelope(
+		EventPlanCatalogChanged,
+		"iam-catalog-admin",
+		json.RawMessage(dataJSON),
+		platevents.WithSubject("plans"),
+		platevents.WithSchemaVersion("1.0"),
+	)
+	if err := n.planPublisher.Publish(ctx, env); err != nil {
+		metrics.RecordEventPublish(EventPlanCatalogChanged, "error")
+		return fmt.Errorf("sns_notifier: publish PlanCatalogChanged: %w", err)
+	}
+	metrics.RecordEventPublish(EventPlanCatalogChanged, "success")
 	return nil
 }

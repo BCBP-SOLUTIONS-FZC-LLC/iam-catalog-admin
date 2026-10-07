@@ -20,13 +20,6 @@ import (
 	"syscall"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/glue"
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/api"
 	_ "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/docs/swagger"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/inbound/http"
@@ -36,8 +29,10 @@ import (
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
@@ -83,6 +78,12 @@ func main() {
 		Logger:       log,
 		ServiceName:  envOr("APP_NAME", "catalog-admin-config"),
 		BuildVersion: envOr("BUILD_VERSION", buildVersion),
+		// Domain and Environment are required by platform-gincommon v1.5.0's
+		// metrics registry. They match the constLabels set on the Prometheus
+		// metrics below — both sources must agree (gincommon v1.5.0 validates
+		// Environment against its vocabulary: local/dev/test/staging/prod).
+		Domain:      "iam",
+		Environment: appEnv,
 	}
 	// ObservabilityMiddlewares is gincommon's public metrics-init API. Call
 	// it here (before any collector registration) so catalog_admin_* /
@@ -94,7 +95,11 @@ func main() {
 	// Merge domain + environment into constLabels alongside gincommon's {service, version}
 	// so all iam_catalog_admin_* metrics carry the required labels mandated by the
 	// Enterprise Platform Observability Standard (Tier 3: domain, service, environment).
-	constLabels := make(prometheus.Labels, len(gincommon.MetricsConstLabels())+2)
+	// Build merged const-labels as plain map[string]string — assignable to
+	// prometheus.Labels (same underlying type) without importing prometheus here.
+	// All Prometheus interactions are centralised in the metrics adapter
+	// (internal/adapter/outbound/metrics) and platform-gincommon.
+	constLabels := make(map[string]string, len(gincommon.MetricsConstLabels())+2)
 	for k, v := range gincommon.MetricsConstLabels() {
 		constLabels[k] = v
 	}
@@ -102,7 +107,20 @@ func main() {
 	constLabels["environment"] = appEnv
 	catmetrics.Register(gincommon.MetricsRegisterer(), constLabels)
 	pgmetrics.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
-	events.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
+	// platform-events v2: InitWithRegisterer was removed; use InitMetrics with the
+	// mandatory {domain, service, environment} identity instead (CHANGELOG v2.0.0).
+	// Warnings are logged but never fatal — a metric already registered with a
+	// different label set is disabled for this service (fail-soft, per platform-events v2).
+	if evtWarnings, evtErr := events.InitMetrics(
+		events.MetricsIdentity{Domain: "iam", Service: cfg.ServiceName},
+		gincommon.MetricsRegisterer(),
+	); evtErr != nil {
+		log.Warn("events metrics init failed", map[string]interface{}{"error": evtErr.Error()})
+	} else {
+		for _, w := range evtWarnings {
+			log.Warn("events metrics registration warning", map[string]interface{}{"metric": w.Metric, "error": w.Err.Error()})
+		}
+	}
 
 	// ── 3. Database ───────────────────────────────────────────────────────
 	// No GUCProvider — this service has no RLS/tenant-context GUC to bridge
@@ -139,7 +157,10 @@ func main() {
 	// gincommon.InitTracingFromEnv installed above — same OTLP pipeline as
 	// HTTP spans from ObservabilityMiddlewares. Matches
 	// iam-org-membership / iam-realm-provisioner.
-	pgCfg.Tracer = pgadapter.NewOTelTracer(cfg.ServiceName)
+	// Traces routed through gincommon — NewSpanTracer wraps the TracerProvider
+	// installed by InitTracingFromEnv so db.query spans join the same OTLP
+	// pipeline as HTTP spans without direct OTel imports.
+	pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)
 
 	migrationDSN := pgadapter.MigrationDSNFromEnv()
 
@@ -227,6 +248,7 @@ func main() {
 		WithLogger(log)
 	planSvc := service.NewPlanService(planRepo, cache).
 		WithCacheTTL(catalogTTL).
+		WithEventNotifier(notifier).
 		WithLogger(log)
 
 	// CAT-Q7/CAT-D14: deliver the CAT-1/CAT-2/CAT-5 audit entries the
@@ -278,8 +300,11 @@ func main() {
 	// access without also granting it access to the tenant-facing/gateway
 	// API surface. Mirrors iam-org-membership's/iam-tender-acl's/
 	// iam-user-profile's identical split.
+	// gincommon.MetricsHandler() serves every collector on MetricsRegisterer —
+	// gincommon's own HTTP metrics plus catmetrics, pgmetrics, and events metrics —
+	// with ContinueOnError so a broken collector never blanks the scrape page.
 	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", promhttp.Handler())
+	metricsMux.Handle("/metrics", gincommon.MetricsHandler())
 	metricsServer := &http.Server{
 		Addr:              ":" + envOr("METRICS_PORT", "9090"),
 		Handler:           metricsMux,
@@ -342,7 +367,10 @@ func main() {
 	if err := srv.Shutdown(apiShutdownCtx); err != nil {
 		log.Error("HTTP server shutdown error", map[string]interface{}{"error": err.Error()})
 	}
-	metricsShutdownCtx, cancelMetrics := context.WithTimeout(context.Background(), 30*time.Second)
+	// Metrics server only serves /metrics — scrapes complete in milliseconds
+	// and ReadHeaderTimeout is 5s, so 10s is more than sufficient. The API
+	// server gets the full 30s because it may have operator writes in flight.
+	metricsShutdownCtx, cancelMetrics := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelMetrics()
 	if err := metricsServer.Shutdown(metricsShutdownCtx); err != nil {
 		log.Error("metrics server shutdown error", map[string]interface{}{"error": err.Error()})
@@ -370,23 +398,16 @@ func envOr(key, def string) string {
 	return def
 }
 
-// buildEventCodec returns the DepartmentCatalogChanged publish codec: a
-// ValidatingCodec over a GlueCodec resolved once, by definition, against
-// registryName, or over NoopCodec (plain JSON) when registryName is empty,
-// which validateRequiredEnv allows only in dev (isDevEnv).
+// buildEventCodec returns the publish codec: a ValidatingCodec over a
+// GlueCodec resolved once by definition against registryName, or over
+// NoopCodec (plain JSON) when registryName is empty (dev only, per
+// validateRequiredEnv). All AWS wiring — region, endpoint, credentials —
+// is resolved inside the events adapter via platform-events' own config
+// chain so main.go carries no raw AWS SDK imports for event infrastructure.
 func buildEventCodec(ctx context.Context, registryName string) (events.Codec, error) {
 	var inner events.Codec = events.NoopCodec{}
 	if registryName != "" {
-		awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("load AWS config: %w", err)
-		}
-		glueClient := glue.NewFromConfig(awsCfg, func(o *glue.Options) {
-			if ep := os.Getenv("AWS_ENDPOINT_URL"); ep != "" {
-				o.BaseEndpoint = &ep
-			}
-		})
-		gc, err := eventsadapter.NewGlueCodec(ctx, glueClient, registryName)
+		gc, err := eventsadapter.NewGlueCodecFromEnv(ctx, registryName)
 		if err != nil {
 			return nil, err
 		}

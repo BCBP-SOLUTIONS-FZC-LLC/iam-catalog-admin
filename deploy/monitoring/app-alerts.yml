@@ -177,3 +177,30 @@ groups:
             retries every few seconds, so Audit Log (AUDIT_LOG_BASE_URL) is unreachable,
             or delivery is not configured (iam_catalog_admin_audit_delivery_enabled == 0)
             or erroring. Nothing is lost: entries stay durable until delivered.
+
+  - name: catalog_admin_event_publish
+    rules:
+      # Alerts when SNS publish errors for DepartmentCatalogChanged or
+      # PlanCatalogChanged are sustained. A missed notification is self-healing
+      # via the cat:* TTL (60 s), but a sustained error rate means downstream
+      # consumers (iam-org-membership, iam-group-mapping) may be serving stale
+      # department or plan data for longer than the acceptable window.
+      # Unlike audit delivery, event publish has no durable retry — a failed
+      # publish is simply lost and the cache self-heals on TTL expiry.
+      - alert: IAMCatalogAdminEventPublishErrors
+        expr: |
+          sum(rate(iam_catalog_admin_event_publish_total{job="iam-catalog-admin", outcome="error"}[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: iam-catalog-admin SNS event publish failures sustained for 10 minutes
+          description: >-
+            DepartmentCatalogChanged or PlanCatalogChanged publish calls are failing
+            (rate > 0 for 10 min). Check SNS topic health, IRSA permissions, and
+            CATALOG_SNS_TOPIC_ARN configuration. Cache consumers self-heal on TTL
+            expiry (max 60 s cat:* + 600 s consumer TTL) but operator and plan
+            changes will not be immediately reflected in iam-org-membership or
+            iam-group-mapping until the SNS publisher recovers.
+            Label event_type discriminates DepartmentCatalogChanged vs PlanCatalogChanged.

@@ -28,7 +28,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/client_golang/prometheus/promhttp" //nolint:depguard // e2e harness only — main.go uses gincommon.MetricsHandler()
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -95,7 +95,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	// this harness can never drift from the production route table
 	// (LLD §5, §10).
 	gin.SetMode(gin.TestMode)
-	cfg := gincommon.Config{ServiceName: "iam-catalog-admin-e2e"}
+	cfg := gincommon.Config{ServiceName: "iam-catalog-admin-e2e", Domain: "iam", Environment: "test"}
 	// Prime gincommon's metrics-init API the same way main.go does, before
 	// Register, so catalog_admin_* collectors land on MetricsRegisterer
 	// with matching {service, version} labels. NewRouter re-applies the
@@ -164,7 +164,7 @@ func setupE2EDB(t *testing.T, ctx context.Context) (*pgcommon.Pool, *dbseed.Pool
 	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{
 		DSN:      dsn,
 		MaxConns: 10,
-		Tracer:   pgadapter.NewOTelTracer("iam-catalog-admin-e2e"),
+		Tracer:   gincommon.NewSpanTracer("iam-catalog-admin-e2e"),
 	})
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)

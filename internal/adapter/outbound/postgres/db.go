@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/pgstate"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // DSNFromEnv builds the application pool's DSN via pgcommon.ConfigFromEnv,
@@ -129,16 +129,8 @@ func wrapConnErr(err error) error {
 	return domain.NewError(domain.ErrDependencyUnavailable, "database unavailable")
 }
 
-// isOperatorOrSystemErrorSQLState reports whether err is a Postgres error
-// in SQLSTATE class 57 (operator_intervention) or 58 (system_error).
-// pgcommon v1.3.0 has dedicated helpers for 08/53 but not these two.
-// This package is the outbound postgres adapter and may import pgconn;
-// errors.As reads the structured Code field directly rather than parsing
-// the formatted error string.
+// isOperatorOrSystemErrorSQLState delegates to pkg/pgstate so this package
+// and the inbound HTTP middleware share one implementation.
 func isOperatorOrSystemErrorSQLState(err error) bool {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return false
-	}
-	return strings.HasPrefix(pgErr.Code, "57") || strings.HasPrefix(pgErr.Code, "58")
+	return pgstate.IsOperatorOrSystemError(err)
 }
