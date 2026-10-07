@@ -355,6 +355,29 @@ func TestNotifier_PlanChanged_ConsumerDecodesPayload(t *testing.T) {
 
 // ── A deploy that outran schema registration fails startup ────────────────────
 
+// NewGlueCodecFromEnv resolves region/endpoint from plateventsconfig.LoadSNS
+// — exercise it against floci so the function body is covered.
+func TestNewGlueCodecFromEnv_ResolvesViaPlatformConfig(t *testing.T) {
+	startFloci(t) // sets AWS_REGION, AWS_ENDPOINT_URL, credentials via t.Setenv
+	registry, versionIDs := registerSchema(t, glue.NewFromConfig(awsCfg(flociEndpoint)))
+
+	// NewGlueCodecFromEnv reads the same env vars that startFloci sets, so it
+	// must produce a codec that resolves the same schema version IDs as the
+	// directly-constructed codec does.
+	codec, err := eventsadapter.NewGlueCodecFromEnv(context.Background(), registry)
+	require.NoError(t, err)
+
+	defs, err := eventsadapter.ProducedSchemas()
+	require.NoError(t, err)
+	for name, versionID := range versionIDs {
+		payload := defs[name] // raw schema JSON, used as a smoke payload
+		encoded, gotID, encErr := codec.Encode(context.Background(), name, payload)
+		require.NoError(t, encErr, "Encode(%s) must succeed", name)
+		assert.Equal(t, versionID, gotID, "schema version must match the registered one for %s", name)
+		assert.Greater(t, len(encoded), 18, "Glue-framed payload must be > 18 bytes")
+	}
+}
+
 // A deploy that outran schema registration fails startup.
 func TestGlueCodec_UnregisteredDefinitionFailsStartup(t *testing.T) {
 	endpoint := startFloci(t)

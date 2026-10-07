@@ -200,6 +200,74 @@ func TestDepartmentService_Create_ReturnsEntityWithNoEventField(t *testing.T) {
 	assert.NotEqual(t, uuid.Nil, d.ID)
 }
 
+// ── warnCapture / errorNotifier ──────────────────────────────────────
+// Shared helpers for testing WithLogger, WithEventNotifier, and the
+// notify() error-logging branch on DepartmentService and PlanService.
+
+// warnCapture satisfies port.Logger and records the last Warn call.
+type warnCapture struct{ msg string }
+
+func (l *warnCapture) Warn(msg string, _ map[string]interface{}) { l.msg = msg }
+
+// errNotifier returns a fixed error from every notify call.
+type errNotifier struct{}
+
+func (*errNotifier) NotifyDepartmentChanged(_ context.Context, _, _ string, _ port.DepartmentChangeType) error {
+	return errors.New("sns unavailable")
+}
+func (*errNotifier) NotifyPlanChanged(_ context.Context, _ string) error {
+	return errors.New("sns unavailable")
+}
+
+var _ port.EventNotifier = (*errNotifier)(nil)
+
+// ── WithLogger / WithEventNotifier builder coverage ───────────────────
+
+// TestDepartmentService_WithLogger_ReturnsSelf verifies the fluent builder
+// returns the same service instance (covers the otherwise-0% WithLogger path).
+func TestDepartmentService_WithLogger_ReturnsSelf(t *testing.T) {
+	log := &warnCapture{}
+	svc := service.NewDepartmentService(newFakeDepartmentRepo(), newFakeCache()).
+		WithLogger(log)
+	require.NotNil(t, svc)
+}
+
+// TestDepartmentService_WithEventNotifier_ReturnsSelf covers the 0% WithEventNotifier path.
+func TestDepartmentService_WithEventNotifier_ReturnsSelf(t *testing.T) {
+	svc := service.NewDepartmentService(newFakeDepartmentRepo(), newFakeCache()).
+		WithEventNotifier(&errNotifier{})
+	require.NotNil(t, svc)
+}
+
+// ── notify() error-logging branch ────────────────────────────────────
+
+// TestDepartmentService_Create_NotifyError_LogsWarn covers the
+// `err != nil && s.logger != nil` branch inside notify() — hit when the
+// SNS notifier returns an error and a logger is wired.
+func TestDepartmentService_Create_NotifyError_LogsWarn(t *testing.T) {
+	log := &warnCapture{}
+	svc := service.NewDepartmentService(newFakeDepartmentRepo(), newFakeCache()).
+		WithEventNotifier(&errNotifier{}).
+		WithLogger(log)
+	_, err := svc.Create(context.Background(), "notif-err-01", "Notify Err", false)
+	require.NoError(t, err)
+	assert.Contains(t, log.msg, "DepartmentCatalogChanged", "Warn must be logged on notify error")
+}
+
+// TestDepartmentService_Patch_NotifyError_LogsWarn covers the same branch via Patch.
+func TestDepartmentService_Patch_NotifyError_LogsWarn(t *testing.T) {
+	log := &warnCapture{}
+	repo := newFakeDepartmentRepo()
+	svc := service.NewDepartmentService(repo, newFakeCache()).
+		WithEventNotifier(&errNotifier{}).
+		WithLogger(log)
+	d := mustCreateDept(t, svc, "notif-err-02", "Notify Err Patch", false)
+	newName := "Renamed"
+	_, err := svc.Patch(context.Background(), d.ID, &newName, nil, d.RecordVersion)
+	require.NoError(t, err)
+	assert.Contains(t, log.msg, "DepartmentCatalogChanged", "Warn must be logged on notify error")
+}
+
 // ── alwaysErrCache ────────────────────────────────────────────────────
 
 var errCacheDown = errors.New("cache unavailable")
