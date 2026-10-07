@@ -10,16 +10,28 @@ import (
 )
 
 // TestMain initialises the OTel TracerProvider once for the entire e2e suite
-// and shuts it down after all tests complete. Without this,
-// ObservabilityMiddlewares (called per-test in newE2EEnv) installs the global
-// provider but never tears it down — leaving the OTLP gRPC exporter's
-// addrConn.resetTransportAndUnlock goroutine running and causing the suite to
-// accumulate goroutines until it times out at 300 s.
+// and shuts it down after all tests complete.
 //
-// InitTracingFromEnv is idempotent (sync.Once internally) so subsequent calls
-// from ObservabilityMiddlewares in each test are no-ops. The shutdown function
-// flushes any pending spans and closes the gRPC connection cleanly.
+// Two goroutine-leak / timeout hazards are addressed here:
+//
+//  1. OTLP gRPC endpoint — In CI, OTEL_EXPORTER_OTLP_ENDPOINT may be set to
+//     a sidecar collector. InitTracingFromEnv then creates a gRPC connection
+//     whose DNS resolver starts a long-running goroutine. More critically,
+//     shutdownTracing() blocks trying to flush spans to that endpoint (~30 s)
+//     after m.Run() returns, which — combined with the race-detector overhead
+//     of the test suite — exhausts the 300 s timeout. Unsetting the env vars
+//     before InitTracingFromEnv makes the SDK use a no-op exporter: no gRPC
+//     connection, no goroutine, instant shutdown.
+//
+//  2. ObservabilityMiddlewares per test — called in newE2EEnv; it calls
+//     ensureInitTelemetry internally. InitTracingFromEnv here is idempotent
+//     (sync.Once), so subsequent calls from each test's newE2EEnv are no-ops.
 func TestMain(m *testing.M) {
+	// Prevent OTLP gRPC exporter creation (see point 1 above).
+	_ = os.Unsetenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	_ = os.Unsetenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+	_ = os.Unsetenv("OTEL_EXPORTER_OTLP_GRPC_ENDPOINT")
+
 	shutdownTracing := gincommon.InitTracingFromEnv()
 	code := m.Run()
 	shutdownTracing()
