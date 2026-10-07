@@ -15,6 +15,8 @@ history (§ "Revision history").
 
 ### Added
 
+- **TND-Q3: five additional system departments seeded** — `000001_init_schema` extended to seed `TENDER_BD` (Tender / BD), `CONTRACTS` (Contracts), `PLANNING` (Planning), `HSE` (HSE), and `QA_QC` (QA / QC) as `is_system = true` catalog entries, bringing the global system-department count from 5 to 10. All five share the same immutability and retirement-prevention invariants as the original five (D-11, `chk_system_department_active`). Per-tenant activation/deactivation remains a concern for `iam-org-membership`; no per-tenant adjustment is made here (TND-Q3 §2.2, status: resolved at catalog layer).
+
 - **`PlanCatalogChanged` SNS event** — CAT-5 plan patches now publish a `PlanCatalogChanged` event to `iam-catalog-events` after every successful write, so downstream consumers can immediately clear their `om:plans` caches instead of waiting for the 600 s TTL. Closes the `om:plans` cache-invalidation gap (no consumer exists yet for `catalog-orgm-plans-q`; publisher side is complete and infra-gated by `CATALOG_SNS_TOPIC_ARN`).
   - `port.EventNotifier` interface extended with `NotifyPlanChanged(ctx, code)`.
   - `SNSEventNotifier` now owns two publishers (one per `EventType` MessageAttribute: `DepartmentCatalogChanged` and `PlanCatalogChanged`) so SQS filter policies can route each to its own queue.

@@ -88,13 +88,14 @@ func TestDepartmentRepository_CreatePatchLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed rows from the migration must already be present (D-4/OP-5).
+	// 000001_init_schema seeds 10 system departments (5 original + 5 TND-Q3).
 	seeded, err := repo.List(ctx, false)
 	require.NoError(t, err)
-	require.Len(t, seeded, 5)
+	require.Len(t, seeded, 10)
 
 	activeSeeded, err := repo.List(ctx, true)
 	require.NoError(t, err)
-	require.Len(t, activeSeeded, 5, "all 5 seeded system departments start is_active=true")
+	require.Len(t, activeSeeded, 10, "all 10 seeded system departments start is_active=true")
 
 	created, err := repo.Insert(ctx, &domain.Department{Code: "LEGAL_OPS", Name: "Legal Ops", IsSystem: false, IsActive: true})
 	require.NoError(t, err)

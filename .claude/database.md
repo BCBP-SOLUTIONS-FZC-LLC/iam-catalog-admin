@@ -75,9 +75,10 @@ CREATE TABLE public.departments (
 CREATE INDEX idx_departments_active ON public.departments (is_active) WHERE is_active = true;
 ```
 
-Seeded with 5 system departments (`ENGINEERING`, `DESIGN`, `PROCUREMENT`, `FINANCE`, `LEGAL`,
-all `is_system=true`) via `ON CONFLICT (code) DO NOTHING` in `000001_init_schema` — byte-identical
-shape to the source O&M LLD's own departments table.
+Seeded with 10 system departments (`ENGINEERING`, `DESIGN`, `PROCUREMENT`, `FINANCE`, `LEGAL`,
+`TENDER_BD`, `CONTRACTS`, `PLANNING`, `HSE`, `QA_QC`, all `is_system=true`) via
+`ON CONFLICT (code) DO NOTHING` in `000001_init_schema`. The original 5 match the source O&M
+LLD's own departments table; the additional 5 (`TENDER_BD`–`QA_QC`) were added to address TND-Q3.
 
 **Lifecycle invariants (D-1..D-11, ported unchanged from the source LLD, enforced by triggers —
 see below):**

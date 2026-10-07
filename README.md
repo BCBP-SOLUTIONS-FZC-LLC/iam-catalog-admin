@@ -15,8 +15,8 @@ RLS-protected, or participated in Core's I-8 hot-path SQL join.
 ## Mental model
 
 Two tables, no tenants. `departments` is the operator-managed list of departments a
-tenant may activate (Engineering, Design, Procurement, Finance, Legal, plus operator-added
-entries). `plans` is the per-tier baseline entitlement catalog (`starter`/`pro`/`enterprise`) that
+tenant may activate (Engineering, Design, Procurement, Finance, Legal, Tender / BD, Contracts,
+Planning, HSE, QA / QC, plus operator-added entries). `plans` is the per-tier baseline entitlement catalog (`starter`/`pro`/`enterprise`) that
 every tenant's *effective* feature set is computed against — this service owns the baseline only;
 Core Org & Membership owns the per-tenant override delta (`tenants.feature_flags`) and performs the
 merge at its own I-8 read time. This service never sees tenant data and is not on any hot path —

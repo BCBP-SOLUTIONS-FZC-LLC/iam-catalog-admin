@@ -370,7 +370,7 @@ Audit Log never fails or slows a write.
 ## Provisioning flow
 
 **None.** This service has no entity lifecycle to provision — `departments` and `plans` are
-seeded once, at migration time (5 system departments, 3 plan tiers), and every row after that is
+seeded once, at migration time (10 system departments, 3 plan tiers), and every row after that is
 either an operator-created department (CAT-1) or an edit to an existing row. There is no signup,
 trial, or realm-creation flow analogous to `iam-org-membership`'s Provisioning flow for this
 service to diagram.
@@ -425,7 +425,7 @@ the reason a write becomes visible or invisible. The two-tier consumer-side patt
 ## Data model overview
 
 ```sql
--- departments (5 system rows seeded by migration; operator-added rows have is_system=false)
+-- departments (10 system rows seeded by migration; operator-added rows have is_system=false)
 id, code (unique, immutable), name, is_system (immutable), is_active,
 record_version, created_at, updated_at
 -- triggers: touch_row, prevent_department_delete, prevent_department_code_change,

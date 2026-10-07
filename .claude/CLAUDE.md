@@ -9,9 +9,9 @@ Service** (`iam-catalog-admin`), a Go microservice in the IAM subsystem.
 `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.6) that is the authoritative system
 of record for the platform's two **global, non-tenant-scoped** reference catalogs:
 
-- **`departments`** — the operator-managed list of departments a tenant may activate (5 seeded
-  system departments — Engineering, Design, Procurement, Finance, Legal — plus operator-added
-  entries).
+- **`departments`** — the operator-managed list of departments a tenant may activate (10 seeded
+  system departments — Engineering, Design, Procurement, Finance, Legal, Tender / BD, Contracts,
+  Planning, HSE, QA / QC — plus operator-added entries).
 - **`plans`** — the three-tier (`starter`/`pro`/`enterprise`) baseline entitlement catalog every
   tenant's *effective* feature set is computed against. This service owns the baseline only; Core
   Org & Membership (`iam-org-membership`) owns the per-tenant override delta

@@ -293,7 +293,7 @@ func TestE2E040_ListDepartments_PublicIncludesSeeded(t *testing.T) {
 		Items []map[string]any `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &body))
-	assert.GreaterOrEqual(t, len(body.Items), 5, "5 system departments are seeded by migration 000001_init_schema")
+	assert.GreaterOrEqual(t, len(body.Items), 10, "10 system departments are seeded by 000001_init_schema")
 }
 
 // Test Case ID:      CAT-E2E-041
