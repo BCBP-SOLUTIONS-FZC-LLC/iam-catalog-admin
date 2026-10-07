@@ -1,12 +1,12 @@
 # Reusable workflow — test gate.
-# Race detector (unit · postgres · e2e) + coverage + architecture lint + Swagger
-# staleness check. Called by ci.yml and release.yml. Gates trivy and smoke.
+# Race detector (unit · postgres · integration · e2e) + coverage + architecture
+# lint + Swagger staleness + event-schema sync check. Called by ci.yml and
+# release.yml. Gates trivy and smoke.
 #
-# Trimmed from iam-org-membership's/iam-user-profile's validate-test.yml: no
-# event-schema sync check (no api/asyncapi.yaml, no internal/adapter/outbound/eventbus/
-# — this service publishes no events, LLD §7/CAT-EVT-1..5). The Swagger
-# staleness check IS kept — this service ships docs/swagger/ (make swag /
-# make swag-check) just like iam-org-membership does.
+# Event-schema sync (schema-gov extract --check): verifies that the embedded
+# JSON schemas (department_catalog_changed.json, plan_catalog_changed.json)
+# match the payload definitions in api/asyncapi.yaml. Drift fails the build
+# before any image is built.
 name: Validate / Test
 
 "on":

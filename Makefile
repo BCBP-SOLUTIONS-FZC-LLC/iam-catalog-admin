@@ -193,7 +193,12 @@ _test-integration: | .coverage
 
 .PHONY: _test-e2e
 _test-e2e: | .coverage
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 300s \
+	# 600 s: the race detector adds 5–10× overhead; on a 4-CPU GitHub Actions
+	# runner the suite takes ~250 s with -race (vs ~50 s locally on 10 CPUs).
+	# 300 s was too tight once OTEL_EXPORTER_OTLP_ENDPOINT-induced shutdown
+	# blocking was also factored in (TestMain now unsets it, but keeping 600 s
+	# for headroom on resource-constrained CI runners).
+	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 600s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/e2e.out
 
 # Merge the four per-suite profiles into a single coverage.out (max-count

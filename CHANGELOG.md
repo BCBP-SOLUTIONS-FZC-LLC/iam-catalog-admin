@@ -15,6 +15,55 @@ history (§ "Revision history").
 
 ### Added
 
+- **TND-Q3: five additional system departments seeded** — `000001_init_schema` extended to seed `TENDER_BD` (Tender / BD), `CONTRACTS` (Contracts), `PLANNING` (Planning), `HSE` (HSE), and `QA_QC` (QA / QC) as `is_system = true` catalog entries, bringing the global system-department count from 5 to 10. All five share the same immutability and retirement-prevention invariants as the original five (D-11, `chk_system_department_active`). Per-tenant activation/deactivation remains a concern for `iam-org-membership`; no per-tenant adjustment is made here (TND-Q3 §2.2, status: resolved at catalog layer).
+
+- **`PlanCatalogChanged` SNS event** — CAT-5 plan patches now publish a `PlanCatalogChanged` event to `iam-catalog-events` after every successful write, so downstream consumers can immediately clear their `om:plans` caches instead of waiting for the 600 s TTL. Closes the `om:plans` cache-invalidation gap (no consumer exists yet for `catalog-orgm-plans-q`; publisher side is complete and infra-gated by `CATALOG_SNS_TOPIC_ARN`).
+  - `port.EventNotifier` interface extended with `NotifyPlanChanged(ctx, code)`.
+  - `SNSEventNotifier` now owns two publishers (one per `EventType` MessageAttribute: `DepartmentCatalogChanged` and `PlanCatalogChanged`) so SQS filter policies can route each to its own queue.
+  - `PlanService.WithEventNotifier` injects the notifier; `notify()` calls it after every successful `Patch` and logs a `Warn` on error.
+  - Schema: `internal/adapter/outbound/events/schemas/plan_catalog_changed.json` (payload: `code`, `change_type: "updated"`); CI drift-gated by `make schema-check`.
+  - `api/asyncapi.yaml` updated with `PlanCatalogChanged` channel, operation, message, and payload schema.
+  - Integration test: `TestNotifier_PlanChanged_PublishesGlueFramedPayload` and `TestNotifier_PlanChanged_ConsumerDecodesPayload` cover the full publish + Glue-decode round-trip against floci.
+
+- **`DepartmentReactivated` change type** — `PATCH /operator/departments/:id` with `{"is_active": true}` now publishes `change_type: "reactivated"` instead of the previously incorrect `"renamed"`. `asyncapi.yaml` and `department_catalog_changed.json` schema updated to include the new enum value.
+
+- **`pkg/pgstate` package** — Shared `IsOperatorOrSystemError(err)` helper (SQLSTATE class 57/58) extracted from both `internal/adapter/outbound/postgres/db.go` and `internal/adapter/inbound/http/middleware.go` into `pkg/pgstate/pgstate.go`. Arch-lint updated to declare `pgstate` as a component both adapter layers may depend on, eliminating the silent-divergence risk.
+
+- **Tier 1 `platform_dependency_request_seconds` metric** — Outbound AL-5 calls are now observed on the platform-shared histogram (`dependency="auditlog"`, `result=success|transient_error|rejected|error`). `ObserveDependencyCall(dependency, result, duration)` helper in the metrics package; wired in `auditlog/client.go`.
+
+- **`iam_catalog_admin_event_publish_total` metric** — Tier 3 counter tracking SNS publish attempts per event type and outcome (`success|error`). `RecordEventPublish(eventType, outcome)` helper; wired in `SNSEventNotifier.NotifyDepartmentChanged` and `NotifyPlanChanged`.
+
+- **AL-5 distributed tracing restored** — `auditlog/client.go` creates a child span (`auditlog.WriteEntry`) via `gincommon.NewTracer` so background drainer calls are visible in Jaeger/Tempo. Span errors are recorded on transport failures, 429/5xx, and permanent rejections. Replaces the previously removed `otelhttp.NewTransport` client span.
+
+- **`notify()` error logging** — Both `DepartmentService.notify()` and `PlanService.notify()` now log a structured `Warn` line when a publish fails (previously silently discarded), using the already-wired `s.logger`. Noop path (unset `CATALOG_SNS_TOPIC_ARN`) remains silent.
+
+### Changed
+
+- **`platform-events` upgraded v1.4.0 → v2.1.0** — Import paths updated throughout (`/v2/pkg/...`). `events.InitWithRegisterer` replaced with `events.InitMetrics(MetricsIdentity{Domain, Service}, registerer)` in `main.go`. All 13 test packages pass with v2. Glue frame wire format is now identical between this service (publisher) and `iam-org-membership`/`iam-group-mapping` (consumers), closing CAT-GAP-001 and CAT-GAP-007.
+
+- **`platform-gincommon` upgraded v1.3.0 → v1.6.0** — `Config` now requires `Domain` and `Environment` fields; all `gincommon.Config{}` literals in production and test code updated. `gincommon.MetricsHandler()` replaces `promhttp.Handler()` in `main.go`; `gincommon.NewSpanTracer` replaces the deleted `otel_tracer.go`. Gap-11 pin test (`TestIdentityBridgeMiddleware_NilTenantID_Accepted`) added.
+
+- **`NewGlueCodecFromEnv` factory** — AWS region/endpoint resolved through `plateventsconfig.LoadSNS()` (same chain as the SNS publisher) so all AWS event-infrastructure settings share a single source. `main.go` no longer imports raw `aws-sdk-go-v2/config` or `aws-sdk-go-v2/service/glue`.
+
+- **DB CHECK violation translation moved to the repository** — `pgcommon.IsCheckViolation`/`pgcommon.ConstraintName` calls removed from `department_service.go` (core layer, architectural violation). Translation now lives in `deptUpdateFromTx` inside `department_repository.go` (the correct outbound-adapter layer). `platform-pgcommon` import removed from the service layer.
+
+- **`isOperatorOrSystemErrorSQLState` de-duplicated** — Previously private and identical in both `postgres/db.go` and `http/middleware.go`. Replaced by `pgstate.IsOperatorOrSystemError` from the new shared `pkg/pgstate` package.
+
+- **All observability routed through platform libraries** — Direct `otelhttp`, `promhttp`, and `prometheus` imports removed from `main.go` and outbound adapters. Tracing: `gincommon.NewSpanTracer` (pgcommon pool), `gincommon.NewTracer` + `gincommon.InjectTraceContext` (AL-5 client). Metrics: `gincommon.MetricsHandler()`, `gincommon.MetricsRegisterer()`. No direct OTel TracerProvider management outside platform-gincommon.
+
+- **Integration test `registerSchema` covers all produced schemas** — Previously registered only `DepartmentCatalogChanged`. Now iterates `eventsadapter.ProducedSchemas()` and registers every schema (currently `DepartmentCatalogChanged` + `PlanCatalogChanged`) in the same test registry.
+
+- **Dependency updates** (minor/patch within same major): `platform-gincommon` v1.6.0, `platform-events/v2` v2.1.0, `aws-sdk-go-v2/service/glue` v1.168.0, `go.opentelemetry.io/otel` v1.47.0, `redis/go-redis/v9` v9.23.0, and several AWS SDK patch bumps.
+
+### Fixed
+
+- **`DepartmentReactivated` semantic correctness** — Re-activating a retired department (`PATCH` with `is_active: true`) previously published `change_type: "renamed"`. Now correctly publishes `"reactivated"`.
+- **`notify()` observability** — SNS publish failures were silently discarded with `_ =`. Now logged at `Warn` level.
+- **Duplicate SQLSTATE helper** — Two identical private functions were a silent divergence risk; removed in favour of `pkg/pgstate.IsOperatorOrSystemError`.
+- **`plan_catalog_changed.json` tracking** — Schema file was created but not `git add`-ed; added to the index.
+
+### Added
+
 - **`plans.audit_query_window_days`** (LLD v1.41, CAT-D15), the HLD §6.6 audit log query window, read by the Audit Log Service from CAT-I2. This closes the last open item of Audit LLD AL-Q13.
   - Schema: migration `000003` adds `int NOT NULL CHECK (> 0)`, seeded Starter 365 / Pro 1095 / Enterprise 2555. The backfill runs with `trg_touch_plans` disabled, so no `record_version` moves.
   - API: returned by CAT-4/CAT-5/CAT-I2 and editable through CAT-5 (`>= 1`, else `400 validation_error`). CAT-5's audit entry diffs it.

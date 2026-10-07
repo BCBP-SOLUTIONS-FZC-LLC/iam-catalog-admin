@@ -7,7 +7,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
-	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 )
 
 // ValidatingCodec validates each payload against its embedded schema before

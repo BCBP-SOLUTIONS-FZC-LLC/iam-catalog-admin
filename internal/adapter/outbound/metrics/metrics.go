@@ -27,7 +27,23 @@ import (
 )
 
 var (
-	// ── Primary metrics — Tier 3: iam_catalog_admin_* ─────────────────────
+	// ── Tier 1: platform_* — platform-shared metrics ───────────────────────
+	//
+	// DependencyRequestSeconds tracks outbound HTTP call duration for every
+	// external dependency this service calls (currently: Audit Log AL-5).
+	// Tier 1 — platform_dependency_request_seconds is ratified across the
+	// IAM fleet (same metric emitted by iam-org-membership's catalogadmin
+	// client and others). Required labels (domain, service, environment) are
+	// ConstLabels; variable labels are dependency and result.
+	//
+	// result values:
+	//   success         — 200/201 from dependency
+	//   transient_error — 429/5xx or transport timeout (retryable)
+	//   rejected        — permanent 4xx (non-retryable)
+	//   error           — client-side build/transport failure
+	DependencyRequestSeconds *prometheus.HistogramVec
+
+	// ── Tier 3: iam_catalog_admin_* — service-specific metrics ────────────
 	//
 	// CacheHits counts cat:departments/cat:plans cache hits, labelled by key.
 	// LLD §11.2: "cat:departments/cat:plans cache hit ratio" is derived from
@@ -58,6 +74,11 @@ var (
 	// Bucket boundaries land exactly on §11.1's SLO thresholds (15ms/30ms/40ms/
 	// 100ms) so burn-rate `le` selectors are exact, not interpolated.
 	RequestDuration *prometheus.HistogramVec
+	// EventPublishTotal counts SNS publish attempts for DepartmentCatalogChanged
+	// and PlanCatalogChanged, labelled by event_type and outcome (success|error).
+	// Enables dashboards and alerts on cache-invalidation event delivery health
+	// without relying on SNS-side CloudWatch metrics.
+	EventPublishTotal *prometheus.CounterVec
 	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome
 	// (delivered|rejected|retry), LLD §7.6.1/§11.2. No deprecated twin: it
 	// is new, so there is no legacy series to sunset.
@@ -95,6 +116,18 @@ var (
 // second build wins because Register always runs before the metrics are scraped
 // or incremented in the real binary.
 func build(constLabels prometheus.Labels) {
+	// ── Tier 1: platform_dependency_request_seconds ────────────────────────
+	DependencyRequestSeconds = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:        "platform_dependency_request_seconds",
+			Help:        "Outbound HTTP dependency call duration in seconds, labelled by dependency and result. Tier 1 — platform-shared metric ratified across the IAM fleet.",
+			Buckets:     []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+			ConstLabels: constLabels,
+		},
+		[]string{"dependency", "result"},
+	)
+
+	// ── Tier 3: iam_catalog_admin_* ────────────────────────────────────────
 	CacheHits = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name:        "iam_catalog_admin_cache_hits_total",
@@ -143,6 +176,15 @@ func build(constLabels prometheus.Labels) {
 			ConstLabels: constLabels,
 		},
 		[]string{"route"},
+	)
+
+	EventPublishTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name:        "iam_catalog_admin_event_publish_total",
+			Help:        "SNS publish attempts for DepartmentCatalogChanged and PlanCatalogChanged, labelled by event_type and outcome (success|error).",
+			ConstLabels: constLabels,
+		},
+		[]string{"event_type", "outcome"},
 	)
 
 	AuditDeliveryTotal = prometheus.NewCounterVec(
@@ -269,13 +311,18 @@ func Register(reg prometheus.Registerer, constLabels prometheus.Labels) {
 func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	build(constLabels)
 	reg.MustRegister(
+		// Tier 1
+		DependencyRequestSeconds,
+		// Tier 3 primary
 		CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts,
-		RequestsTotal, RequestDuration, AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled,
+		RequestsTotal, RequestDuration, EventPublishTotal,
+		AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled,
+		// Tier 3 deprecated twins
 		DeprecatedCacheHits, DeprecatedCacheMisses, DeprecatedWritesTotal,
 		DeprecatedOptimisticLockConflicts, DeprecatedRequestsTotal, DeprecatedRequestDuration,
 	)
 	// Pre-initialise known label values so dashboards show 0 rather than
-	// "no data" before the first request.
+	// "no data" before the first request or delivery tick.
 	for _, key := range []string{"cat:departments", "cat:plans"} {
 		CacheHits.WithLabelValues(key)
 		CacheMisses.WithLabelValues(key)
@@ -292,10 +339,36 @@ func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
 	for _, status := range []string{"pending", "failed"} {
 		AuditEntries.WithLabelValues(status)
 	}
+	for _, et := range []string{"DepartmentCatalogChanged", "PlanCatalogChanged"} {
+		for _, oc := range []string{"success", "error"} {
+			EventPublishTotal.WithLabelValues(et, oc)
+		}
+	}
 	WritesTotal.WithLabelValues("departments", "insert")
 	WritesTotal.WithLabelValues("departments", "update")
 	WritesTotal.WithLabelValues("plans", "update")
 	DeprecatedWritesTotal.WithLabelValues("departments", "insert")
 	DeprecatedWritesTotal.WithLabelValues("departments", "update")
 	DeprecatedWritesTotal.WithLabelValues("plans", "update")
+	// DependencyRequestSeconds is a histogram — do not pre-observe 0-second
+	// values as that would pollute the latency distribution with artificial
+	// measurements before any real call is made.
+}
+
+// ObserveDependencyCall records a single outbound HTTP call on the Tier 1
+// platform_dependency_request_seconds histogram.
+//
+// dependency is the name of the external service (e.g. "auditlog").
+// result must be one of: "success", "transient_error", "rejected", "error".
+// durationSeconds is time.Since(start).Seconds() measured at the call site.
+func ObserveDependencyCall(dependency, result string, durationSeconds float64) {
+	DependencyRequestSeconds.WithLabelValues(dependency, result).Observe(durationSeconds)
+}
+
+// RecordEventPublish increments iam_catalog_admin_event_publish_total.
+//
+// eventType is the CloudEvents type string (e.g. "DepartmentCatalogChanged").
+// outcome is "success" when the SNS publish succeeded, "error" otherwise.
+func RecordEventPublish(eventType, outcome string) {
+	EventPublishTotal.WithLabelValues(eventType, outcome).Inc()
 }

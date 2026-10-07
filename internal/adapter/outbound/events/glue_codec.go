@@ -8,11 +8,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/glue"
 	gluetypes "github.com/aws/aws-sdk-go-v2/service/glue/types"
 	"github.com/google/uuid"
 
-	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	plateventsconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/config"
+	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 )
 
 const (
@@ -166,4 +168,37 @@ func stripGlueHeader(encoded []byte) (json.RawMessage, error) {
 		return nil, fmt.Errorf("glue codec: unexpected header version byte 0x%02x — want 0x%02x", encoded[0], glueHeaderVersion)
 	}
 	return json.RawMessage(encoded[glueHeaderSize:]), nil
+}
+
+// NewGlueCodecFromEnv builds a GlueCodec by resolving AWS region and endpoint
+// through platform-events' own config chain (plateventsconfig.LoadSNS) so all
+// AWS wiring for both the SNS publisher and the Glue registry client uses the
+// same environment variables (AWS_REGION, AWS_ENDPOINT_URL). The Glue client
+// is created inside the events adapter — the composition root (main.go) never
+// needs to import the raw AWS SDK.
+//
+// This is the correct pattern per the platform-events v2 codec guide:
+// "platform-events ships no concrete Glue implementation — implement Codec
+// against your own registry client." The events adapter owns the Glue client;
+// main.go only calls this factory with the registry name.
+func NewGlueCodecFromEnv(ctx context.Context, registryName string) (*GlueCodec, error) {
+	// plateventsconfig.LoadSNS resolves AWS_REGION / AWS_ENDPOINT_URL via the
+	// same chain the SNS publisher uses — single source of truth for AWS settings.
+	snsEnv := plateventsconfig.LoadSNS()
+
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithRegion(snsEnv.Region),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("glue codec: load AWS config: %w", err)
+	}
+
+	ep := snsEnv.EndpointURL
+	client := glue.NewFromConfig(awsCfg, func(o *glue.Options) {
+		if ep != "" {
+			o.BaseEndpoint = &ep
+		}
+	})
+
+	return NewGlueCodec(ctx, client, registryName)
 }

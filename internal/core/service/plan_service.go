@@ -24,6 +24,11 @@ type PlanService struct {
 	repo     port.PlanRepository
 	cache    port.Cache
 	cacheTTL time.Duration
+	// notifier is optional (defaults to nil / no-op). When wired with an SNS
+	// implementation it publishes PlanCatalogChanged after every successful
+	// CAT-5 write so consumers (iam-org-membership) can immediately clear
+	// their om:plans cache instead of waiting for TTL expiry.
+	notifier port.EventNotifier
 	// logger is optional. When set, cache-write failures are surfaced as
 	// WARN-level structured log lines so operators can detect a degraded
 	// write-path without waiting for cache-miss rate to spike in dashboards.
@@ -38,6 +43,16 @@ func NewPlanService(repo port.PlanRepository, cache port.Cache) *PlanService {
 // write failures. Safe to call with nil (no-op).
 func (s *PlanService) WithLogger(l port.Logger) *PlanService {
 	s.logger = l
+	return s
+}
+
+// WithEventNotifier injects an EventNotifier so PlanService can publish
+// PlanCatalogChanged after every successful CAT-5 write. Safe to call with
+// nil (no-op — cache TTL self-heals within 60s).
+func (s *PlanService) WithEventNotifier(n port.EventNotifier) *PlanService {
+	if n != nil {
+		s.notifier = n
+	}
 	return s
 }
 
@@ -156,5 +171,22 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 	if s.cache != nil {
 		_ = s.cache.Delete(ctx, "cat:plans")
 	}
+	// Notify downstream consumers so they can clear om:plans immediately
+	// instead of waiting for the 600s TTL to expire. Best-effort — a missed
+	// notification self-heals within the cat:plans 60s TTL.
+	s.notify(ctx, string(code))
 	return p, nil
+}
+
+// notify fires a PlanCatalogChanged event notification. Always best-effort —
+// never propagates errors to the caller, but logs a Warn so operators can
+// detect a non-noop publish failure without waiting for the cache-miss rate.
+func (s *PlanService) notify(ctx context.Context, code string) {
+	if s.notifier == nil {
+		return
+	}
+	if err := s.notifier.NotifyPlanChanged(ctx, code); err != nil && s.logger != nil {
+		s.logger.Warn("PlanCatalogChanged publish failed — cache consumers will self-heal on TTL",
+			map[string]interface{}{"plan_code": code, "error": err.Error()})
+	}
 }

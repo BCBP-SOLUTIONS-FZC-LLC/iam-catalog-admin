@@ -65,11 +65,12 @@ graph TD
 `.github/scripts/arch-lint.sh`), not just review. `deepScan: false` is deliberate — a deep scan
 would flag `main.go`'s composition-root wiring (constructing an adapter and passing it into a
 service constructor) as a cross-layer violation, which is how Clean Architecture is supposed to
-work at that one seam, not a defect. Ten components in total: `domain`, `port`, `service`,
-`requestctx`, `observability` (`adapter/outbound/metrics` — cross-cutting, imported by the inbound
-HTTP adapter, the outbound Valkey and Postgres adapters, and `cmd`), `adapters_inbound`,
-`adapters_outbound` (`postgres`, `valkey`, `events`, `auditlog` — may import only `port`, `domain`
-and `observability`), `docs_swagger`, `api_embed`, `cmd`.
+work at that one seam, not a defect. Eleven components in total: `domain`, `port`, `service`, `requestctx`,
+`observability` (`adapter/outbound/metrics` — cross-cutting), `pgstate` (`pkg/pgstate` — SQLSTATE
+class 57/58 helper shared by both adapter layers, which cannot import each other),
+`adapters_inbound` (may import `service`/`port`/`domain`/`requestctx`/`observability`/`pgstate`),
+`adapters_outbound` (`postgres`, `valkey`, `events`, `auditlog` — may import `port`/`domain`/
+`observability`/`pgstate`), `docs_swagger`, `api_embed`, `cmd`.
 
 ---
 
@@ -369,7 +370,7 @@ Audit Log never fails or slows a write.
 ## Provisioning flow
 
 **None.** This service has no entity lifecycle to provision — `departments` and `plans` are
-seeded once, at migration time (5 system departments, 3 plan tiers), and every row after that is
+seeded once, at migration time (10 system departments, 3 plan tiers), and every row after that is
 either an operator-created department (CAT-1) or an edit to an existing row. There is no signup,
 trial, or realm-creation flow analogous to `iam-org-membership`'s Provisioning flow for this
 service to diagram.
@@ -424,7 +425,7 @@ the reason a write becomes visible or invisible. The two-tier consumer-side patt
 ## Data model overview
 
 ```sql
--- departments (5 system rows seeded by migration; operator-added rows have is_system=false)
+-- departments (10 system rows seeded by migration; operator-added rows have is_system=false)
 id, code (unique, immutable), name, is_system (immutable), is_active,
 record_version, created_at, updated_at
 -- triggers: touch_row, prevent_department_delete, prevent_department_code_change,

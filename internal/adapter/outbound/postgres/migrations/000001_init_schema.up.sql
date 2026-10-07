@@ -39,7 +39,12 @@ INSERT INTO public.departments (code, name, is_system) VALUES
     ('DESIGN',      'Design',      true),
     ('PROCUREMENT', 'Procurement', true),
     ('FINANCE',     'Finance',     true),
-    ('LEGAL',       'Legal',       true)
+    ('LEGAL',       'Legal',       true),
+    ('TENDER_BD',   'Tender / BD', true),
+    ('CONTRACTS',   'Contracts',   true),
+    ('PLANNING',    'Planning',    true),
+    ('HSE',         'HSE',         true),
+    ('QA_QC',       'QA / QC',     true)
 ON CONFLICT (code) DO NOTHING;
 
 -- ── plans (LLD §5.2) ─────────────────────────────────────────────────────

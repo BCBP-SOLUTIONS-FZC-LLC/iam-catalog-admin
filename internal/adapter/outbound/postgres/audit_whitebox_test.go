@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func TestEnqueueAuditFromTx_NilEntryWritesNothing(t *testing.T) {
 
 func TestEnqueueAuditFromTx_UnencodableEntry(t *testing.T) {
 	err := enqueueAuditFromTx(context.Background(), panicTx{}, uuid.New(),
-		&domain.AuditEntry{Metadata: map[string]any{"bad": func() {}}})
+		&domain.AuditEntry{Metadata: json.RawMessage("not valid json")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "encode entry")
 }

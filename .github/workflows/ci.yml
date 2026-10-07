@@ -169,6 +169,8 @@ jobs:
             trivy-db-${{ runner.os }}-
 
       # Table format: human-readable in CI logs; fails on CRITICAL/HIGH/UNKNOWN.
+      # .trivyignore suppresses explicitly-reviewed non-security advisories
+      # (e.g. timezone-database DLA updates with no CVSS score).
       - name: Trivy scan — CRITICAL / HIGH / UNKNOWN
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -177,6 +179,7 @@ jobs:
           exit-code: '1'
           severity: CRITICAL,HIGH,UNKNOWN
           ignore-unfixed: true
+          trivyignores: .trivyignore
           cache-dir: /tmp/trivy-cache
 
       # SARIF format: uploads to GitHub Security tab.
@@ -188,6 +191,7 @@ jobs:
           output: trivy-results.sarif
           exit-code: '0'
           ignore-unfixed: true
+          trivyignores: .trivyignore
           cache-dir: /tmp/trivy-cache
 
       - name: Upload SARIF to GitHub Security tab

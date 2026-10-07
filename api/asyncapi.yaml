@@ -5,22 +5,23 @@ info:
   description: |
     Event contract for the Catalog / Admin Config Service (`iam-catalog-admin`).
 
-    This service is **publish-only** on the event bus: it publishes exactly
-    one event type, `DepartmentCatalogChanged`, and consumes **zero** events.
-    There is no SQS consumer, no `processed_events` table, and no inbound
-    event handling anywhere in this service.
+    This service is **publish-only** on the event bus: it publishes two event
+    types, `DepartmentCatalogChanged` and `PlanCatalogChanged`, and consumes
+    **zero** events. There is no SQS consumer, no `processed_events` table,
+    and no inbound event handling anywhere in this service.
 
-    ## Why this event exists
+    ## Why these events exist
 
     When an operator creates, renames, or retires a department via the
-    catalog admin API (CAT-1 / CAT-2), downstream consumers
-    (`iam-org-membership`, `iam-group-mapping`) hold their own local caches
-    (`om:departments`, `gm:departments`) with a 600s TTL. Without active
-    notification, consumers would not reflect the change for up to 11 minutes
-    (60s `cat:departments` TTL + 600s consumer TTL chain).
+    catalog admin API (CAT-1 / CAT-2), or patches a plan tier (CAT-5),
+    downstream consumers (`iam-org-membership`, `iam-group-mapping`) hold
+    their own local caches (`om:departments`, `om:plans`, `gm:departments`)
+    with a 600s TTL. Without active notification, consumers would not reflect
+    the change for up to 11 minutes (60s `cat:*` TTL + 600s consumer TTL chain).
 
-    `DepartmentCatalogChanged` lets consumers clear their caches immediately
-    on receipt, dropping worst-case propagation from ~11 minutes to <1 second.
+    `DepartmentCatalogChanged` and `PlanCatalogChanged` let consumers clear
+    their caches immediately on receipt, dropping worst-case propagation from
+    ~11 minutes to <1 second.
 
     ## Delivery semantics
 
@@ -110,16 +111,20 @@ servers:
 channels:
   iam-catalog-events:
     address: iam-catalog-events
-    title: Catalog department change events (producer)
+    title: Catalog change events (producer)
     description: >-
-      Outbound-only channel over which this service publishes department
-      catalog change notifications. Currently carries exactly one message
-      type, `DepartmentCatalogChanged`.
+      Outbound-only channel over which this service publishes catalog change
+      notifications. Carries two message types: `DepartmentCatalogChanged`
+      (after every CAT-1/CAT-2 write) and `PlanCatalogChanged` (after every
+      CAT-5 write). SQS filter policies on downstream queues route each type
+      to the appropriate queue using the `EventType` MessageAttribute.
     servers:
       - $ref: "#/servers/catalogEventsSnsTopic"
     messages:
       DepartmentCatalogChanged:
         $ref: "#/components/messages/DepartmentCatalogChanged"
+      PlanCatalogChanged:
+        $ref: "#/components/messages/PlanCatalogChanged"
     bindings:
       sns:
         topic:
@@ -146,14 +151,17 @@ operations:
       best-effort — a publish error is logged and discarded; it never causes
       the API response to fail.
 
-      The `change_type` field in the payload discriminates between three
+      The `change_type` field in the payload discriminates between four
       scenarios:
 
-        - `created`  — a new department was added via CAT-1.
-        - `renamed`  — a department's `name` was updated via CAT-2.
-        - `retired`  — a department's `is_active` was set to `false` via CAT-2.
-          This is the most time-sensitive change: a retired department should
-          no longer appear as a valid assignment target in consuming services.
+        - `created`      — a new department was added via CAT-1.
+        - `renamed`      — a department's `name` was updated via CAT-2.
+        - `retired`      — a department's `is_active` was set to `false` via
+          CAT-2. This is the most time-sensitive change: a retired department
+          should no longer appear as a valid assignment target in consuming
+          services.
+        - `reactivated`  — a department's `is_active` was restored to `true`
+          via CAT-2 (re-activating a previously retired department).
 
       Consumers receive this via their own SQS queue subscription and clear
       their `om:departments` / `gm:departments` caches on receipt, without
@@ -162,8 +170,7 @@ operations:
 
       Processing order in `SNSEventNotifier`:
         1. Build a `platform-events.Envelope` with a fresh UUID v7 `id` via
-           `events.NewEnvelope` (no tenant, subject=departments,
-           specversion=1.0).
+           `events.NewEnvelope` (no tenant, subject=departments, specversion=1.0).
         2. The publisher's codec validates `data` against the embedded
            `DepartmentCatalogChanged` schema, then Glue-encodes it and sets
            `dataschema` to the schema version UUID.
@@ -176,6 +183,44 @@ operations:
            logs and discards it).
     messages:
       - $ref: "#/channels/iam-catalog-events/messages/DepartmentCatalogChanged"
+
+  publishPlanCatalogChanged:
+    action: send
+    channel:
+      $ref: "#/channels/iam-catalog-events"
+    tags:
+      - $ref: '#/components/tags/published'
+    title: Publish PlanCatalogChanged
+    summary: >-
+      Notify downstream consumers that a plan tier was patched so they can
+      immediately clear their om:plans cache.
+    description: >-
+      Published after every successful CAT-5 (`PATCH /api/v1/operator/plans/:code`)
+      write that changes at least one field (a no-op PATCH that matches the
+      existing record_version is rejected before the DB write, so no event
+      is published for it).
+
+      The publish call is made by `PlanService.notify()` after the DB write
+      commits and the cat:plans cache key is invalidated, via
+      `SNSEventNotifier.NotifyPlanChanged()`
+      (`internal/adapter/outbound/events/sns_notifier.go`). Always best-effort.
+
+      `change_type` is always `updated` — plan tiers cannot be created or
+      deleted (the tier set is fixed to the `tenant_plan` ENUM, PLAN-4/CAT-D6).
+
+      Processing order in `SNSEventNotifier`:
+        1. Build a `platform-events.Envelope` (no tenant, subject=plans,
+           specversion=1.0).
+        2. The publisher's codec validates `data` against the embedded
+           `PlanCatalogChanged` schema, then Glue-encodes it.
+        3. The `platform-events` SNS publisher sets the `EventType:
+           PlanCatalogChanged` MessageAttribute (separate publisher from the
+           department notifier — the two differ only in this attribute, which
+           is configured at publisher construction for SQS filter routing).
+        4. Call `publisher.Publish` — fail-open; a missed delivery self-heals
+           within the 60s cat:plans TTL.
+    messages:
+      - $ref: "#/channels/iam-catalog-events/messages/PlanCatalogChanged"
 
 components:
   tags:
@@ -219,6 +264,33 @@ components:
         side, since the header is self-describing.
 
   messages:
+    PlanCatalogChanged:
+      name: PlanCatalogChanged
+      title: Plan Catalog Changed
+      x-lifecycle:
+        status: active
+      summary: >-
+        A plan tier in the global catalog was patched by an operator.
+        Consumers should clear their local plan caches on receipt.
+      tags:
+        - $ref: '#/components/tags/published'
+      contentType: application/json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventsJsonEnvelope'
+      payload:
+        $ref: "#/components/schemas/PlanCatalogChangedPayload"
+      examples:
+        - name: StarterPlanUpdatedExample
+          summary: An operator patched the starter plan entitlements.
+          payload:
+            code: "starter"
+            change_type: "updated"
+        - name: EnterprisePlanUpdatedExample
+          summary: An operator patched the enterprise plan entitlements.
+          payload:
+            code: "enterprise"
+            change_type: "updated"
+
     DepartmentCatalogChanged:
       name: DepartmentCatalogChanged
       title: Department Catalog Changed
@@ -255,6 +327,42 @@ components:
             change_type: "renamed"
 
   schemas:
+    PlanCatalogChangedPayload:
+      type: object
+      description: >-
+        The registered `PlanCatalogChanged` schema (Glue registry
+        `iam-catalog-events`): the event-specific payload carried, Glue-framed,
+        in the envelope's `data` field. OPEN (`additionalProperties: true`),
+        like every IAM produced schema, so additive fields never break a
+        consumer. Carries enough information for a consumer to know which
+        plan tier changed — though consumers typically only need to clear
+        their full plan cache on any receipt.
+      required:
+        - code
+        - change_type
+      properties:
+        code:
+          type: string
+          enum:
+            - starter
+            - pro
+            - enterprise
+          description: >-
+            The plan tier code that was patched. One of the three fixed tiers
+            (`tenant_plan` ENUM). Matches the `code` field in the CAT-I2
+            (`GET /internal/plans`) response that consumers use to populate
+            their caches.
+          examples: ["starter", "pro", "enterprise"]
+        change_type:
+          type: string
+          enum:
+            - updated
+          description: >-
+            Always `updated` — plan tiers cannot be created or deleted
+            (PLAN-4/CAT-D6). Provided for forward-compatibility with any
+            future schema extension.
+      additionalProperties: true
+
     DepartmentCatalogChangedEnvelope:
       type: object
       description: >-
@@ -360,21 +468,23 @@ components:
             Immutable department code (e.g. `ENGINEERING`, `DESIGN`). Provided
             for consumer-side logging and observability — codes never change
             after creation (enforced by a DB trigger and the CAT-2 handler).
-          examples: ["ENGINEERING", "DESIGN", "PROCUREMENT", "FINANCE", "LEGAL"]
+          examples: ["ENGINEERING", "DESIGN", "PROCUREMENT", "FINANCE", "LEGAL", "TENDER_BD", "CONTRACTS", "PLANNING", "HSE", "QA_QC"]
         change_type:
           type: string
           enum:
             - created
             - renamed
             - retired
+            - reactivated
           description: >-
             Discriminates the kind of write that triggered this notification:
             `created` — a new department row was inserted (CAT-1);
             `renamed` — the department's `name` field was updated (CAT-2,
             `is_active` unchanged or still `true`);
-            `retired` — the department's `is_active` was set to `false` (CAT-2).
+            `retired` — the department's `is_active` was set to `false` (CAT-2);
+            `reactivated` — the department's `is_active` was set back to `true`
+            (CAT-2, re-activating a previously retired department).
             Consumers may use this to implement finer-grained cache behavior
-            (e.g. only hard-fail new department assignments on `retired`)
             but most consumers simply clear their full department cache on
             any `change_type`.
       additionalProperties: true

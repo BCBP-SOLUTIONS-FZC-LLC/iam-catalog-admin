@@ -16,8 +16,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/codes"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 )
@@ -42,9 +45,10 @@ func New(baseURL string, platformTenant uuid.UUID, timeout time.Duration) *Clien
 	return &Client{
 		baseURL:        strings.TrimRight(baseURL, "/"),
 		platformTenant: platformTenant,
-		// otelhttp injects the traceparent and records a client span, so a
-		// delivery joins the trace the drainer's context carries.
-		http: &http.Client{Timeout: timeout, Transport: otelhttp.NewTransport(http.DefaultTransport)},
+		// W3C traceparent is injected per-request by gincommon.InjectTraceContext
+		// in WriteEntry so every AL-5 delivery joins the drainer's trace context
+		// without importing otelhttp directly (traces via platform-gincommon only).
+		http: &http.Client{Timeout: timeout},
 	}
 }
 
@@ -54,10 +58,18 @@ type request struct {
 	domain.AuditEntry
 }
 
+// auditTracer records one client span per AL-5 call so the background drainer
+// is visible in distributed traces. Uses gincommon's global TracerProvider
+// (installed by InitTracingFromEnv) so no direct OTel import is needed beyond
+// the codes package for span status.
+var auditTracer = gincommon.NewTracer("iam-catalog-admin/auditlog")
+
 // WriteEntry calls AL-5. 201 (created) and 200 (idempotent replay of
 // idempotencyKey) are success; 429 and 5xx are transient; any other
 // non-2xx is a permanent rejection wrapping port.ErrAuditEntryRejected.
 func (c *Client) WriteEntry(ctx context.Context, idempotencyKey string, entry domain.AuditEntry) error {
+	ctx, span := auditTracer.Start(ctx, "auditlog.WriteEntry")
+	defer span.End()
 	body, err := json.Marshal(request{TenantID: c.platformTenant.String(), AuditEntry: entry})
 	if err != nil {
 		return fmt.Errorf("%w: encode entry: %v", port.ErrAuditEntryRejected, err)
@@ -66,6 +78,9 @@ func (c *Client) WriteEntry(ctx context.Context, idempotencyKey string, entry do
 	if err != nil {
 		return fmt.Errorf("%w: build request: %v", port.ErrAuditEntryRejected, err)
 	}
+	// Propagate W3C trace context through platform-gincommon so the AL-5
+	// delivery joins this service's active trace — no direct OTel import needed.
+	gincommon.InjectTraceContext(ctx, req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", idempotencyKey)
 	// This service calls AL-5 as the reserved iam-system principal (Audit
@@ -74,19 +89,30 @@ func (c *Client) WriteEntry(ctx context.Context, idempotencyKey string, entry do
 	req.Header.Set("x-tenant-id", c.platformTenant.String())
 	req.Header.Set("x-tenant-roles", "iam-system")
 
+	start := time.Now()
 	resp, err := c.http.Do(req)
 	if err != nil {
+		metrics.ObserveDependencyCall("auditlog", "error", time.Since(start).Seconds())
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "transport error")
 		return fmt.Errorf("auditlog: AL-5 request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	switch {
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
+		metrics.ObserveDependencyCall("auditlog", "success", time.Since(start).Seconds())
 		return nil
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+		metrics.ObserveDependencyCall("auditlog", "transient_error", time.Since(start).Seconds())
+		span.SetStatus(codes.Error, fmt.Sprintf("AL-5 status %d", resp.StatusCode))
 		return fmt.Errorf("auditlog: AL-5 unavailable (status %d)", resp.StatusCode)
 	default:
+		metrics.ObserveDependencyCall("auditlog", "rejected", time.Since(start).Seconds())
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-		return fmt.Errorf("%w: AL-5 status %d: %s", port.ErrAuditEntryRejected, resp.StatusCode, bytes.TrimSpace(snippet))
+		wrappedErr := fmt.Errorf("%w: AL-5 status %d: %s", port.ErrAuditEntryRejected, resp.StatusCode, bytes.TrimSpace(snippet))
+		span.RecordError(wrappedErr)
+		span.SetStatus(codes.Error, "AL-5 rejected")
+		return wrappedErr
 	}
 }

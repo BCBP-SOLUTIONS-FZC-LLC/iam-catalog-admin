@@ -121,8 +121,9 @@ secretValues:
   MIGRATION_DATABASE_URL: ""
   VALKEY_URL: ""
 
-# 30s HTTP drain (main.go's shutdown timeout) + 15s buffer. No outbox/SQS
-# consumer to drain — this service has neither (LLD §7, CAT-EVT-1/2).
+# 30s API drain + 10s metrics drain (main.go sequential timeouts) + 5s buffer.
+# The metrics server's ReadHeaderTimeout is 5s so it never holds for the full
+# 10s; API serves short operator writes only. No outbox/SQS consumer.
 terminationGracePeriodSeconds: 45
 
 podDisruptionBudget:

@@ -41,12 +41,12 @@ func TestDepartmentCreatedAudit(t *testing.T) {
 	assert.Equal(t, AuditActionCreate, e.Action)
 	assert.Equal(t, AuditSourceService, e.SourceService)
 	assert.Equal(t, AuditActor{Type: AuditActorUser, ID: operator.String()}, e.Actor)
-	assert.Equal(t, AuditTarget{Type: "department", ID: d.ID.String()}, e.Target)
+	assert.Equal(t, &AuditTarget{Type: "department", ID: d.ID.String()}, e.Target)
 	assert.Equal(t, auditT0, e.OccurredAt)
 	assert.Equal(t, "203.0.113.7", e.IPAddress)
 	assert.Equal(t, "ops-cli/1.0", e.UserAgent)
 	assert.Equal(t, "abc123", e.TraceID)
-	assert.Equal(t, map[string]any{"code": "OPS", "name": "Ops", "is_system": false, "is_active": true, "record_version": int64(1)}, e.Metadata)
+	assert.JSONEq(t, `{"code":"OPS","name":"Ops","is_system":false,"is_active":true,"record_version":1}`, string(e.Metadata))
 }
 
 func TestAudit_NoOperatorIdentityRecordsIAMSystem(t *testing.T) {
@@ -67,14 +67,11 @@ func TestDepartmentUpdatedAudit_RenameAndRetire(t *testing.T) {
 	assert.Equal(t, AuditSourceDepartmentUpdated, e.SourceEventType)
 	assert.Equal(t, AuditActionUpdate, e.Action)
 	assert.Equal(t, auditT1, e.OccurredAt)
-	assert.Equal(t, map[string]any{
-		"code": "OPS",
-		"changes": map[string]any{
-			"name":      change{"Ops", "Operations"},
-			"is_active": change{true, false},
-		},
-		"record_version": int64(3),
-	}, e.Metadata)
+	assert.JSONEq(t, `{
+		"code":"OPS",
+		"changes":{"name":{"from":"Ops","to":"Operations"},"is_active":{"from":true,"to":false}},
+		"record_version":3
+	}`, string(e.Metadata))
 }
 
 func TestDepartmentUpdatedAudit_NoChangeIsNil(t *testing.T) {
@@ -97,23 +94,23 @@ func TestPlanUpdatedAudit_DiffsEveryFieldAndFeatureSetPerKey(t *testing.T) {
 	require.NotNil(t, e)
 	assert.Equal(t, AuditEntryPlanUpdated, e.EntryType)
 	assert.Equal(t, AuditSourcePlanUpdated, e.SourceEventType)
-	assert.Equal(t, AuditTarget{Type: "plan", ID: "pro"}, e.Target)
+	assert.Equal(t, &AuditTarget{Type: "plan", ID: "pro"}, e.Target)
 	assert.Equal(t, auditT1, e.OccurredAt)
-	assert.Equal(t, map[string]any{
-		"changes": map[string]any{
-			"display_name":            change{"Pro", "Pro+"},
-			"workflow_template_limit": change{50, nil},
-			"tender_limit":            change{nil, 100},
-			"trial_duration_days":     change{30, 14},
-			"sso_enabled":             change{false, true},
-			"custom_branding":         change{"none", "logo"},
-			"audit_query_window_days": change{1095, 2555},
-			"feature_set.changed":     change{"a", "b"},
-			"feature_set.added":       change{nil, false},
-			"feature_set.removed":     change{1.0, nil},
+	assert.JSONEq(t, `{
+		"changes":{
+			"display_name":{"from":"Pro","to":"Pro+"},
+			"workflow_template_limit":{"from":50,"to":null},
+			"tender_limit":{"from":null,"to":100},
+			"trial_duration_days":{"from":30,"to":14},
+			"sso_enabled":{"from":false,"to":true},
+			"custom_branding":{"from":"none","to":"logo"},
+			"audit_query_window_days":{"from":1095,"to":2555},
+			"feature_set.changed":{"from":"a","to":"b"},
+			"feature_set.added":{"from":null,"to":false},
+			"feature_set.removed":{"from":1,"to":null}
 		},
-		"record_version": int64(5),
-	}, e.Metadata)
+		"record_version":5
+	}`, string(e.Metadata))
 }
 
 func TestPlanUpdatedAudit_NoChangeIsNil(t *testing.T) {
@@ -128,24 +125,21 @@ func TestPlanUpdatedAudit_NoChangeIsNil(t *testing.T) {
 func TestAuditMetadata_CappedToAL5Limit(t *testing.T) {
 	big := &Department{ID: uuid.New(), Code: "BIG", Name: strings.Repeat("n", 9000), RecordVersion: 1}
 	e := DepartmentCreatedAudit(big, auditReq)
-	assert.Equal(t, map[string]any{"truncated": true, "record_version": int64(1)}, e.Metadata)
+	assert.JSONEq(t, `{"truncated":true,"record_version":1}`, string(e.Metadata))
 
 	before := &Plan{Code: PlanPro, FeatureSet: map[string]any{}}
 	after := &Plan{Code: PlanPro, FeatureSet: map[string]any{"a": strings.Repeat("v", 9000), "b": true}, RecordVersion: 2}
 	e = PlanUpdatedAudit(before, after, auditReq)
-	assert.Equal(t, map[string]any{
-		"truncated": true, "record_version": int64(2),
-		"changed_fields": []string{"feature_set.a", "feature_set.b"},
-	}, e.Metadata)
+	assert.JSONEq(t, `{"truncated":true,"record_version":2,"changed_fields":["feature_set.a","feature_set.b"]}`, string(e.Metadata))
 
 	many := map[string]any{}
 	for i := 0; i < 1000; i++ {
 		many[fmt.Sprintf("flag_with_a_long_descriptive_name_%04d", i)] = true
 	}
 	e = PlanUpdatedAudit(before, &Plan{Code: PlanPro, FeatureSet: many, RecordVersion: 3}, auditReq)
-	assert.Equal(t, map[string]any{"truncated": true, "record_version": int64(3), "changed_field_count": 1000}, e.Metadata)
+	assert.JSONEq(t, `{"truncated":true,"record_version":3,"changed_field_count":1000}`, string(e.Metadata))
 
 	small := DepartmentCreatedAudit(&Department{ID: uuid.New(), Code: "S", Name: "s"}, auditReq)
-	assert.NotContains(t, small.Metadata, "truncated", "metadata within the limit is untouched")
+	assert.NotContains(t, string(small.Metadata), "truncated", "metadata within the limit is untouched")
 	assert.False(t, metadataFits(map[string]any{"bad": func() {}}), "unencodable metadata never counts as fitting")
 }
