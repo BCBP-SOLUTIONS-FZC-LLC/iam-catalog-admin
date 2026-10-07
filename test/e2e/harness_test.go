@@ -77,6 +77,10 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 
 	mr := miniredis.RunT(t)
 	cache := valkeyadapter.New("redis://" + mr.Addr())
+	// Close the go-redis client so its maintnotifications.CircuitBreakerManager
+	// goroutine stops. Without this, one goroutine leaks per test and the
+	// suite times out after ~300 s from goroutine accumulation.
+	t.Cleanup(func() { _ = cache.Close() })
 
 	// Repositories — same constructors main.go calls.
 	deptRepo := pgadapter.NewDepartmentRepository(pool)
