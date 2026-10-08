@@ -377,9 +377,14 @@ service to diagram.
 
 ## Delegation touchpoints
 
-**None.** This service has no concept of a user, a delegate, or an out-of-office coordination —
-neither table carries a `user_id` or any per-tenant actor at all. Delegation-adjacent concerns
-(who may act on whose behalf) are entirely out of scope here; see "Does not own" above.
+**One inbound caller: `iam-delegation` → CAT-7.** `iam-delegation` calls
+`GET /api/v1/departments/:id` (CAT-7) synchronously at grant time (DLG-2/DLG-5) to validate that
+a `scope=department` delegation's `scope_id` references an existing, active department. The call
+is fail-closed: a 404 or `is_active=false` response returns `422 invalid_scope_id`; a 5xx returns
+`503 catalog_admin_unavailable`. This service does not own any concept of a user, a delegate, or
+an out-of-office coordination — neither table carries a `user_id` or any per-tenant actor. The
+CAT-7 call is purely a catalog membership check, not a delegation concern; see "Does not own"
+above for what this service explicitly excludes.
 
 ---
 
