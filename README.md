@@ -66,10 +66,10 @@ dependency-direction ruleset CI checks on every PR.
 
 ### Public routes (2) — `/api/v1/*`
 
-| ID | Method & Path | Purpose |
-|---|---|---|
-| CAT-6 | `GET /departments` | Global catalog listing, `active_only` filter applied in-memory after the cache read |
-| CAT-7 | `GET /departments/:id` | Single department read |
+| ID | Method & Path | Known callers | Purpose |
+|---|---|---|---|
+| CAT-6 | `GET /departments` | — | Global catalog listing, `active_only` filter applied in-memory after the cache read |
+| CAT-7 | `GET /departments/:id` | `iam-delegation` (scope=department scope_id validation at grant time — DLG-2/DLG-5) | Single department read |
 
 ### Internal routes (2) — `/api/v1/internal/*`, mesh-mTLS + NetworkPolicy only
 
