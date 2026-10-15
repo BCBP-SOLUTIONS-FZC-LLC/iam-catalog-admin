@@ -54,6 +54,8 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 }
 
 // Plans is CAT-I2 — GET /internal/plans (LLD §5.4).
+// Admitted callers: iam-system (Core, Group Mapping, Audit Log) and
+// commercial-system (Entitlements — CD-19). No other principal is accepted.
 //
 // @Summary      CAT-I2 — Bulk plan catalog read (mesh-only)
 // @Tags         internal
@@ -63,7 +65,7 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 // @Failure      403  {object}  ErrorResponse
 // @Router       /internal/plans [get]
 func (h *InternalHandler) Plans(c *gin.Context) {
-	if err := requireSystem(c); err != nil {
+	if err := requireInternalCaller(c); err != nil {
 		HandleError(c, err)
 		return
 	}

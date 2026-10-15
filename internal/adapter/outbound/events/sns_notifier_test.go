@@ -87,7 +87,8 @@ func TestSNSEventNotifier_NotifyPlanChanged_Publish(t *testing.T) {
 	planPub := &platmock.Publisher{}
 	n := newSNSEventNotifierWithPublishers(deptPub, planPub)
 
-	err := n.NotifyPlanChanged(context.Background(), "starter")
+	featureSet := map[string]any{"analytics": true, "rate_limit": float64(100)}
+	err := n.NotifyPlanChanged(context.Background(), "starter", featureSet)
 
 	require.NoError(t, err)
 	// Department publisher must NOT have been called.
@@ -109,6 +110,7 @@ func TestSNSEventNotifier_NotifyPlanChanged_Publish(t *testing.T) {
 	require.NoError(t, json.Unmarshal(env.Payload, &data))
 	assert.Equal(t, "starter", data.Code)
 	assert.Equal(t, "updated", data.ChangeType)
+	assert.Equal(t, featureSet, data.FeatureSet)
 }
 
 func TestSNSEventNotifier_NotifyPlanChanged_AllTiers(t *testing.T) {
@@ -117,7 +119,7 @@ func TestSNSEventNotifier_NotifyPlanChanged_AllTiers(t *testing.T) {
 			planPub := &platmock.Publisher{}
 			n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, planPub)
 
-			require.NoError(t, n.NotifyPlanChanged(context.Background(), tier))
+			require.NoError(t, n.NotifyPlanChanged(context.Background(), tier, nil))
 
 			published := planPub.Published()
 			require.Len(t, published, 1)
@@ -125,6 +127,7 @@ func TestSNSEventNotifier_NotifyPlanChanged_AllTiers(t *testing.T) {
 			require.NoError(t, json.Unmarshal(published[0].Payload, &data))
 			assert.Equal(t, tier, data.Code)
 			assert.Equal(t, "updated", data.ChangeType)
+			assert.Equal(t, map[string]any{}, data.FeatureSet, "nil featureSet must normalise to empty map")
 		})
 	}
 }
@@ -134,7 +137,7 @@ func TestSNSEventNotifier_NotifyPlanChanged_PublisherError(t *testing.T) {
 	planPub.SetError(errors.New("SNS unavailable"))
 	n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, planPub)
 
-	err := n.NotifyPlanChanged(context.Background(), "pro")
+	err := n.NotifyPlanChanged(context.Background(), "pro", nil)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "publish PlanCatalogChanged")

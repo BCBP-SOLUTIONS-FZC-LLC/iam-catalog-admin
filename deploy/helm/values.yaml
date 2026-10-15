@@ -194,6 +194,24 @@ networkPolicy:
     namespaceSelector: {}
     podSelector: {}
 
+# CD-19 — commercial-system (Entitlements) admitted to CAT-I2 only.
+# Set enabled: true in every environment once the commercial namespace exists.
+# Istio AuthorizationPolicy is created only when both enabled AND istio.enabled.
+commercialCallers:
+  enabled: false
+  istio:
+    # Set true in environments where Istio mTLS peer-authentication is active.
+    enabled: false
+    # Matches the Istio trust domain (cluster.local for AWS EKS).
+    trustDomain: cluster.local
+    # Namespaces of existing IAM callers already admitted to internal routes.
+    # Appear as rule 1 in the AuthorizationPolicy (all paths, no method filter)
+    # so they retain their current access while the commercial rule is rule 2.
+    # Populate from the NetworkPolicy's existing ingress namespaces:
+    #   iam              — Core, Group Mapping, Audit Log (same namespace)
+    #   envoy-gateway-system — operator UI requests routed through the gateway
+    existingCallerNamespaces: []
+
 serviceMonitor:
   enabled: true
   interval: 30s

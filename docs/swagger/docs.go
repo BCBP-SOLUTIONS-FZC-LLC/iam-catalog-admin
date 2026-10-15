@@ -632,6 +632,14 @@ const docTemplate = `{
         "http.PlanPatchRequest": {
             "type": "object",
             "properties": {
+                "api_rate_limit_rps": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "api_request_budget_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
                 "audit_query_window_days": {
                     "type": "integer",
                     "minimum": 1
@@ -649,6 +657,19 @@ const docTemplate = `{
                 "feature_set": {
                     "type": "object",
                     "additionalProperties": {}
+                },
+                "llm_token_quota_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "model_tier": {
+                    "description": "ModelTier accepts \"basic\", \"standard\", or \"premium\"; null is rejected (CD-41).",
+                    "type": "string",
+                    "enum": [
+                        "basic",
+                        "standard",
+                        "premium"
+                    ]
                 },
                 "record_version": {
                     "type": "integer"
@@ -672,6 +693,13 @@ const docTemplate = `{
         "http.PlanResponse": {
             "type": "object",
             "properties": {
+                "api_rate_limit_rps": {
+                    "type": "integer"
+                },
+                "api_request_budget_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
                 "audit_query_window_days": {
                     "type": "integer",
                     "example": 365
@@ -698,6 +726,19 @@ const docTemplate = `{
                     "type": "object",
                     "additionalProperties": {}
                 },
+                "llm_token_quota_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "model_tier": {
+                    "description": "ModelTier is a catalog grant consumed by Entitlements and rendered into the\nModel Gateway allow-list (CD-41). The list of models per tier is owned by\nthe LLM team; Catalog only holds the tier label.",
+                    "type": "string",
+                    "enum": [
+                        "basic",
+                        "standard",
+                        "premium"
+                    ]
+                },
                 "record_version": {
                     "type": "integer"
                 },
@@ -705,6 +746,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "tender_limit": {
+                    "description": "TenderLimit is the maximum number of concurrent active tenders (tenders with an assigned workflow).\nNull means unlimited. Known as concurrent_tender_limit in the Entitlements service and Commercial HLD §6.2/§7.3 (CD-16b mapping).",
                     "type": "integer",
                     "x-nullable": "true"
                 },

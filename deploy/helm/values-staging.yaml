@@ -1,0 +1,19 @@
+# Staging environment overrides for iam-catalog-admin.
+# Merges with values.yaml; only differences are listed here.
+
+env:
+  APP_ENV: staging
+  PG_SSLMODE: require
+
+# CD-19: Entitlements admitted to CAT-I2 with Istio mTLS enforcement in staging.
+commercialCallers:
+  enabled: true
+  istio:
+    enabled: true
+    trustDomain: cluster.local
+    # IAM callers already reaching the internal routes; retain their access
+    # under Istio without requiring per-SA principal enumeration.
+    existingCallerNamespaces:
+      - iam                   # Core (CAT-I1/CAT-I2), Group Mapping (CAT-I1), Audit Log (CAT-I2)
+      - envoy-gateway-system  # Operator UI requests routed through the gateway
+      - monitoring            # Prometheus scrape (metrics port — belt-and-suspenders alongside the metrics NetworkPolicy rule)

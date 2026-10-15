@@ -48,7 +48,7 @@ func TestListPlans_AllExpectedFieldsPresent(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &body))
 	require.Len(t, body.Items, 3)
 
-	requiredKeys := []string{"code", "display_name", "trial_duration_days", "sso_enabled", "custom_branding", "audit_query_window_days", "record_version"}
+	requiredKeys := []string{"code", "display_name", "trial_duration_days", "sso_enabled", "custom_branding", "audit_query_window_days", "record_version", "llm_token_quota_monthly", "api_request_budget_monthly", "api_rate_limit_rps"}
 	for _, plan := range body.Items {
 		for _, key := range requiredKeys {
 			_, ok := plan[key]
@@ -548,4 +548,145 @@ func TestPlans_AuditQueryWindowDays_ReadOnInternalAndPatchable(t *testing.T) {
 		map[string]any{"audit_query_window_days": 0, "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+}
+
+// ═════════════════════════════════════════════════════════════════════════
+// CD-41 — model_tier catalog grant
+// ═════════════════════════════════════════════════════════════════════════
+
+// CD-41: CAT-I2 returns model_tier for all three plans with seeded values.
+func TestPlans_ModelTier_SeededValuesOnInternalRead(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", systemHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	tiers := map[string]string{}
+	for _, p := range body.Plans {
+		tiers[p["code"].(string)] = p["model_tier"].(string)
+	}
+	assert.Equal(t, map[string]string{
+		"starter":    "basic",
+		"pro":        "standard",
+		"enterprise": "premium",
+	}, tiers, "CD-41 seed values: starter→basic, pro→standard, enterprise→premium (pending Product confirmation)")
+}
+
+// CD-41: CAT-5 accepts valid model_tier values and publishes PlanCatalogChanged.
+func TestPatchPlan_ModelTier_ValidValues_Returns200(t *testing.T) {
+	for _, tier := range []string{"basic", "standard", "premium"} {
+		tier := tier
+		t.Run(tier, func(t *testing.T) {
+			t.Parallel()
+			env := newE2EEnv(t)
+			status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
+				map[string]any{"model_tier": tier, "record_version": 1})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			assert.Equal(t, tier, decodeMap(t, raw)["model_tier"])
+		})
+	}
+}
+
+// CD-41: CAT-5 rejects an invalid model_tier value with 400 validation_error.
+func TestPatchPlan_ModelTier_InvalidValue_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
+		map[string]any{"model_tier": "gold", "record_version": 1})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+}
+
+// CD-41: CAT-5 rejects null model_tier with 400 validation_error (column is NOT NULL).
+func TestPatchPlan_ModelTier_Null_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
+		map[string]any{"model_tier": nil, "record_version": 1})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+}
+
+// CD-41: CAT-4 GET /operator/plans returns model_tier for each plan.
+func TestListPlans_ModelTierPresentOnOperatorRead(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/plans", operatorHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	for _, p := range body.Items {
+		tier, ok := p["model_tier"]
+		assert.True(t, ok, "plan %v missing model_tier field", p["code"])
+		assert.NotEmpty(t, tier)
+	}
+}
+
+// ═════════════════════════════════════════════════════════════════════════
+// CD-28 — dedicated_workflow_queue feature_set grant (Enterprise only)
+// ═════════════════════════════════════════════════════════════════════════
+
+// CD-28: CAT-I2 shows dedicated_workflow_queue=true in enterprise feature_set;
+// starter and pro must not contain the key.
+func TestPlans_DedicatedWorkflowQueue_EnterpriseOnly(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", systemHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+
+	featureSets := map[string]map[string]any{}
+	for _, p := range body.Plans {
+		code := p["code"].(string)
+		fs, _ := p["feature_set"].(map[string]any)
+		featureSets[code] = fs
+	}
+
+	assert.Equal(t, true, featureSets["enterprise"]["dedicated_workflow_queue"],
+		"enterprise must have dedicated_workflow_queue=true (CD-28)")
+	_, starterHas := featureSets["starter"]["dedicated_workflow_queue"]
+	assert.False(t, starterHas, "starter must not have dedicated_workflow_queue (CD-28)")
+	_, proHas := featureSets["pro"]["dedicated_workflow_queue"]
+	assert.False(t, proHas, "pro must not have dedicated_workflow_queue (CD-28)")
+}
+
+// CD-28: CAT-5 can add/remove dedicated_workflow_queue like other feature_set entries.
+func TestPatchPlan_DedicatedWorkflowQueue_AddAndRemove(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	// Add to starter (absent by default)
+	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
+		map[string]any{"feature_set": map[string]any{"dedicated_workflow_queue": true}, "record_version": 1})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	fs, _ := decodeMap(t, raw)["feature_set"].(map[string]any)
+	assert.Equal(t, true, fs["dedicated_workflow_queue"])
+
+	// Remove it by setting feature_set without the key
+	status, raw = doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
+		map[string]any{"feature_set": map[string]any{}, "record_version": 2})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	fs2, _ := decodeMap(t, raw)["feature_set"].(map[string]any)
+	_, stillHas := fs2["dedicated_workflow_queue"]
+	assert.False(t, stillHas, "dedicated_workflow_queue must be absent after removal")
+}
+
+// CD-45: feature_set keys containing "." (dotted rollout-style names) are rejected.
+func TestPatchPlan_FeatureSetDottedKey_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
+		map[string]any{"feature_set": map[string]any{"llm.refiner.enabled": true}, "record_version": 1})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "invalid_feature_value", decodeMap(t, raw)["code"])
 }

@@ -69,16 +69,25 @@ type InternalDepartmentsResponse struct {
 
 // PlanResponse is the wire shape for a single plan.
 type PlanResponse struct {
-	Code                  string         `json:"code" enums:"starter,pro,enterprise"`
-	DisplayName           string         `json:"display_name"`
-	WorkflowTemplateLimit *int           `json:"workflow_template_limit" extensions:"x-nullable=true"`
-	TenderLimit           *int           `json:"tender_limit" extensions:"x-nullable=true"`
-	TrialDurationDays     int            `json:"trial_duration_days"`
-	SSOEnabled            bool           `json:"sso_enabled"`
-	CustomBranding        string         `json:"custom_branding" enums:"none,logo"`
-	AuditQueryWindowDays  int            `json:"audit_query_window_days" example:"365"`
-	FeatureSet            map[string]any `json:"feature_set"`
-	RecordVersion         int64          `json:"record_version"`
+	Code                  string `json:"code" enums:"starter,pro,enterprise"`
+	DisplayName           string `json:"display_name"`
+	WorkflowTemplateLimit *int   `json:"workflow_template_limit" extensions:"x-nullable=true"`
+	// TenderLimit is the maximum number of concurrent active tenders (tenders with an assigned workflow).
+	// Null means unlimited. Known as concurrent_tender_limit in the Entitlements service and Commercial HLD §6.2/§7.3 (CD-16b mapping).
+	TenderLimit             *int           `json:"tender_limit" extensions:"x-nullable=true"`
+	LLMTokenQuotaMonthly    *int64         `json:"llm_token_quota_monthly" extensions:"x-nullable=true"`
+	APIRequestBudgetMonthly *int64         `json:"api_request_budget_monthly" extensions:"x-nullable=true"`
+	APIRateLimitRPS         int            `json:"api_rate_limit_rps"`
+	TrialDurationDays       int            `json:"trial_duration_days"`
+	SSOEnabled              bool           `json:"sso_enabled"`
+	CustomBranding          string         `json:"custom_branding" enums:"none,logo"`
+	AuditQueryWindowDays    int            `json:"audit_query_window_days" example:"365"`
+	FeatureSet              map[string]any `json:"feature_set"`
+	// ModelTier is a catalog grant consumed by Entitlements and rendered into the
+	// Model Gateway allow-list (CD-41). The list of models per tier is owned by
+	// the LLM team; Catalog only holds the tier label.
+	ModelTier     string `json:"model_tier" enums:"basic,standard,premium"`
+	RecordVersion int64  `json:"record_version"`
 }
 
 // PlansListResponse wraps CAT-4's list payload.
@@ -86,21 +95,27 @@ type PlansListResponse struct {
 	Items []PlanResponse `json:"items"`
 }
 
-// PlanPatchRequest is CAT-5's request body. WorkflowTemplateLimit/TenderLimit
-// are nullable integers: omit the field entirely to leave it unchanged, send
-// null to set it to unlimited, or send an integer >= 0 to set a cap.
-// The handler parses these via json.RawMessage (plan_handler.go's parseLimit)
-// to distinguish the three states; this struct is the Swagger-doc shape only.
+// PlanPatchRequest is CAT-5's request body. WorkflowTemplateLimit/TenderLimit/
+// LLMTokenQuotaMonthly/APIRequestBudgetMonthly accept null (= unlimited) or a
+// positive integer (>0); omit to leave unchanged. APIRateLimitRPS and ModelTier
+// accept a value only — null is rejected for both. The handler parses nullable
+// fields via json.RawMessage to distinguish absent/null/value; this struct is
+// the Swagger-doc shape only.
 type PlanPatchRequest struct {
-	DisplayName           *string        `json:"display_name,omitempty"`
-	WorkflowTemplateLimit *int           `json:"workflow_template_limit,omitempty" extensions:"x-nullable=true"`
-	TenderLimit           *int           `json:"tender_limit,omitempty" extensions:"x-nullable=true"`
-	TrialDurationDays     *int           `json:"trial_duration_days,omitempty"`
-	SSOEnabled            *bool          `json:"sso_enabled,omitempty"`
-	CustomBranding        *string        `json:"custom_branding,omitempty" enums:"none,logo"`
-	AuditQueryWindowDays  *int           `json:"audit_query_window_days,omitempty" minimum:"1"`
-	FeatureSet            map[string]any `json:"feature_set,omitempty"`
-	RecordVersion         int64          `json:"record_version"`
+	DisplayName             *string        `json:"display_name,omitempty"`
+	WorkflowTemplateLimit   *int           `json:"workflow_template_limit,omitempty" extensions:"x-nullable=true"`
+	TenderLimit             *int           `json:"tender_limit,omitempty" extensions:"x-nullable=true"`
+	LLMTokenQuotaMonthly    *int64         `json:"llm_token_quota_monthly,omitempty" extensions:"x-nullable=true"`
+	APIRequestBudgetMonthly *int64         `json:"api_request_budget_monthly,omitempty" extensions:"x-nullable=true"`
+	APIRateLimitRPS         *int           `json:"api_rate_limit_rps,omitempty" minimum:"1"`
+	TrialDurationDays       *int           `json:"trial_duration_days,omitempty"`
+	SSOEnabled              *bool          `json:"sso_enabled,omitempty"`
+	CustomBranding          *string        `json:"custom_branding,omitempty" enums:"none,logo"`
+	AuditQueryWindowDays    *int           `json:"audit_query_window_days,omitempty" minimum:"1"`
+	FeatureSet              map[string]any `json:"feature_set,omitempty"`
+	// ModelTier accepts "basic", "standard", or "premium"; null is rejected (CD-41).
+	ModelTier     *string `json:"model_tier,omitempty" enums:"basic,standard,premium"`
+	RecordVersion int64   `json:"record_version"`
 }
 
 // InternalPlansResponse is CAT-I2's bulk-read response shape (LLD §5.4).

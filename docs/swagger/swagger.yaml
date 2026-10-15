@@ -85,6 +85,12 @@ definitions:
     type: object
   http.PlanPatchRequest:
     properties:
+      api_rate_limit_rps:
+        minimum: 1
+        type: integer
+      api_request_budget_monthly:
+        type: integer
+        x-nullable: "true"
       audit_query_window_days:
         minimum: 1
         type: integer
@@ -98,6 +104,17 @@ definitions:
       feature_set:
         additionalProperties: {}
         type: object
+      llm_token_quota_monthly:
+        type: integer
+        x-nullable: "true"
+      model_tier:
+        description: ModelTier accepts "basic", "standard", or "premium"; null is
+          rejected (CD-41).
+        enum:
+        - basic
+        - standard
+        - premium
+        type: string
       record_version:
         type: integer
       sso_enabled:
@@ -113,6 +130,11 @@ definitions:
     type: object
   http.PlanResponse:
     properties:
+      api_rate_limit_rps:
+        type: integer
+      api_request_budget_monthly:
+        type: integer
+        x-nullable: "true"
       audit_query_window_days:
         example: 365
         type: integer
@@ -132,11 +154,27 @@ definitions:
       feature_set:
         additionalProperties: {}
         type: object
+      llm_token_quota_monthly:
+        type: integer
+        x-nullable: "true"
+      model_tier:
+        description: |-
+          ModelTier is a catalog grant consumed by Entitlements and rendered into the
+          Model Gateway allow-list (CD-41). The list of models per tier is owned by
+          the LLM team; Catalog only holds the tier label.
+        enum:
+        - basic
+        - standard
+        - premium
+        type: string
       record_version:
         type: integer
       sso_enabled:
         type: boolean
       tender_limit:
+        description: |-
+          TenderLimit is the maximum number of concurrent active tenders (tenders with an assigned workflow).
+          Null means unlimited. Known as concurrent_tender_limit in the Entitlements service and Commercial HLD §6.2/§7.3 (CD-16b mapping).
         type: integer
         x-nullable: "true"
       trial_duration_days:

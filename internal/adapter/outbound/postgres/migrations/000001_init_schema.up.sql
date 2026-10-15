@@ -1,7 +1,8 @@
 -- Initial schema for the Catalog / Admin Config Service (LLD §5).
 -- departments and plans are global, non-tenant-scoped reference tables —
 -- no tenant_id column, no RLS (LLD §9). Shape is byte-identical to the
--- source O&M LLD's departments/plans tables.
+-- source O&M LLD's departments/plans tables plus the quota columns added
+-- per Commercial HLD §6.2 (CD-16a) and CAT-D15.
 --
 -- Single consolidated migration (pre-production; this service has not yet
 -- been deployed, so no environment has applied a prior multi-file history
@@ -50,29 +51,73 @@ ON CONFLICT (code) DO NOTHING;
 -- ── plans (LLD §5.2) ─────────────────────────────────────────────────────
 
 CREATE TABLE public.plans (
-    code                    public.tenant_plan     NOT NULL,
-    display_name            text                   NOT NULL,
-    workflow_template_limit int,                                                -- NULL = unlimited (CAT-D6)
-    tender_limit            int,                                                -- NULL = unlimited (CAT-D6)
-    trial_duration_days     int                    NOT NULL,
-    sso_enabled             boolean                NOT NULL DEFAULT false,
-    custom_branding         public.branding_level  NOT NULL DEFAULT 'none',
-    feature_set             jsonb                  NOT NULL DEFAULT '{}'::jsonb,
-    record_version          bigint                 NOT NULL DEFAULT 1,
-    created_at              timestamptz            NOT NULL DEFAULT now(),
-    updated_at              timestamptz            NOT NULL DEFAULT now(),
-    CONSTRAINT plans_pkey                    PRIMARY KEY (code),
-    CONSTRAINT plans_display_name_not_empty  CHECK (display_name <> ''),
-    CONSTRAINT plans_wf_limit_nonneg         CHECK (workflow_template_limit IS NULL OR workflow_template_limit >= 0),
-    CONSTRAINT plans_tender_limit_nonneg     CHECK (tender_limit IS NULL OR tender_limit >= 0),
-    CONSTRAINT plans_trial_days_nonneg       CHECK (trial_duration_days >= 0),
-    CONSTRAINT plans_record_version_positive CHECK (record_version > 0)
+    code                       public.tenant_plan    NOT NULL,
+    display_name               text                  NOT NULL,
+    workflow_template_limit    int,                            -- NULL = unlimited (CAT-D6)
+    tender_limit               int,                            -- NULL = unlimited (CAT-D6)
+    trial_duration_days        int                   NOT NULL,
+    sso_enabled                boolean               NOT NULL DEFAULT false,
+    custom_branding            public.branding_level NOT NULL DEFAULT 'none',
+    audit_query_window_days    int                   NOT NULL, -- CAT-D15; governs UI query window only, never retention
+    llm_token_quota_monthly    bigint,                         -- NULL = unlimited (CD-16a); bigint for quotas > 2.1B
+    api_request_budget_monthly bigint,                         -- NULL = unlimited (CD-16a); bigint for quotas > 2.1B
+    api_rate_limit_rps         int                   NOT NULL, -- always finite; no unlimited rps (IAM HLD §7.3)
+    feature_set                jsonb                 NOT NULL DEFAULT '{}'::jsonb,
+    -- CD-41: catalog grant consumed by Entitlements → Model Gateway allow-list.
+    -- The per-tier model list is owned by the LLM team; Catalog only holds the tier label.
+    model_tier                 text                  NOT NULL DEFAULT 'basic',
+    record_version             bigint                NOT NULL DEFAULT 1,
+    created_at                 timestamptz           NOT NULL DEFAULT now(),
+    updated_at                 timestamptz           NOT NULL DEFAULT now(),
+    CONSTRAINT plans_pkey                               PRIMARY KEY (code),
+    CONSTRAINT plans_display_name_not_empty             CHECK (display_name <> ''),
+    CONSTRAINT plans_wf_limit_nonneg                    CHECK (workflow_template_limit    IS NULL OR workflow_template_limit    >= 0),
+    CONSTRAINT plans_tender_limit_nonneg                CHECK (tender_limit               IS NULL OR tender_limit               >= 0),
+    CONSTRAINT plans_trial_days_nonneg                  CHECK (trial_duration_days >= 0),
+    CONSTRAINT plans_record_version_positive            CHECK (record_version > 0),
+    CONSTRAINT plans_audit_query_window_days_positive   CHECK (audit_query_window_days > 0),
+    CONSTRAINT plans_llm_quota_positive                 CHECK (llm_token_quota_monthly    IS NULL OR llm_token_quota_monthly    > 0),
+    CONSTRAINT plans_api_budget_positive                CHECK (api_request_budget_monthly IS NULL OR api_request_budget_monthly > 0),
+    CONSTRAINT plans_api_rps_positive                   CHECK (api_rate_limit_rps > 0),
+    CONSTRAINT plans_model_tier_valid                   CHECK (model_tier IN ('basic', 'standard', 'premium'))
 );
 
-INSERT INTO public.plans (code, display_name, workflow_template_limit, tender_limit, trial_duration_days, sso_enabled, custom_branding, feature_set) VALUES
-    ('starter',    'Starter',     5,    10,   30, false, 'none', '{}'::jsonb),
-    ('pro',        'Pro',         50,   100,  30, false, 'logo', '{}'::jsonb),
-    ('enterprise', 'Enterprise',  NULL, NULL, 30, true,  'logo', '{"require_mfa_all_users_allowed": true}'::jsonb)
+-- Seed values from Commercial HLD §6.2 and HLD §6.6 (audit window):
+--   tender_limit: 25 / 250 / unlimited  (CD-16c corrected from 10/100)
+--   trial_duration_days: 14 / 30 / 30   (CD-16c corrected from 30/30/30)
+--   sso_enabled: false / true / true    (CD-16c corrected from false/false/true)
+--   audit_query_window_days: 365 / 1095 / 2555  (1 y / 3 y / 7 y)
+--   llm_token_quota_monthly: 500K / 5M / 25M    (CD-16a)
+--   api_request_budget_monthly: 250K / 2.5M / 25M (CD-16a)
+--   api_rate_limit_rps: 10 / 50 / 200           (CD-16a)
+--   model_tier: basic / standard / premium       (CD-41; pending Product confirmation)
+--   dedicated_workflow_queue: absent / absent / true in feature_set (CD-28; Enterprise only)
+INSERT INTO public.plans (
+    code, display_name,
+    workflow_template_limit, tender_limit, trial_duration_days,
+    sso_enabled, custom_branding,
+    audit_query_window_days,
+    llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps,
+    feature_set, model_tier
+) VALUES
+    ('starter',    'Starter',
+     5,    25,   14,
+     false, 'none',
+     365,
+     500000,   250000,   10,
+     '{}'::jsonb, 'basic'),
+    ('pro',        'Pro',
+     50,   250,  30,
+     true,  'logo',
+     1095,
+     5000000,  2500000,  50,
+     '{}'::jsonb, 'standard'),
+    ('enterprise', 'Enterprise',
+     NULL, NULL, 30,
+     true,  'logo',
+     2555,
+     25000000, 25000000, 200,
+     '{"require_mfa_all_users_allowed": true, "dedicated_workflow_queue": true}'::jsonb, 'premium')
 ON CONFLICT (code) DO NOTHING;
 
 -- ── lifecycle-enforcement triggers, ported from the O&M LLD (LLD §5.1) ───

@@ -21,6 +21,6 @@ func TestNoopEventNotifier_DepartmentNeverErrors(t *testing.T) {
 func TestNoopEventNotifier_PlanNeverErrors(t *testing.T) {
 	var n port.EventNotifier = NewNoopEventNotifier()
 	for _, tier := range []string{"starter", "pro", "enterprise"} {
-		assert.NoError(t, n.NotifyPlanChanged(context.Background(), tier))
+		assert.NoError(t, n.NotifyPlanChanged(context.Background(), tier, nil))
 	}
 }

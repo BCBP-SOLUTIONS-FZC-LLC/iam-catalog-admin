@@ -15,6 +15,8 @@ history (§ "Revision history").
 
 ### Added
 
+- **CAT-I1 response wire contract test** (`TestInternalHandler_Departments_CAT_I1_WireContract`, `internal/adapter/inbound/http/internal_handler_test.go`) — decodes the handler's JSON response via a consumer-shaped struct (not `InternalDepartmentsResponse`) to pin all JSON field names (`id`, `code`, `name`, `is_system`, `is_active`, `record_version`) and the RFC 3339 `as_of` top-level field. Any field rename in `DepartmentResponse` now fails this test. Closes GM-GAP-004.
+
 - **TND-Q3: five additional system departments seeded** — `000001_init_schema` extended to seed `TENDER_BD` (Tender / BD), `CONTRACTS` (Contracts), `PLANNING` (Planning), `HSE` (HSE), and `QA_QC` (QA / QC) as `is_system = true` catalog entries, bringing the global system-department count from 5 to 10. All five share the same immutability and retirement-prevention invariants as the original five (D-11, `chk_system_department_active`). Per-tenant activation/deactivation remains a concern for `iam-org-membership`; no per-tenant adjustment is made here (TND-Q3 §2.2, status: resolved at catalog layer).
 
 - **`PlanCatalogChanged` SNS event** — CAT-5 plan patches now publish a `PlanCatalogChanged` event to `iam-catalog-events` after every successful write, so downstream consumers can immediately clear their `om:plans` caches instead of waiting for the 600 s TTL. Closes the `om:plans` cache-invalidation gap (no consumer exists yet for `catalog-orgm-plans-q`; publisher side is complete and infra-gated by `CATALOG_SNS_TOPIC_ARN`).
@@ -38,6 +40,18 @@ history (§ "Revision history").
 - **`notify()` error logging** — Both `DepartmentService.notify()` and `PlanService.notify()` now log a structured `Warn` line when a publish fails (previously silently discarded), using the already-wired `s.logger`. Noop path (unset `CATALOG_SNS_TOPIC_ARN`) remains silent.
 
 ### Changed
+
+- **Go toolchain 1.26.6 → 1.26.9** — fixes 12 stdlib vulnerabilities (GO-2026-6613, GO-2026-6612, GO-2026-6611, GO-2026-6610, GO-2026-6609, GO-2026-6608, GO-2026-6607, GO-2026-6605, GO-2026-6603, GO-2026-6600, GO-2026-6599; in `net/http`, `crypto/tls`, `html/template`, `net/textproto`). `go.mod` directive updated to `go 1.26.9`.
+
+- **`platform-pgcommon` v1.3.0 → `/v2` v2.0.1** (CAT-GAP-011 — fleet alignment with `iam-audit-log`'s v2.0.1). All 17 Go source files updated: import paths changed from `platform-pgcommon/…` to `platform-pgcommon/v2/…`. `main.go`: `pgmetrics.InitWithRegisterer(name, version, reg)` replaced by `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), reg)` — the v2 API adopts the platform Observability Standard's `{domain, service, environment}` identity model instead of `{service, version}`.
+
+- **Security and dependency updates** — `golang.org/x/net` v0.59.0 → v0.61.0 (GO-2026-6617: HTTP/2 HPACK encoder race); `prometheus/client_golang` v1.24.1 → v1.25.0; `redis/go-redis/v9` v9.22.0 → v9.23.0; `alicebob/miniredis/v2` v2.39.0 → v2.40.0; `aws-sdk-go-v2` core v1.47.1 → v1.47.3 (+ config v1.33.9, credentials v1.20.9, glue v1.171.0, sns v1.47.5, sqs v1.52.4, and all sub-module patch bumps); `x/crypto` v0.58.0, `x/sys` v0.49.0, `x/text` v0.43.0, `x/sync` v0.24.0. `govulncheck` reports 0 findings after all updates.
+
+- **Swagger regenerated** — `docs/swagger/` now correctly includes `api_rate_limit_rps`, `api_request_budget_monthly`, `llm_token_quota_monthly`, `model_tier` in both `PlanPatchRequest` and `PlanResponse` definitions (fields existed in `dto.go` but were absent from the previously committed swagger artifacts).
+
+- **CAT-I1 SLO published in README** — `### SLOs (published contract)` table added to the Observability section, documenting ≤30 ms p99 for CAT-I1/CAT-I2 with consumer alerting guidance (p99 > 500 ms threshold on `platform_dependency_request_seconds{dependency=catalog}`). Closes GM-GAP-005.
+
+- **iam-group-mapping now an active CAT-I1 consumer** — `catalog-groupmap-q` SQS queue is provisioned and live; removed "(future)" qualifier from all README/ARCHITECTURE references to the Group Mapping Service as a CAT-I1 caller.
 
 - **`platform-events` upgraded v1.4.0 → v2.1.0** — Import paths updated throughout (`/v2/pkg/...`). `events.InitWithRegisterer` replaced with `events.InitMetrics(MetricsIdentity{Domain, Service}, registerer)` in `main.go`. All 13 test packages pass with v2. Glue frame wire format is now identical between this service (publisher) and `iam-org-membership`/`iam-group-mapping` (consumers), closing CAT-GAP-001 and CAT-GAP-007.
 

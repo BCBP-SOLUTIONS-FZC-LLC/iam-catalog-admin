@@ -2,7 +2,7 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-catalog-admin`.
 
-`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.6) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.42, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, the audit drainer that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
+`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.9) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.47, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, the audit drainer that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
 
 **Does not own:** the audit trail itself (the Audit Log Service is the system of record; this service only buffers entries in `pending_audit_entries` until delivered); the per-tenant feature-flag override delta (`tenants.feature_flags` — stays on Core's own `tenants` row; this service supplies only the baseline `plans.feature_set`, and Core merges the two at I-8 read time); pricing/billing (Billing Service); usage metering against the entitlement ceilings this service defines (Usage & Metering Service); I-8 hot-path entitlement resolution (AuthZ Enrichment, via Core — this service has no relationship with AuthZ Enrichment at all, direct or indirect); tenant-facing department/plan *management* (`GET /api/v1/tenants/:id/departments` stays in Core); credentials, MFA, JWT issuance (Keycloak, via Realm Provisioner).
 
@@ -231,9 +231,9 @@ doesn't also open the API port.
 
 Every write commits its business-table change — together with its audit entry in
 `pending_audit_entries`, in the same transaction — and invalidates the affected `cat:*` key; a
-department write then publishes its best-effort `DepartmentCatalogChanged` hint (see "Event and
-outbox flow" below). The diagram is CAT-2; CAT-1 (`Insert`, no pre-image) and CAT-5
-(`PlanRepository.Update`, no SNS hint) follow the same shape. Unlike `iam-org-membership`, a write here never opens more than one
+department write then publishes its best-effort `DepartmentCatalogChanged` hint and a plan write
+publishes its best-effort `PlanCatalogChanged` hint (see "Event and outbox flow" below). The diagram is CAT-2; CAT-1 (`Insert`, no pre-image) and CAT-5
+(`PlanRepository.Update`, also publishes `PlanCatalogChanged` best-effort) follow the same shape. Unlike `iam-org-membership`, a write here never opens more than one
 transaction, and nothing after the commit can fail it: audit delivery to Audit Log happens later,
 in the background (see "Audit delivery" below).
 
@@ -283,8 +283,8 @@ Inside that one transaction (LLD §7.6.1), the pre-image `SELECT ... FOR UPDATE`
 half of the audit diff, locked so no other write lands in between (a missing row `404`s there);
 after the `UPDATE`, `enqueueAuditFromTx` inserts the `config.department.updated` entry
 (`domain.DepartmentUpdatedAudit`'s before/after diff) under `domain.AuditKey`. CAT-1's `Insert()`
-and CAT-5's `PlanRepository.Update()` enqueue theirs the same way (CAT-5's diff covers every plan
-column, `audit_query_window_days` included, plus each `feature_set.<key>`). A no-op PATCH bumps no
+and CAT-5's `PlanRepository.Update()` enqueue theirs the same way (CAT-5's audit diff covers every plan
+column, including `audit_query_window_days`, `llm_token_quota_monthly`, `api_request_budget_monthly`, and `api_rate_limit_rps`, plus each `feature_set.<key>`). A no-op PATCH bumps no
 `record_version` and enqueues nothing. The caller identity reaches the repository as a
 `domain.AuditRequest` on the context (`IdentityBridgeMiddleware` → `port.WithAuditRequest`), so no
 repository port or service signature changed.
@@ -439,20 +439,22 @@ record_version, created_at, updated_at
 -- plans (exactly 3 rows: starter/pro/enterprise — PK is the code, no create/delete)
 code (PK), display_name, workflow_template_limit (nullable = unlimited),
 tender_limit (nullable = unlimited), trial_duration_days, sso_enabled,
-custom_branding (none|logo), audit_query_window_days (int > 0, 000003), feature_set (jsonb),
+custom_branding (none|logo), audit_query_window_days (int > 0),
+llm_token_quota_monthly (nullable = unlimited), api_request_budget_monthly (nullable = unlimited),
+api_rate_limit_rps (nullable = unlimited), feature_set (jsonb),
 record_version, created_at, updated_at
+-- Seed: starter 5/25/14d/false/none/365/500K/250K/10; pro 50/250/30d/true/logo/1095/5M/2.5M/50;
+--       enterprise NULL/NULL/30d/true/logo/2555/25M/25M/200
 -- trigger: touch_row
 ```
 
 Full DDL: `internal/adapter/outbound/postgres/migrations/000001_init_schema.up.sql` — one
-consolidated migration (tables + seed data, lifecycle-enforcement triggers, and the single
-`catalog_admin_app` DB role — `SELECT`/`INSERT`/`UPDATE`, no `DELETE`, no `BYPASSRLS` grant since
-there is nothing to bypass), consolidated while this service was pre-production and no environment
-had applied an earlier multi-file history. `000002_pending_audit_entries.up.sql` adds the third
-table, additively, and `000003_plans_audit_query_window_days.up.sql` adds
-`plans.audit_query_window_days` (CAT-D15 — HLD §6.6's query window, seeded 365/1095/2555 with
-`trg_touch_plans` disabled during the backfill so no `record_version` moves; read by the Audit Log
-Service from CAT-I2):
+consolidated migration (tables + all plan columns including the three metered-quota columns
+`llm_token_quota_monthly`/`api_request_budget_monthly`/`api_rate_limit_rps` added for CD-16,
+corrected seed values per Commercial HLD §6.2 + audit_query_window_days per CAT-D15 + seed data,
+lifecycle-enforcement triggers, and the single `catalog_admin_app` DB role), consolidated while
+this service was pre-production and no environment had applied an earlier history.
+`000002_pending_audit_entries.up.sql` adds the audit delivery buffer, additively:
 
 ```sql
 -- pending_audit_entries (audit delivery buffer — rows deleted once Audit Log accepts them)
@@ -472,9 +474,7 @@ schema encodes neither.
 
 ## Event and outbox flow
 
-This service publishes exactly one event type, `DepartmentCatalogChanged`, to SNS topic
-`iam-catalog-events` after every successful CAT-1 (department create) or CAT-2 (department
-rename/retire) write. It consumes zero events.
+This service publishes two event types to SNS topic `iam-catalog-events`: `DepartmentCatalogChanged` (after every CAT-1/CAT-2 write) and `PlanCatalogChanged` (after every CAT-5 write). The publish is best-effort, fire-and-forget. It consumes zero events.
 
 **Design: best-effort, fire-and-forget (no transactional outbox)**
 
@@ -542,7 +542,7 @@ pg collectors together.
   `iam_catalog_admin_cache_hits_total{key}` / `iam_catalog_admin_cache_misses_total{key}`
   (`internal/adapter/outbound/metrics`), plus the generic per-route HTTP metrics
   (`http_requests_total`/`http_request_duration_seconds`) `platform-gincommon` registers for free
-  and `pgcommon_*` pool/query instruments from `pgmetrics.InitWithRegisterer` — all on
+  and `pgcommon_*` pool/query instruments from `pgmetrics.InitWithIdentity` — all on
   `gincommon.MetricsRegisterer()`.
   Prefixed `iam_catalog_admin_` (`<domain>_<service>_<metric>`, the Enterprise Platform
   Observability Standard's Tier 3 naming) with `{domain, service, environment}` const labels; the
@@ -703,8 +703,8 @@ Audit Log shares this namespace, so the peer has no `namespaceSelector` (same na
 
 Since this service had never been deployed, its original schema was consolidated into one
 `000001_init_schema` migration rather than an incremental history with dead expand/contract steps
-to carry forward. `000002_pending_audit_entries` and `000003_plans_audit_query_window_days` are
-additive and forward-only on top of it.
+to carry forward. `000002_pending_audit_entries` is additive and forward-only on top of it.
+Only two migrations exist now.
 `MIGRATION_DATABASE_URL` (a direct, non-PgBouncer DSN) is required whenever `PG_BOUNCER_MODE=true`,
 because the migration runner's `pg_advisory_lock` is session-scoped and breaks under transaction
 pooling. `RunMigrations` runs under its own 60s timeout (not the process's unbounded background
@@ -919,7 +919,7 @@ lifecycle").
 | [`.claude/operations.md`](.claude/operations.md) | Security, observability, configuration, CI/CD |
 | [`.claude/development-guide.md`](.claude/development-guide.md) | Design decisions, extending, workflow, troubleshooting, error codes |
 | [`docs/architecture/README.md`](docs/architecture/README.md) | Standalone Mermaid diagram set index (the `.mmd` files embedded above) |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.42) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.47) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
 | [`README.md`](README.md) | API overview, local dev, environment variables |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |
 

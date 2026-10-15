@@ -16,7 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/pgstate"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/requestctx"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"net/http"
@@ -52,15 +52,25 @@ func IdentityBridgeMiddleware() gin.HandlerFunc {
 			return
 		}
 		var userID uuid.UUID
-		if platformRc.UserID == "iam-system" {
+		switch platformRc.UserID {
+		case "iam-system":
+			// iam-system maps to uuid.Nil; audit entries record the SystemActorID
+			// sentinel via the uuid.Nil branch in domain.newAuditEntry.
 			userID = uuid.Nil
-		} else if id, err := uuid.Parse(platformRc.UserID); err == nil {
+		case "commercial-system":
+			// commercial-system maps to its own fixed UUID — NOT uuid.Nil — so
+			// request logs and any future audit entries show a distinct principal
+			// rather than the iam-system sentinel (CD-19, LLD §10).
+			userID = uuid.MustParse(domain.CommercialSystemActorID)
+		default:
+			id, err := uuid.Parse(platformRc.UserID)
+			if err != nil {
+				er := newErrorResponse(c, "missing_identity_headers", "x-user-id header is not a valid UUID")
+				er.Status = http.StatusUnauthorized
+				c.AbortWithStatusJSON(http.StatusUnauthorized, er)
+				return
+			}
 			userID = id
-		} else {
-			er := newErrorResponse(c, "missing_identity_headers", "x-user-id header is not a valid UUID")
-			er.Status = http.StatusUnauthorized
-			c.AbortWithStatusJSON(http.StatusUnauthorized, er)
-			return
 		}
 		tenantID, err := uuid.Parse(platformRc.TenantID)
 		if err != nil {
@@ -112,19 +122,69 @@ func RequireJSONContentType() gin.HandlerFunc {
 	}
 }
 
-// RequireSystemRole gates /api/v1/internal/* to the reserved iam-system
-// principal (LLD §10 — CAT-I1/CAT-I2 are mesh-only). NetworkPolicy is the
-// primary defence; this middleware is defense-in-depth.
+// RequireSystemRole gates a route group to the reserved iam-system principal
+// only. Kept for backward compatibility; prefer RequireInternalRole for the
+// /api/v1/internal/* group, which must also admit commercial-system (CD-19).
 func RequireSystemRole() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rc, ok := requestctx.FromContext(c.Request.Context())
-		if !ok || !rc.HasRole("iam-system") {
+		if !ok || !rc.IsSystem() {
 			er := newErrorResponse(c, "insufficient_role", "internal route requires iam-system role")
 			er.Status = http.StatusForbidden
 			c.AbortWithStatusJSON(http.StatusForbidden, er)
 			return
 		}
 		c.Next()
+	}
+}
+
+// commercialSystemPlanRoute is the one and only internal route admitted to
+// commercial-system (Entitlements, CD-19). The allow-list check in
+// RequireInternalRole uses c.FullPath() (the matched route template, not the
+// raw request path) so it catches all HTTP methods on the same template.
+const commercialSystemPlanRoute = "/api/v1/internal/plans"
+
+// RequireInternalRole is the group-level gate for /api/v1/internal/*.
+//
+//   - iam-system: admitted on every route in the group (Core, Group Mapping,
+//     Audit Log — all existing callers). Handlers still re-check with
+//     requireSystem / requireInternalCaller as a second layer.
+//
+//   - commercial-system: admitted ONLY on GET /api/v1/internal/plans (CAT-I2,
+//     CD-19). Every other route — including any route added in the future —
+//     returns 403 HERE at the group level, before the handler is reached.
+//     This explicit allow-list (method + matched route template) means a new
+//     internal route is automatically off-limits to commercial-system until
+//     someone deliberately widens the list.
+//
+//   - Any other principal: 403.
+func RequireInternalRole() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rc, ok := requestctx.FromContext(c.Request.Context())
+		if !ok {
+			er := newErrorResponse(c, "insufficient_role", "internal route requires iam-system or commercial-system role")
+			er.Status = http.StatusForbidden
+			c.AbortWithStatusJSON(http.StatusForbidden, er)
+			return
+		}
+		if rc.IsSystem() {
+			c.Next()
+			return
+		}
+		if rc.IsCommercialSystem() {
+			if c.Request.Method == http.MethodGet && c.FullPath() == commercialSystemPlanRoute {
+				c.Next()
+				return
+			}
+			er := newErrorResponse(c, "insufficient_role",
+				"commercial-system is only admitted on GET /api/v1/internal/plans")
+			er.Status = http.StatusForbidden
+			c.AbortWithStatusJSON(http.StatusForbidden, er)
+			return
+		}
+		er := newErrorResponse(c, "insufficient_role", "internal route requires iam-system or commercial-system role")
+		er.Status = http.StatusForbidden
+		c.AbortWithStatusJSON(http.StatusForbidden, er)
 	}
 }
 
@@ -335,8 +395,8 @@ func requireOperator(c *gin.Context) error {
 	return nil
 }
 
-// requireSystem is the defense-in-depth gate re-checked inside every
-// /internal/* handler, mirroring requireOperator's pattern.
+// requireSystem is the defense-in-depth gate re-checked inside CAT-I1.
+// Accepts iam-system only — commercial-system is not admitted on CAT-I1.
 func requireSystem(c *gin.Context) error {
 	rc, ok := requestctx.FromContext(c.Request.Context())
 	if !ok {
@@ -344,6 +404,20 @@ func requireSystem(c *gin.Context) error {
 	}
 	if !rc.IsSystem() {
 		return domain.NewError(domain.ErrInsufficientRole, "iam-system required")
+	}
+	return nil
+}
+
+// requireInternalCaller is the defense-in-depth gate re-checked inside
+// CAT-I2. Admits both iam-system and commercial-system (CD-19) — the only
+// two trusted mesh principals allowed on GET /api/v1/internal/plans.
+func requireInternalCaller(c *gin.Context) error {
+	rc, ok := requestctx.FromContext(c.Request.Context())
+	if !ok {
+		return domain.NewError(domain.ErrMissingIdentity, "missing identity")
+	}
+	if !rc.IsSystem() && !rc.IsCommercialSystem() {
+		return domain.NewError(domain.ErrInsufficientRole, "iam-system or commercial-system required")
 	}
 	return nil
 }

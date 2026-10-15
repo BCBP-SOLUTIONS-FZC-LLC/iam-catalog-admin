@@ -35,8 +35,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
 )
 
 // buildVersion is injected by -ldflags at build time (see Dockerfile / Makefile).
@@ -106,7 +106,16 @@ func main() {
 	constLabels["domain"] = "iam"
 	constLabels["environment"] = appEnv
 	catmetrics.Register(gincommon.MetricsRegisterer(), constLabels)
-	pgmetrics.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
+	if pgWarns, pgErr := pgmetrics.InitWithIdentity(
+		pgmetrics.IdentityFromLabels(constLabels),
+		gincommon.MetricsRegisterer(),
+	); pgErr != nil {
+		log.Warn("pgmetrics init failed", map[string]interface{}{"error": pgErr.Error()})
+	} else {
+		for _, w := range pgWarns {
+			log.Warn("pgmetrics registration warning", map[string]interface{}{"metric": w.Metric, "error": w.Err.Error()})
+		}
+	}
 	// platform-events v2: InitWithRegisterer was removed; use InitMetrics with the
 	// mandatory {domain, service, environment} identity instead (CHANGELOG v2.0.0).
 	// Warnings are logged but never fatal — a metric already registered with a

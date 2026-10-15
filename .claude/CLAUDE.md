@@ -6,7 +6,7 @@ Service** (`iam-catalog-admin`), a Go microservice in the IAM subsystem.
 ## What This Repo Is
 
 `iam-catalog-admin` is a **private Go service** (module:
-`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.6) that is the authoritative system
+`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.9) that is the authoritative system
 of record for the platform's two **global, non-tenant-scoped** reference catalogs:
 
 - **`departments`** — the operator-managed list of departments a tenant may activate (10 seeded
@@ -288,9 +288,9 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon   v1.6.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon    v1.3.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2   v2.1.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon      v1.6.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2  v2.0.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2    v2.1.0
 )
 ```
 
@@ -298,11 +298,12 @@ require (
   `ProtectedMiddlewares`, `HealthHandler`, `InitTracingFromEnv`, `MetricsRegisterer`,
   `MetricsHandler`, `NewSpanTracer` (pgcommon pool tracer), `InjectTraceContext` (outbound HTTP).
   v1.6.0 requires `Config.Domain` and `Config.Environment` fields.
-- `platform-pgcommon` — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
+- `platform-pgcommon/v2` v2.0.1 — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
   (`pkg/migrate.Runner`), `RunInTx`, `IsUniqueViolation`/`IsCheckViolation`/`ConstraintName`/
   `IsConnectionException`/`IsInsufficientResources`/`IsPgError` helpers,
-  `pgmetrics.InitWithRegisterer`. `pgcommon.Config.Tracer` is now wired via `gincommon.NewSpanTracer`
-  (previously via the now-deleted `internal/adapter/outbound/postgres/otel_tracer.go`).
+  `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), reg)` (v2 replaced
+  `InitWithRegisterer` with an `Identity{Domain, Service, Environment}` model). `pgcommon.Config.Tracer`
+  is wired via `gincommon.NewSpanTracer` (previously via the now-deleted `internal/adapter/outbound/postgres/otel_tracer.go`).
 
 **Direct dependency: `platform-events/v2` v2.1.0** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher` + `events.WithCodec`); no transactional
@@ -350,7 +351,7 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   default 8081) so NetworkPolicy can grant scrape access without also granting API access.
   Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingFromEnv()`
   always, `ObservabilityMiddlewares` primed before `catmetrics.Register` /
-  `pgmetrics.InitWithRegisterer`, `pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)`.
+  `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), gincommon.MetricsRegisterer())`, `pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)`.
   EventNotifier wiring: `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set — two publishers,
   one per `EventType` attribute (`DepartmentCatalogChanged` / `PlanCatalogChanged`), both backed by
   `platform-events/v2 NewSNSPublisher` via `eventsadapter.NewGlueCodecFromEnv` (AWS region/endpoint

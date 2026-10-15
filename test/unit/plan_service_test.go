@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var _ port.EventNotifier = (*fakeEventNotifier)(nil)
+
 // fakePlanRepo is an in-memory port.PlanRepository.
 type fakePlanRepo struct {
 	rows map[domain.TenantPlan]domain.Plan
@@ -23,18 +25,23 @@ type fakePlanRepo struct {
 
 func newFakePlanRepo() *fakePlanRepo {
 	limit := func(n int) *int { return &n }
+	quota := func(n int64) *int64 { return &n }
 	return &fakePlanRepo{rows: map[domain.TenantPlan]domain.Plan{
 		domain.PlanStarter: {
 			Code: domain.PlanStarter, DisplayName: "Starter",
-			WorkflowTemplateLimit: limit(5), TenderLimit: limit(10),
-			TrialDurationDays: 30, CustomBranding: domain.BrandingNone,
-			FeatureSet: map[string]any{}, RecordVersion: 1,
+			WorkflowTemplateLimit: limit(5), TenderLimit: limit(25),
+			LLMTokenQuotaMonthly: quota(500_000), APIRequestBudgetMonthly: quota(250_000),
+			APIRateLimitRPS:   10,
+			TrialDurationDays: 14, CustomBranding: domain.BrandingNone,
+			FeatureSet: map[string]any{}, ModelTier: "basic", RecordVersion: 1,
 		},
 		domain.PlanEnterprise: {
 			Code: domain.PlanEnterprise, DisplayName: "Enterprise",
 			WorkflowTemplateLimit: nil, TenderLimit: nil,
+			LLMTokenQuotaMonthly: quota(25_000_000), APIRequestBudgetMonthly: quota(25_000_000),
+			APIRateLimitRPS:   200,
 			TrialDurationDays: 30, SSOEnabled: true, CustomBranding: domain.BrandingLogo,
-			FeatureSet: map[string]any{}, RecordVersion: 1,
+			FeatureSet: map[string]any{"dedicated_workflow_queue": true}, ModelTier: "premium", RecordVersion: 1,
 		},
 	}}
 }
@@ -73,6 +80,15 @@ func (f *fakePlanRepo) Update(_ context.Context, code domain.TenantPlan, patch *
 	if patch.TenderLimit != nil {
 		p.TenderLimit = *patch.TenderLimit
 	}
+	if patch.LLMTokenQuotaMonthly != nil {
+		p.LLMTokenQuotaMonthly = *patch.LLMTokenQuotaMonthly // **int64 → *int64
+	}
+	if patch.APIRequestBudgetMonthly != nil {
+		p.APIRequestBudgetMonthly = *patch.APIRequestBudgetMonthly // **int64 → *int64
+	}
+	if patch.APIRateLimitRPS != nil {
+		p.APIRateLimitRPS = *patch.APIRateLimitRPS // *int → int
+	}
 	if patch.TrialDurationDays != nil {
 		p.TrialDurationDays = *patch.TrialDurationDays
 	}
@@ -87,6 +103,9 @@ func (f *fakePlanRepo) Update(_ context.Context, code domain.TenantPlan, patch *
 	}
 	if patch.FeatureSet != nil {
 		p.FeatureSet = patch.FeatureSet
+	}
+	if patch.ModelTier != nil {
+		p.ModelTier = *patch.ModelTier
 	}
 	p.RecordVersion++
 	f.rows[code] = p
@@ -265,6 +284,72 @@ func TestPlanService_List_CachesFullCatalogAndInvalidatesOnPatch(t *testing.T) {
 	assert.Empty(t, cache.values["cat:plans"], "Patch must invalidate the cache")
 }
 
+// CD-16: llm_token_quota_monthly and api_request_budget_monthly are bigint
+// and reject 0 (as well as negatives). NULL (unlimited) is accepted.
+func TestPlanService_Patch_MonthlyQuotas_ZeroAndNegativeRejected(t *testing.T) {
+	for _, field := range []string{"llm", "api_budget"} {
+		svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+		for _, bad := range []int64{0, -1, -1_000_000} {
+			bp := &bad
+			var patch *domain.PlanPatch
+			if field == "llm" {
+				patch = &domain.PlanPatch{LLMTokenQuotaMonthly: &bp, RecordVersion: 1}
+			} else {
+				patch = &domain.PlanPatch{APIRequestBudgetMonthly: &bp, RecordVersion: 1}
+			}
+			_, err := svc.Patch(context.Background(), domain.PlanStarter, patch)
+			var de *domain.DomainError
+			require.ErrorAs(t, err, &de, "field=%s bad=%d", field, bad)
+			assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+		}
+		// NULL (unlimited) must be accepted
+		var nilQuota *int64
+		var patch *domain.PlanPatch
+		if field == "llm" {
+			patch = &domain.PlanPatch{LLMTokenQuotaMonthly: &nilQuota, RecordVersion: 1}
+		} else {
+			patch = &domain.PlanPatch{APIRequestBudgetMonthly: &nilQuota, RecordVersion: 1}
+		}
+		_, err := svc.Patch(context.Background(), domain.PlanStarter, patch)
+		assert.NoError(t, err, "NULL (unlimited) must be accepted for %s", field)
+	}
+}
+
+// CD-16: api_rate_limit_rps is always a finite positive value (NOT NULL in DB).
+// CAT-5 rejects 0, negatives, and values above the ceiling.
+func TestPlanService_Patch_RPS_Validation(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).WithRPSCeiling(500)
+
+	for _, bad := range []int{0, -1, -100} {
+		v := bad
+		_, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+			APIRateLimitRPS: &v, RecordVersion: 1,
+		})
+		var de *domain.DomainError
+		require.ErrorAs(t, err, &de, "bad rps=%d", bad)
+		assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+		assert.Contains(t, de.Message, "api_rate_limit_rps")
+	}
+
+	// above ceiling
+	aboveCeiling := 501
+	_, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+		APIRateLimitRPS: &aboveCeiling, RecordVersion: 1,
+	})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+	assert.Contains(t, de.Message, "<= 500")
+
+	// valid value
+	ok := 100
+	p, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+		APIRateLimitRPS: &ok, RecordVersion: 1,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 100, p.APIRateLimitRPS)
+}
+
 // CAT-D15: audit_query_window_days alone is a valid CAT-5 patch, and must
 // be at least one day (the DB CHECK is > 0; mirrored here as a 400).
 func TestPlanService_Patch_AuditQueryWindowDays(t *testing.T) {
@@ -275,11 +360,106 @@ func TestPlanService_Patch_AuditQueryWindowDays(t *testing.T) {
 	assert.Equal(t, 730, p.AuditQueryWindowDays)
 
 	for _, bad := range []int{0, -30} {
-		bad := bad
 		_, err := svc.Patch(context.Background(), domain.PlanEnterprise, &domain.PlanPatch{AuditQueryWindowDays: &bad, RecordVersion: 1})
 		var de *domain.DomainError
 		require.ErrorAs(t, err, &de)
 		assert.Equal(t, domain.ErrValidation.Error(), de.Code)
 		assert.Contains(t, de.Message, "audit_query_window_days")
 	}
+}
+
+// CD-41: model_tier accepts basic/standard/premium; rejects any other value.
+func TestPlanService_Patch_ModelTier_ValidValues(t *testing.T) {
+	for _, tier := range []string{"basic", "standard", "premium"} {
+		svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+		v := tier
+		p, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+			ModelTier: &v, RecordVersion: 1,
+		})
+		require.NoError(t, err, "tier=%s", tier)
+		assert.Equal(t, tier, p.ModelTier)
+	}
+}
+
+// CD-41: model_tier rejects any value outside the three allowed tiers.
+func TestPlanService_Patch_ModelTier_InvalidRejected(t *testing.T) {
+	for _, bad := range []string{"gold", "silver", "enterprise", "", "BASIC"} {
+		svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+		v := bad
+		_, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+			ModelTier: &v, RecordVersion: 1,
+		})
+		var de *domain.DomainError
+		require.ErrorAs(t, err, &de, "bad=%q", bad)
+		assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+		assert.Contains(t, de.Message, "model_tier")
+	}
+}
+
+// CD-41: model_tier absent (nil) does not count as a mutable field change —
+// model_tier alone being unset does not trigger the no_mutable_field guard.
+func TestPlanService_Patch_ModelTierAbsent_WithOtherField_OK(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	name := "Starter+"
+	p, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+		DisplayName: &name, RecordVersion: 1,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "basic", p.ModelTier, "model_tier must be unchanged when absent from patch")
+}
+
+// CD-28: enterprise feature_set contains dedicated_workflow_queue=true in seed;
+// starter does not contain it.
+func TestPlanService_Seed_DedicatedWorkflowQueue(t *testing.T) {
+	repo := newFakePlanRepo()
+	enterprise, ok := repo.rows[domain.PlanEnterprise]
+	require.True(t, ok)
+	v, exists := enterprise.FeatureSet["dedicated_workflow_queue"]
+	assert.True(t, exists, "enterprise feature_set must contain dedicated_workflow_queue")
+	assert.Equal(t, true, v)
+
+	starter := repo.rows[domain.PlanStarter]
+	_, starterHas := starter.FeatureSet["dedicated_workflow_queue"]
+	assert.False(t, starterHas, "starter must not contain dedicated_workflow_queue")
+}
+
+// CD-45: feature_set keys containing "." are rollout-style names and must be rejected.
+func TestPlanService_Patch_FeatureSetDottedKeyRejected(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	_, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+		FeatureSet:    map[string]any{"llm.refiner.enabled": true},
+		RecordVersion: 1,
+	})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrInvalidFeatureValue.Error(), de.Code)
+	assert.Equal(t, "llm.refiner.enabled", de.Details["key"])
+}
+
+// CD-41: PlanCatalogChanged is published after a successful model_tier patch.
+func TestPlanService_Patch_ModelTier_PublishesEvent(t *testing.T) {
+	var notified []string
+	notifier := &fakeEventNotifier{onPlanChanged: func(code string) { notified = append(notified, code) }}
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).WithEventNotifier(notifier)
+	v := "standard"
+	_, err := svc.Patch(context.Background(), domain.PlanStarter, &domain.PlanPatch{
+		ModelTier: &v, RecordVersion: 1,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"starter"}, notified, "PlanCatalogChanged must fire exactly once on model_tier patch")
+}
+
+// fakeEventNotifier is a test double for port.EventNotifier.
+type fakeEventNotifier struct {
+	onPlanChanged func(code string)
+}
+
+func (f *fakeEventNotifier) NotifyDepartmentChanged(_ context.Context, _ string, _ string, _ port.DepartmentChangeType) error {
+	return nil
+}
+func (f *fakeEventNotifier) NotifyPlanChanged(_ context.Context, code string, _ map[string]any) error {
+	if f.onPlanChanged != nil {
+		f.onPlanChanged(code)
+	}
+	return nil
 }

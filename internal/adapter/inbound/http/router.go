@@ -311,8 +311,12 @@ func registerAPIRoutes(r *gin.Engine, cfg RouterConfig) {
 	op.GET("/plans/:code", planH.Get)                  // CAT-4
 	op.PATCH("/plans/:code", planH.Patch)              // CAT-5
 
-	// Internal routes — CAT-I1/CAT-I2, mesh-only (LLD §5.3, §10).
-	internal := v1.Group("/internal", RequireSystemRole())
+	// Internal routes — CAT-I1/CAT-I2, mesh-only (LLD §5.3, §10, CD-19).
+	// RequireInternalRole admits iam-system (all internal callers) and
+	// commercial-system (Entitlements → CAT-I2 only). Each handler
+	// defense-in-depth re-checks: CAT-I1 uses requireSystem (iam-system
+	// only); CAT-I2 uses requireInternalCaller (both).
+	internal := v1.Group("/internal", RequireInternalRole())
 	internal.GET("/departments", internalH.Departments) // CAT-I1
 	internal.GET("/plans", internalH.Plans)             // CAT-I2
 }

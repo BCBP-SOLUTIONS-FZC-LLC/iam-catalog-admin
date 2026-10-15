@@ -1,0 +1,15 @@
+# Dev environment overrides for iam-catalog-admin.
+# Merges with values.yaml; only differences are listed here.
+
+env:
+  APP_ENV: dev
+  PG_SSLMODE: disable
+
+# CD-19: Entitlements admitted to CAT-I2 once the commercial namespace exists.
+# Istio not yet active in dev; NetworkPolicy-only enforcement.
+commercialCallers:
+  enabled: true
+  istio:
+    enabled: false
+    trustDomain: cluster.local
+    existingCallerNamespaces: []
