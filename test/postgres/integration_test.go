@@ -394,7 +394,11 @@ func TestPlanRepository_TouchRowBumpsVersionAndTimestamp(t *testing.T) {
 	require.NoError(t, err)
 
 	time.Sleep(10 * time.Millisecond)
-	sso := true
+	// pro is seeded with sso_enabled=true (CD-16c), so patch to false to
+	// produce an actual row change — the trg_touch_plans trigger only fires
+	// WHEN OLD.* IS DISTINCT FROM NEW.*, so a no-op patch would leave
+	// record_version and updated_at unchanged.
+	sso := false
 	after, err := repo.Update(ctx, domain.PlanPro, &domain.PlanPatch{SSOEnabled: &sso, RecordVersion: before.RecordVersion})
 	require.NoError(t, err)
 	require.True(t, after.UpdatedAt.After(before.UpdatedAt))
