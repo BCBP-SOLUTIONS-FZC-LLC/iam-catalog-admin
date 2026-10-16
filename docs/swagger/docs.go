@@ -60,10 +60,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     }
                 }
             }
@@ -95,16 +92,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     }
                 }
             }
@@ -126,16 +117,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     }
                 }
             }
@@ -157,16 +142,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     }
                 }
             }
@@ -203,28 +182,16 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Bad Request"
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "409": {
-                        "description": "duplicate_code",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Conflict — duplicate_code"
                     }
                 }
             }
@@ -250,22 +217,13 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "405": {
-                        "description": "Method Not Allowed",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Method Not Allowed"
                     }
                 }
             },
@@ -308,40 +266,22 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Bad Request"
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     },
                     "409": {
-                        "description": "optimistic_lock_conflict",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Conflict — optimistic_lock_conflict"
                     },
                     "422": {
-                        "description": "field_immutable | system_name_immutable | system_department_cannot_be_retired",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unprocessable — field_immutable | system_name_immutable | system_department_cannot_be_retired"
                     }
                 }
             }
@@ -363,16 +303,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     }
                 }
             }
@@ -408,22 +342,13 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     }
                 }
             },
@@ -470,34 +395,19 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "no_mutable_field | invalid_feature_value | validation_error",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Bad Request — no_mutable_field | invalid_feature_value | validation_error"
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     },
                     "409": {
-                        "description": "optimistic_lock_conflict",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Conflict — optimistic_lock_conflict"
                     }
                 }
             }
@@ -567,33 +477,6 @@ const docTemplate = `{
                 },
                 "record_version": {
                     "type": "integer"
-                }
-            }
-        },
-        "http.ErrorResponse": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "string",
-                    "example": "not_found"
-                },
-                "error": {
-                    "type": "string",
-                    "example": "not_found"
-                },
-                "message": {
-                    "type": "string",
-                    "example": "resource not found"
-                },
-                "request_id": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "integer",
-                    "example": 404
-                },
-                "trace_id": {
-                    "type": "string"
                 }
             }
         },

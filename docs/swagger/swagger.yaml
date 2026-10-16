@@ -43,25 +43,6 @@ definitions:
       record_version:
         type: integer
     type: object
-  http.ErrorResponse:
-    properties:
-      code:
-        example: not_found
-        type: string
-      error:
-        example: not_found
-        type: string
-      message:
-        example: resource not found
-        type: string
-      request_id:
-        type: string
-      status:
-        example: 404
-        type: integer
-      trace_id:
-        type: string
-    type: object
   http.InternalDepartmentsResponse:
     properties:
       as_of:
@@ -224,8 +205,6 @@ paths:
             $ref: '#/definitions/http.DepartmentListResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: CAT-6 — Global department catalog listing
       tags:
       - departments
@@ -247,12 +226,8 @@ paths:
             $ref: '#/definitions/http.DepartmentResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: CAT-7 — Single department read
       tags:
       - departments
@@ -267,12 +242,8 @@ paths:
             $ref: '#/definitions/http.InternalDepartmentsResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: CAT-I1 — Bulk department catalog read (mesh-only)
       tags:
       - internal
@@ -287,12 +258,8 @@ paths:
             $ref: '#/definitions/http.InternalPlansResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: CAT-I2 — Bulk plan catalog read (mesh-only)
       tags:
       - internal
@@ -317,20 +284,12 @@ paths:
             $ref: '#/definitions/http.DepartmentResponse'
         "400":
           description: Bad Request
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "409":
-          description: duplicate_code
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+          description: Conflict — duplicate_code
       summary: CAT-1 — Add global-catalog department
       tags:
       - operator
@@ -348,16 +307,10 @@ paths:
       responses:
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "405":
           description: Method Not Allowed
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: CAT-3 — Blocked (405); retire via CAT-2 is_active=false
       tags:
       - operator
@@ -388,28 +341,16 @@ paths:
             $ref: '#/definitions/http.DepartmentResponse'
         "400":
           description: Bad Request
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "409":
-          description: optimistic_lock_conflict
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+          description: Conflict — optimistic_lock_conflict
         "422":
-          description: field_immutable | system_name_immutable | system_department_cannot_be_retired
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+          description: Unprocessable — field_immutable | system_name_immutable | system_department_cannot_be_retired
       summary: CAT-2 — Update name or is_active
       tags:
       - operator
@@ -424,12 +365,8 @@ paths:
             $ref: '#/definitions/http.PlansListResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: CAT-4 — List plan entitlement catalog
       tags:
       - operator
@@ -454,16 +391,10 @@ paths:
             $ref: '#/definitions/http.PlanResponse'
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: CAT-4 — Single plan read by code
       tags:
       - operator
@@ -496,25 +427,15 @@ paths:
           schema:
             $ref: '#/definitions/http.PlanResponse'
         "400":
-          description: no_mutable_field | invalid_feature_value | validation_error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+          description: Bad Request — no_mutable_field | invalid_feature_value | validation_error
         "401":
           description: Unauthorized
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "403":
           description: Forbidden
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
         "409":
-          description: optimistic_lock_conflict
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+          description: Conflict — optimistic_lock_conflict
       summary: CAT-5 — Edit plan entitlements (PATCH-only)
       tags:
       - operator
