@@ -124,7 +124,7 @@ jobs:
             BUILD_VERSION=${{ github.sha }}
             SOURCE_DATE_EPOCH=${{ steps.cache.outputs.SOURCE_DATE_EPOCH }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN }}
 
   # ── gates on build-image, runs in parallel with smoke ─────────────────────
   trivy:
@@ -158,7 +158,7 @@ jobs:
           cache-from: type=gha
           build-args: BUILD_VERSION=${{ github.sha }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN }}
 
       - name: Cache Trivy DB
         uses: actions/cache@v6.1.0
@@ -245,7 +245,7 @@ jobs:
           cache-from: type=gha
           build-args: BUILD_VERSION=${{ github.sha }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN }}
 
       - name: Smoke tests
         run: bash .github/scripts/smoke-tests.sh
@@ -339,7 +339,7 @@ jobs:
             BUILD_VERSION=${{ github.sha }}
             SOURCE_DATE_EPOCH=${{ steps.sde.outputs.SOURCE_DATE_EPOCH }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN }}
           cache-from: |
             type=gha
             type=registry,ref=${{ env.IMAGE_NAME }}:buildcache
