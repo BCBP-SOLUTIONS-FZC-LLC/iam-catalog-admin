@@ -25,7 +25,6 @@
     },
     "feature_set": {
       "type": "object",
-      "description": "The plan tier's updated baseline feature set (CD-28). Included so Core (iam-org-membership) can immediately recompute affected tenants' effective feature_flags on receipt, without a separate CAT-I2 call. An empty object means no feature flags are set for this tier.",
       "additionalProperties": true
     }
   }
