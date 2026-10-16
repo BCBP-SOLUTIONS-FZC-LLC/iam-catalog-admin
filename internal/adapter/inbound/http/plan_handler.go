@@ -6,6 +6,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 )
 
@@ -37,17 +38,17 @@ func planToResponse(p *domain.Plan) PlanResponse {
 // @Tags         operator
 // @Produce      json
 // @Success      200  {object}  PlansListResponse
-// @Failure      401  {object}  ErrorResponse
-// @Failure      403  {object}  ErrorResponse
+// @Failure      401  "Unauthorized"
+// @Failure      403  "Forbidden"
 // @Router       /operator/plans [get]
 func (h *PlanHandler) List(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	plans, err := h.svc.List(c.Request.Context())
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	items := make([]PlanResponse, len(plans))
@@ -66,19 +67,19 @@ func (h *PlanHandler) List(c *gin.Context) {
 // @Produce      json
 // @Param        code  path      string  true  "Plan code"  Enums(starter, pro, enterprise)
 // @Success      200   {object}  PlanResponse
-// @Failure      401   {object}  ErrorResponse
-// @Failure      403   {object}  ErrorResponse
-// @Failure      404   {object}  ErrorResponse
+// @Failure      401   "Unauthorized"
+// @Failure      403   "Forbidden"
+// @Failure      404   "Not Found"
 // @Router       /operator/plans/{code} [get]
 func (h *PlanHandler) Get(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	code := domain.TenantPlan(c.Param("code"))
 	p, err := h.svc.GetByCode(c.Request.Context(), code)
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	c.JSON(http.StatusOK, planToResponse(p))
@@ -96,15 +97,15 @@ func (h *PlanHandler) Get(c *gin.Context) {
 // @Param        code     path      string             true  "Plan code"  Enums(starter, pro, enterprise)
 // @Param        request  body      PlanPatchRequest   true  "Plan patch"
 // @Success      200      {object}  PlanResponse
-// @Failure      400      {object}  ErrorResponse  "no_mutable_field | invalid_feature_value | validation_error"
-// @Failure      401      {object}  ErrorResponse
-// @Failure      403      {object}  ErrorResponse
-// @Failure      404      {object}  ErrorResponse
-// @Failure      409      {object}  ErrorResponse  "optimistic_lock_conflict"
+// @Failure      400      "Bad Request — no_mutable_field | invalid_feature_value | validation_error"
+// @Failure      401      "Unauthorized"
+// @Failure      403      "Forbidden"
+// @Failure      404      "Not Found"
+// @Failure      409      "Conflict — optimistic_lock_conflict"
 // @Router       /operator/plans/{code} [patch]
 func (h *PlanHandler) Patch(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	code := domain.TenantPlan(c.Param("code"))
@@ -124,7 +125,7 @@ func (h *PlanHandler) Patch(c *gin.Context) {
 		RecordVersion           int64           `json:"record_version"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		HandleError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
+		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "invalid request body")))
 		return
 	}
 	// parseLimit distinguishes absent / explicit-null / value for *int fields
@@ -207,32 +208,32 @@ func (h *PlanHandler) Patch(c *gin.Context) {
 	var parseErr error
 	patch.WorkflowTemplateLimit, parseErr = parseLimit(body.WorkflowTemplateLimit, "workflow_template_limit")
 	if parseErr != nil {
-		HandleError(c, parseErr)
+		gincommon.AbortWithProblem(c, domainToProblem(parseErr))
 		return
 	}
 	patch.TenderLimit, parseErr = parseLimit(body.TenderLimit, "tender_limit")
 	if parseErr != nil {
-		HandleError(c, parseErr)
+		gincommon.AbortWithProblem(c, domainToProblem(parseErr))
 		return
 	}
 	patch.LLMTokenQuotaMonthly, parseErr = parseLimitInt64(body.LLMTokenQuotaMonthly, "llm_token_quota_monthly")
 	if parseErr != nil {
-		HandleError(c, parseErr)
+		gincommon.AbortWithProblem(c, domainToProblem(parseErr))
 		return
 	}
 	patch.APIRequestBudgetMonthly, parseErr = parseLimitInt64(body.APIRequestBudgetMonthly, "api_request_budget_monthly")
 	if parseErr != nil {
-		HandleError(c, parseErr)
+		gincommon.AbortWithProblem(c, domainToProblem(parseErr))
 		return
 	}
 	patch.APIRateLimitRPS, parseErr = parseRequiredInt(body.APIRateLimitRPS, "api_rate_limit_rps")
 	if parseErr != nil {
-		HandleError(c, parseErr)
+		gincommon.AbortWithProblem(c, domainToProblem(parseErr))
 		return
 	}
 	patch.ModelTier, parseErr = parseRequiredString(body.ModelTier, "model_tier")
 	if parseErr != nil {
-		HandleError(c, parseErr)
+		gincommon.AbortWithProblem(c, domainToProblem(parseErr))
 		return
 	}
 	if body.CustomBranding != nil {
@@ -241,7 +242,7 @@ func (h *PlanHandler) Patch(c *gin.Context) {
 	}
 	p, err := h.svc.Patch(c.Request.Context(), code, patch)
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	c.JSON(http.StatusOK, planToResponse(p))

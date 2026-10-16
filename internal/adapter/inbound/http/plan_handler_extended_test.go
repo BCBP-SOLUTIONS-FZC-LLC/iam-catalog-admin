@@ -150,12 +150,12 @@ func TestPlanHandler_Patch_AbsentField_LeftUnchanged(t *testing.T) {
 	assert.EqualValues(t, 5, *resp.WorkflowTemplateLimit)
 }
 
-// Scenario CA-FMT-03: error response Content-Type is application/json
+// Scenario CA-FMT-03: error response Content-Type is application/problem+json (RFC 9457)
 func TestPlanHandler_ErrorResponse_ContentTypeIsJSON(t *testing.T) {
 	h := NewPlanHandler(newTestPlanService())
 	c, w := newTestContext(t, http.MethodGet, "/api/v1/operator/plans/bogus", nil, []string{"platform_operator"})
 	setParams(c, gin.Params{{Key: "code", Value: "bogus"}})
 	h.Get(c)
 	assert.Equal(t, http.StatusNotFound, w.Code)
-	assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
+	assert.Contains(t, w.Header().Get("Content-Type"), "application/problem+json")
 }

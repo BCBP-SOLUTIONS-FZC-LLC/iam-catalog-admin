@@ -111,9 +111,9 @@ func TestDepartmentHandler_Patch_BothImmutableFields_CodeCheckedFirst_Returns422
 	setParams(c, gin.Params{{Key: "id", Value: created.ID.String()}})
 	h.Patch(c)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
-	var resp ErrorResponse
+	var resp map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, "field_immutable", resp.Code)
+	assert.Equal(t, "FIELD_IMMUTABLE", resp["errorCode"])
 }
 
 // Scenario CA2-M-01: malformed JSON body → 400
@@ -176,7 +176,7 @@ func TestDepartmentHandler_List_NoRoles_Returns200(t *testing.T) {
 
 // ── Response format ───────────────────────────────────────────────────
 
-// Scenario CA-FMT-01: error response has {error, code, message, status}
+// Scenario CA-FMT-01: error response is RFC 9457 — {type, title, status, errorCode}
 func TestDepartmentHandler_ErrorResponse_HasRequiredFields(t *testing.T) {
 	h, _ := newDepartmentHandlerForTest()
 	c, w := newTestContext(t, http.MethodGet, "/api/v1/departments/not-a-uuid", nil, []string{})
@@ -185,8 +185,8 @@ func TestDepartmentHandler_ErrorResponse_HasRequiredFields(t *testing.T) {
 
 	var resp map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	for _, field := range []string{"error", "code", "message", "status"} {
-		assert.Contains(t, resp, field, "error response must have field %q", field)
+	for _, field := range []string{"type", "title", "status", "errorCode"} {
+		assert.Contains(t, resp, field, "RFC 9457 problem response must have field %q", field)
 	}
 }
 

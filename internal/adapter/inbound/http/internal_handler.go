@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 )
 
@@ -27,12 +28,12 @@ func NewInternalHandler(depts *service.DepartmentService, plans *service.PlanSer
 // @Tags         internal
 // @Produce      json
 // @Success      200  {object}  InternalDepartmentsResponse
-// @Failure      401  {object}  ErrorResponse
-// @Failure      403  {object}  ErrorResponse
+// @Failure      401  "Unauthorized"
+// @Failure      403  "Forbidden"
 // @Router       /internal/departments [get]
 func (h *InternalHandler) Departments(c *gin.Context) {
 	if err := requireSystem(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	// Record query start time before hitting the service so as_of reflects
@@ -40,7 +41,7 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 	fetchedAt := time.Now().UTC()
 	depts, err := h.depts.List(c.Request.Context(), false)
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	items := make([]DepartmentResponse, len(depts))
@@ -61,17 +62,17 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 // @Tags         internal
 // @Produce      json
 // @Success      200  {object}  InternalPlansResponse
-// @Failure      401  {object}  ErrorResponse
-// @Failure      403  {object}  ErrorResponse
+// @Failure      401  "Unauthorized"
+// @Failure      403  "Forbidden"
 // @Router       /internal/plans [get]
 func (h *InternalHandler) Plans(c *gin.Context) {
 	if err := requireInternalCaller(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	plans, err := h.plans.List(c.Request.Context())
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	items := make([]PlanResponse, len(plans))

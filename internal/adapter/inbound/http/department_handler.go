@@ -8,6 +8,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,13 +40,13 @@ func departmentToResponse(d *domain.Department) DepartmentResponse {
 // @Produce      json
 // @Param        active_only  query     bool  false  "Filter to is_active=true only"
 // @Success      200          {object}  DepartmentListResponse
-// @Failure      401          {object}  ErrorResponse
+// @Failure      401          "Unauthorized"
 // @Router       /departments [get]
 func (h *DepartmentHandler) List(c *gin.Context) {
 	activeOnly := c.Query("active_only") == "true"
 	depts, err := h.svc.List(c.Request.Context(), activeOnly)
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	items := make([]DepartmentResponse, len(depts))
@@ -64,18 +65,18 @@ func (h *DepartmentHandler) List(c *gin.Context) {
 // @Produce      json
 // @Param        id   path      string  true  "Department UUID"  format(uuid)
 // @Success      200  {object}  DepartmentResponse
-// @Failure      401  {object}  ErrorResponse
-// @Failure      404  {object}  ErrorResponse
+// @Failure      401  "Unauthorized"
+// @Failure      404  "Not Found"
 // @Router       /departments/{id} [get]
 func (h *DepartmentHandler) Get(c *gin.Context) {
 	id, err := parseUUIDParam(c, "id")
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	d, err := h.svc.Get(c.Request.Context(), id)
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	c.JSON(http.StatusOK, departmentToResponse(d))
@@ -92,24 +93,24 @@ func (h *DepartmentHandler) Get(c *gin.Context) {
 // @Produce      json
 // @Param        request  body      DepartmentCreateRequest  true  "Department payload"
 // @Success      201      {object}  DepartmentResponse
-// @Failure      400      {object}  ErrorResponse
-// @Failure      401      {object}  ErrorResponse
-// @Failure      403      {object}  ErrorResponse
-// @Failure      409      {object}  ErrorResponse  "duplicate_code"
+// @Failure      400      "Bad Request"
+// @Failure      401      "Unauthorized"
+// @Failure      403      "Forbidden"
+// @Failure      409      "Conflict — duplicate_code"
 // @Router       /operator/departments [post]
 func (h *DepartmentHandler) Create(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	var req DepartmentCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		HandleError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
+		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "invalid request body")))
 		return
 	}
 	d, err := h.svc.Create(c.Request.Context(), req.Code, req.Name, req.IsSystem)
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	c.JSON(http.StatusCreated, departmentToResponse(d))
@@ -127,56 +128,56 @@ func (h *DepartmentHandler) Create(c *gin.Context) {
 // @Param        id       path      string                    true  "Department UUID"  format(uuid)
 // @Param        request  body      DepartmentPatchRequest    true  "Patch payload"
 // @Success      200      {object}  DepartmentResponse
-// @Failure      400      {object}  ErrorResponse
-// @Failure      401      {object}  ErrorResponse
-// @Failure      403      {object}  ErrorResponse
-// @Failure      404      {object}  ErrorResponse
-// @Failure      409      {object}  ErrorResponse  "optimistic_lock_conflict"
-// @Failure      422      {object}  ErrorResponse  "field_immutable | system_name_immutable | system_department_cannot_be_retired"
+// @Failure      400      "Bad Request"
+// @Failure      401      "Unauthorized"
+// @Failure      403      "Forbidden"
+// @Failure      404      "Not Found"
+// @Failure      409      "Conflict — optimistic_lock_conflict"
+// @Failure      422      "Unprocessable — field_immutable | system_name_immutable | system_department_cannot_be_retired"
 // @Router       /operator/departments/{id} [patch]
 func (h *DepartmentHandler) Patch(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	id, err := parseUUIDParam(c, "id")
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	// CAT-2 (LLD §5.3): reject `code`/`is_system` in the body with
 	// 422 field_immutable — the DTO struct would silently drop them.
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		HandleError(c, domain.NewError(domain.ErrValidation, "could not read request body"))
+		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "could not read request body")))
 		return
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	var raw map[string]json.RawMessage
 	if len(body) > 0 {
 		if jerr := json.Unmarshal(body, &raw); jerr != nil {
-			HandleError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
+			gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "invalid request body")))
 			return
 		}
 	}
 	if _, present := raw["code"]; present {
-		HandleError(c, domain.NewError(domain.ErrFieldImmutable, "code is immutable").
-			WithDetails(map[string]any{"code": "field_immutable", "field": "code"}))
+		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrFieldImmutable, "code is immutable").
+			WithDetails(map[string]any{"code": "field_immutable", "field": "code"})))
 		return
 	}
 	if _, present := raw["is_system"]; present {
-		HandleError(c, domain.NewError(domain.ErrFieldImmutable, "is_system is immutable").
-			WithDetails(map[string]any{"code": "field_immutable", "field": "is_system"}))
+		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrFieldImmutable, "is_system is immutable").
+			WithDetails(map[string]any{"code": "field_immutable", "field": "is_system"})))
 		return
 	}
 	var req DepartmentPatchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		HandleError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
+		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "invalid request body")))
 		return
 	}
 	d, err := h.svc.Patch(c.Request.Context(), id, req.Name, req.IsActive, req.RecordVersion)
 	if err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
 	c.JSON(http.StatusOK, departmentToResponse(d))
@@ -190,14 +191,14 @@ func (h *DepartmentHandler) Patch(c *gin.Context) {
 // @Tags         operator
 // @Produce      json
 // @Param        id   path  string  true  "Department UUID"  format(uuid)
-// @Failure      401  {object}  ErrorResponse
-// @Failure      403  {object}  ErrorResponse
-// @Failure      405  {object}  ErrorResponse
+// @Failure      401  "Unauthorized"
+// @Failure      403  "Forbidden"
+// @Failure      405  "Method Not Allowed"
 // @Router       /operator/departments/{id} [delete]
 func (h *DepartmentHandler) DeleteBlocked(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		HandleError(c, err)
+		gincommon.AbortWithProblem(c, domainToProblem(err))
 		return
 	}
-	HandleError(c, h.svc.DeleteBlocked())
+	gincommon.AbortWithProblem(c, domainToProblem(h.svc.DeleteBlocked()))
 }

@@ -2,29 +2,6 @@ package http
 
 import "github.com/google/uuid"
 
-// ── Error envelope (mirrors iam-org-membership's dto.go / LLD-inherited §17 shape) ──
-
-// ErrorResponse is the flat JSON error envelope shared with every other
-// IAM service so clients parse one shape platform-wide.
-//
-// Some error codes carry additional, code-specific top-level fields beyond
-// the ones below — e.g. optimistic_lock_conflict adds record_version,
-// field_immutable adds field (LLD §17) — set via domain.DomainError.WithDetails
-// and merged flatly onto the response body by errorResponseWithDetails
-// (middleware.go), not nested under a details key. There is deliberately no
-// generic details field on this struct: an earlier revision had one
-// (Details []ValidationError) that Swagger advertised but no code path ever
-// populated, since every actual newErrorResponse call site passed nil —
-// removed rather than left to describe a shape that never appears on the wire.
-type ErrorResponse struct {
-	Error     string `json:"error" example:"not_found"`
-	Status    int    `json:"status" example:"404"`
-	TraceID   string `json:"trace_id,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Code      string `json:"code" example:"not_found"`
-	Message   string `json:"message" example:"resource not found"`
-}
-
 // ── Departments (CAT-1, CAT-2, CAT-6, CAT-7) ─────────────────────────────
 
 // DepartmentCreateRequest is CAT-1's request body.

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/requestctx"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -63,7 +63,7 @@ func TestIdentityBridgeMiddleware_InvalidUserIDHeader(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.Contains(t, w.Body.String(), "missing_identity_headers")
+	assert.Contains(t, w.Body.String(), "MISSING_IDENTITY_HEADERS")
 }
 
 func TestIdentityBridgeMiddleware_InvalidTenantIDHeader(t *testing.T) {
@@ -76,7 +76,7 @@ func TestIdentityBridgeMiddleware_InvalidTenantIDHeader(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.Contains(t, w.Body.String(), "missing_identity_headers")
+	assert.Contains(t, w.Body.String(), "MISSING_IDENTITY_HEADERS")
 }
 
 func TestIdentityBridgeMiddleware_SystemPrincipal(t *testing.T) {

@@ -65,9 +65,9 @@ func TestDepartmentHandler_Patch_RejectsImmutableCodeField(t *testing.T) {
 	h.Patch(c)
 
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
-	var er ErrorResponse
+	var er map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &er))
-	assert.Equal(t, "field_immutable", er.Code)
+	assert.Equal(t, "FIELD_IMMUTABLE", er["errorCode"])
 }
 
 func TestDepartmentHandler_DeleteBlocked_Always405(t *testing.T) {
@@ -76,14 +76,11 @@ func TestDepartmentHandler_DeleteBlocked_Always405(t *testing.T) {
 	setParams(c, gin.Params{{Key: "id", Value: "11111111-1111-1111-1111-111111111111"}})
 	h.DeleteBlocked(c)
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-	// Must go through the standard ErrorResponse envelope like every other
-	// error path — not a hand-rolled gin.H missing error/status/trace_id/
-	// request_id.
-	var er ErrorResponse
+	// Must carry an RFC 9457 problem envelope — status, type, errorCode.
+	var er map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &er))
-	assert.Equal(t, "method_not_allowed", er.Code)
-	assert.Equal(t, "method_not_allowed", er.Error)
-	assert.Equal(t, http.StatusMethodNotAllowed, er.Status)
+	assert.Equal(t, "METHOD_NOT_ALLOWED", er["errorCode"])
+	assert.Equal(t, float64(http.StatusMethodNotAllowed), er["status"])
 }
 
 func TestDepartmentHandler_Get_InvalidUUID(t *testing.T) {
@@ -147,9 +144,9 @@ func TestDepartmentHandler_Patch_RejectsImmutableIsSystemField(t *testing.T) {
 	setParams(c, gin.Params{{Key: "id", Value: id}})
 	h.Patch(c)
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code)
-	var er ErrorResponse
+	var er map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &er))
-	assert.Equal(t, "field_immutable", er.Code)
+	assert.Equal(t, "FIELD_IMMUTABLE", er["errorCode"])
 }
 
 func TestDepartmentHandler_Patch_InvalidBody(t *testing.T) {
