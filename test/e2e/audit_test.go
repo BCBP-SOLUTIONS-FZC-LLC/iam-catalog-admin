@@ -47,7 +47,7 @@ func TestAudit_OperatorWritesEnqueueEntries(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, string(raw))
 
 	status, raw = doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
-		map[string]any{"trial_duration_days": 14, "record_version": 1})
+		map[string]any{"trial_duration_days": 21, "record_version": 1})
 	require.Equal(t, http.StatusOK, status, string(raw))
 
 	entries := auditEntries(t, env)
@@ -62,7 +62,7 @@ func TestAudit_OperatorWritesEnqueueEntries(t *testing.T) {
 	}
 	assert.Equal(t, map[string]any{"is_active": map[string]any{"from": true, "to": false}},
 		entries[1]["metadata"].(map[string]any)["changes"])
-	assert.Equal(t, map[string]any{"trial_duration_days": map[string]any{"from": float64(30), "to": float64(14)}},
+	assert.Equal(t, map[string]any{"trial_duration_days": map[string]any{"from": float64(14), "to": float64(21)}},
 		entries[2]["metadata"].(map[string]any)["changes"])
 }
 

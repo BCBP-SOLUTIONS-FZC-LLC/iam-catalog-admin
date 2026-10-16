@@ -30,14 +30,14 @@ func TestCrossFlow_StaleVersionAfterConcurrentUpdate_Returns409(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "Second", "record_version": 1}) // stale
 	require.Equal(t, http.StatusConflict, status, string(raw))
-	assert.Equal(t, "optimistic_lock_conflict", decodeMap(t, raw)["code"])
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", decodeMap(t, raw)["errorCode"])
 }
 
 // ═════════════════════════════════════════════════════════════════════════
 // Response format — error envelope and Content-Type contract
 // ═════════════════════════════════════════════════════════════════════════
 
-// Scenario CA-FMT-01: error response always has {error, code, message, status} fields
+// Scenario CA-FMT-01: error response is an RFC 9457 problem: {type, title, status, detail, errorCode}
 func TestResponseFormat_ErrorEnvelope_HasAllRequiredFields(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
@@ -46,9 +46,10 @@ func TestResponseFormat_ErrorEnvelope_HasAllRequiredFields(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status, string(raw))
 
 	body := decodeMap(t, raw)
-	assert.NotNil(t, body["error"], "error field must be present")
-	assert.NotNil(t, body["code"], "code field must be present")
-	assert.NotNil(t, body["message"], "message field must be present")
+	assert.NotNil(t, body["type"], "type field must be present")
+	assert.NotNil(t, body["title"], "title field must be present")
+	assert.NotNil(t, body["detail"], "detail field must be present")
+	assert.NotNil(t, body["errorCode"], "errorCode field must be present")
 	assert.NotNil(t, body["status"], "status field must be present")
 }
 
@@ -65,7 +66,7 @@ func TestResponseFormat_Success_ContentTypeIsJSON(t *testing.T) {
 	assert.Contains(t, resp.Header.Get("Content-Type"), "application/json")
 }
 
-// Scenario CA-FMT-03: 4xx error response has Content-Type: application/json
+// Scenario CA-FMT-03: 4xx error response has Content-Type: application/problem+json (RFC 9457)
 func TestResponseFormat_Error_ContentTypeIsJSON(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
@@ -75,7 +76,7 @@ func TestResponseFormat_Error_ContentTypeIsJSON(t *testing.T) {
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close() //nolint:errcheck
-	assert.Contains(t, resp.Header.Get("Content-Type"), "application/json")
+	assert.Contains(t, resp.Header.Get("Content-Type"), "application/problem+json")
 }
 
 // Scenario CA-FMT-07: 409 OCC error response surfaces record_version information
@@ -90,7 +91,7 @@ func TestResponseFormat_OCC409_SurfacesVersionInfo(t *testing.T) {
 		map[string]any{"name": "X", "record_version": 99})
 	require.Equal(t, http.StatusConflict, status, string(raw))
 	body := decodeMap(t, raw)
-	assert.Equal(t, "optimistic_lock_conflict", body["code"])
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", body["errorCode"])
 	assert.EqualValues(t, http.StatusConflict, body["status"])
 }
 

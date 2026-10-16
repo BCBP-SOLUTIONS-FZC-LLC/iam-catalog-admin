@@ -58,7 +58,7 @@ func TestPatchDepartment_TenantAdminRole_Returns403(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, publicHeaders,
 		map[string]any{"name": "Updated", "record_version": 1})
 	require.Equal(t, http.StatusForbidden, status, string(raw))
-	assert.Equal(t, "insufficient_role", decodeMap(t, raw)["code"])
+	assert.Equal(t, "INSUFFICIENT_ROLE", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA2-A-04: platform_operator → 200 authorized
@@ -172,7 +172,7 @@ func TestPatchDepartment_NoMutableFields_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "no_mutable_field", decodeMap(t, raw)["code"])
+	assert.Equal(t, "NO_MUTABLE_FIELD", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA2-V-03: name=null explicitly → 400 no_mutable_field (JSON null → nil pointer)
@@ -193,7 +193,7 @@ func TestPatchDepartment_NameNullExplicit_Returns400(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck
 	raw, _ := io.ReadAll(resp.Body)
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(raw))
-	assert.Equal(t, "no_mutable_field", decodeMap(t, raw)["code"])
+	assert.Equal(t, "NO_MUTABLE_FIELD", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA2-V-04: is_active=null explicitly → 400
@@ -260,7 +260,7 @@ func TestPatchDepartment_WhitespaceOnlyName_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "   ", "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA2-V-07: both code and is_system in body → 422 field_immutable (code checked first)
@@ -274,7 +274,7 @@ func TestPatchDepartment_BothImmutableFields_Returns422(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"code": "changed", "is_system": true, "record_version": 1})
 	require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-	assert.Equal(t, "field_immutable", decodeMap(t, raw)["code"])
+	assert.Equal(t, "FIELD_IMMUTABLE", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA2-NF-02: well-formed UUID that does not exist → 404
@@ -339,7 +339,7 @@ func TestPatchDepartment_VersionZero_Returns400Validation(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "Updated", "record_version": 0})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA2-OL-03 / CA2-FMT-06: correct record_version → 200 with version incremented
@@ -387,7 +387,7 @@ func TestPatchDepartment_EmptyBody_Returns400NoMutableField(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "no_mutable_field", decodeMap(t, raw)["code"])
+	assert.Equal(t, "NO_MUTABLE_FIELD", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA2-CT-01: Content-Type: text/plain → 415
@@ -475,10 +475,10 @@ func TestPatchDepartment_OCCResponse_IncludesVersionInfo(t *testing.T) {
 	require.Equal(t, http.StatusConflict, status, string(raw))
 
 	body := decodeMap(t, raw)
-	assert.Equal(t, "optimistic_lock_conflict", body["code"])
-	// record_version is a top-level field (WithDetails merges flatly onto
-	// the response body, not nested under a "details" key — LLD §17).
-	assert.NotNil(t, body["record_version"], "409 OCC response must surface current record_version: %s", string(raw))
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", body["errorCode"])
+	// RFC 9457: the current record_version is carried in detail
+	// (domainToProblem), not as a top-level field.
+	assert.Contains(t, body["detail"], "current record_version: 1", "409 OCC response must surface current record_version: %s", string(raw))
 }
 
 // Scenario CA-BL-01: record_version missing from body → decoded as 0 → 409 (NOT 400)
@@ -494,7 +494,7 @@ func TestPatchDepartment_MissingRecordVersion_Returns400Validation(t *testing.T)
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "Updated"}) // no record_version → decoded as 0
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA-DI-01: retired dept is still readable by ID via CAT-7

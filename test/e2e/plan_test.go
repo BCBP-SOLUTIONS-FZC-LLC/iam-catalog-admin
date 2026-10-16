@@ -334,7 +334,7 @@ func TestPatchPlan_NoMutableFields_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "no_mutable_field", decodeMap(t, raw)["code"])
+	assert.Equal(t, "NO_MUTABLE_FIELD", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA5-V-04: trial_duration_days < 0 → 400
@@ -362,7 +362,7 @@ func TestPatchPlan_EmptyDisplayName_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": "   ", "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA5-V-08: body is JSON array → 400
@@ -399,7 +399,7 @@ func TestPatchPlan_VersionZero_Returns400Validation(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": "X", "record_version": 0})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA5-OL-03: correct record_version → 200 with version incremented
@@ -435,7 +435,7 @@ func TestPatchPlan_EmptyBody_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "no_mutable_field", decodeMap(t, raw)["code"])
+	assert.Equal(t, "NO_MUTABLE_FIELD", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA5-CT-01: Content-Type: text/plain → 415
@@ -518,7 +518,7 @@ func TestPatchPlan_MissingRecordVersion_Returns400Validation(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": "No Version"}) // record_version absent → 0
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // CAT-D15: audit_query_window_days is readable on CAT-I2 (Audit Log's read
@@ -547,7 +547,7 @@ func TestPlans_AuditQueryWindowDays_ReadOnInternalAndPatchable(t *testing.T) {
 	status, raw = doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
 		map[string]any{"audit_query_window_days": 0, "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -598,7 +598,7 @@ func TestPatchPlan_ModelTier_InvalidValue_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"model_tier": "gold", "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // CD-41: CAT-5 rejects null model_tier with 400 validation_error (column is NOT NULL).
@@ -608,7 +608,7 @@ func TestPatchPlan_ModelTier_Null_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"model_tier": nil, "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "validation_error", decodeMap(t, raw)["code"])
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
 }
 
 // CD-41: CAT-4 GET /operator/plans returns model_tier for each plan.
@@ -688,5 +688,5 @@ func TestPatchPlan_FeatureSetDottedKey_Returns400(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"feature_set": map[string]any{"llm.refiner.enabled": true}, "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "invalid_feature_value", decodeMap(t, raw)["code"])
+	assert.Equal(t, "INVALID_FEATURE_VALUE", decodeMap(t, raw)["errorCode"])
 }
