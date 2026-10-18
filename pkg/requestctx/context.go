@@ -57,3 +57,11 @@ func (rc *RequestContext) IsOperator() bool {
 func (rc *RequestContext) IsSystem() bool {
 	return rc.HasRole("iam-system")
 }
+
+// IsCommercialSystem reports whether the caller is the reserved
+// commercial-system principal (CD-19) — admitted only on
+// GET /api/v1/internal/plans (CAT-I2). Not accepted on any other route,
+// including CAT-I1, operator routes, or public routes.
+func (rc *RequestContext) IsCommercialSystem() bool {
+	return rc.HasRole("commercial-system")
+}

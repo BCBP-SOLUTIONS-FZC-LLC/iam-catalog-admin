@@ -38,6 +38,13 @@ const (
 	// (Audit LLD §10.3). Used as the actor when a write carries no
 	// operator identity, and as this service's x-user-id toward AL-5.
 	SystemActorID = "00000000-0000-0000-0000-0000000000a1"
+
+	// CommercialSystemActorID is the reserved commercial-system principal UUID
+	// (CD-19). IdentityBridgeMiddleware maps the literal "commercial-system"
+	// x-user-id to this UUID — NOT uuid.Nil — so request logs and any future
+	// audit entries record a distinct, identifiable principal rather than the
+	// iam-system sentinel. Admitted only on GET /api/v1/internal/plans (CAT-I2).
+	CommercialSystemActorID = "00000000-0000-0000-0000-0000000000c1"
 )
 
 // auditNamespace roots every AL-5 Idempotency-Key this service mints
@@ -222,10 +229,14 @@ func PlanUpdatedAudit(before, after *Plan, req AuditRequest) *AuditEntry {
 	add("display_name", before.DisplayName, after.DisplayName)
 	add("workflow_template_limit", derefInt(before.WorkflowTemplateLimit), derefInt(after.WorkflowTemplateLimit))
 	add("tender_limit", derefInt(before.TenderLimit), derefInt(after.TenderLimit))
+	add("llm_token_quota_monthly", derefInt64(before.LLMTokenQuotaMonthly), derefInt64(after.LLMTokenQuotaMonthly))
+	add("api_request_budget_monthly", derefInt64(before.APIRequestBudgetMonthly), derefInt64(after.APIRequestBudgetMonthly))
+	add("api_rate_limit_rps", before.APIRateLimitRPS, after.APIRateLimitRPS)
 	add("trial_duration_days", before.TrialDurationDays, after.TrialDurationDays)
 	add("sso_enabled", before.SSOEnabled, after.SSOEnabled)
 	add("custom_branding", string(before.CustomBranding), string(after.CustomBranding))
 	add("audit_query_window_days", before.AuditQueryWindowDays, after.AuditQueryWindowDays)
+	add("model_tier", before.ModelTier, after.ModelTier)
 	for k, v := range after.FeatureSet {
 		add("feature_set."+k, before.FeatureSet[k], v)
 	}
@@ -242,9 +253,16 @@ func PlanUpdatedAudit(before, after *Plan, req AuditRequest) *AuditEntry {
 		map[string]any{"changes": changes, "record_version": after.RecordVersion})
 }
 
-// derefInt maps a nullable limit to its JSON value: nil (unlimited) or the
-// cap.
+// derefInt maps a nullable int limit to its JSON value: nil (unlimited) or the cap.
 func derefInt(p *int) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// derefInt64 maps a nullable int64 limit (bigint columns) to its JSON value.
+func derefInt64(p *int64) any {
 	if p == nil {
 		return nil
 	}

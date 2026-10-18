@@ -363,8 +363,14 @@ func (r mockDepartmentScanRow) Scan(dest ...any) error {
 	return nil
 }
 
-// mockPlanScanRow implements pgx.Row and populates all 11 Plan columns so
-// that scanPlan returns a non-nil plan.
+// mockPlanScanRow implements pgx.Row and populates the Plan columns that
+// match scanPlan's scan order so that scanPlan returns a non-nil plan.
+// Column order mirrors planCols: code(0), display_name(1),
+// workflow_template_limit(2), tender_limit(3), llm_token_quota_monthly(4),
+// api_request_budget_monthly(5), api_rate_limit_rps(6), trial_duration_days(7),
+// sso_enabled(8), custom_branding(9), audit_query_window_days(10),
+// feature_set(11), model_tier(12), record_version(13), created_at(14), updated_at(15).
+// Type-assertion mismatches are silently skipped (zero value retained).
 type mockPlanScanRow struct{}
 
 func (r mockPlanScanRow) Scan(dest ...any) error {
@@ -380,26 +386,29 @@ func (r mockPlanScanRow) Scan(dest ...any) error {
 	if v, ok := dest[3].(**int); ok {
 		*v = nil // TenderLimit: unlimited
 	}
-	if v, ok := dest[4].(*int); ok {
-		*v = 30
+	// dest[4] **int64 (LLMTokenQuotaMonthly) — no match; stays nil
+	// dest[5] **int64 (APIRequestBudgetMonthly) — no match; stays nil
+	// dest[6] *int (APIRateLimitRPS) — no match; stays 0
+	// dest[7] *int (TrialDurationDays) — no match; stays 0
+	// dest[8] *bool (SSOEnabled) — no match; stays false
+	if v, ok := dest[9].(*string); ok {
+		*v = "none" // custom_branding
 	}
-	if v, ok := dest[5].(*bool); ok {
-		*v = false
+	// dest[10] *int (AuditQueryWindowDays) — no match; stays 0
+	if v, ok := dest[11].(*[]byte); ok {
+		*v = []byte(`{}`) // feature_set
 	}
-	if v, ok := dest[6].(*string); ok {
-		*v = "none"
+	if v, ok := dest[12].(*string); ok {
+		*v = "basic" // model_tier (CD-41)
 	}
-	if v, ok := dest[7].(*[]byte); ok {
-		*v = []byte(`{}`)
+	if v, ok := dest[13].(*int64); ok {
+		*v = 2 // record_version
 	}
-	if v, ok := dest[8].(*int64); ok {
-		*v = 2
+	if v, ok := dest[14].(*time.Time); ok {
+		*v = time.Time{} // created_at
 	}
-	if v, ok := dest[9].(*time.Time); ok {
-		*v = time.Time{}
-	}
-	if v, ok := dest[10].(*time.Time); ok {
-		*v = time.Time{}
+	if v, ok := dest[15].(*time.Time); ok {
+		*v = time.Time{} // updated_at
 	}
 	return nil
 }

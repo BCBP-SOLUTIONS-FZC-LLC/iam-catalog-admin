@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/gin-gonic/gin"
 	"go.yaml.in/yaml/v3"
 )
@@ -70,9 +72,9 @@ type asyncCatalogRef struct {
 }
 
 type asyncCatalogEx struct {
-	Name    string      `yaml:"name"`
-	Summary string      `yaml:"summary"`
-	Payload interface{} `yaml:"payload"`
+	Name    string `yaml:"name"`
+	Summary string `yaml:"summary"`
+	Payload any    `yaml:"payload"`
 }
 
 type asyncCatalogSchema struct {
@@ -105,10 +107,7 @@ func newAsyncAPICatalogHandler(specBytes []byte, environment string) *asyncAPICa
 func (h *asyncAPICatalogHandler) handle(c *gin.Context) {
 	spec, err := loadAsyncCatalogSpec(h.specBytes)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    "internal_error",
-			"message": "AsyncAPI catalog unavailable",
-		})
+		gincommon.AbortWithProblem(c, problem.NewInternalError(err))
 		return
 	}
 	var buf bytes.Buffer

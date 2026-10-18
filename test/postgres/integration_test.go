@@ -17,7 +17,7 @@ import (
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/test/dbseed"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -394,7 +394,11 @@ func TestPlanRepository_TouchRowBumpsVersionAndTimestamp(t *testing.T) {
 	require.NoError(t, err)
 
 	time.Sleep(10 * time.Millisecond)
-	sso := true
+	// pro is seeded with sso_enabled=true (CD-16c), so patch to false to
+	// produce an actual row change — the trg_touch_plans trigger only fires
+	// WHEN OLD.* IS DISTINCT FROM NEW.*, so a no-op patch would leave
+	// record_version and updated_at unchanged.
+	sso := false
 	after, err := repo.Update(ctx, domain.PlanPro, &domain.PlanPatch{SSOEnabled: &sso, RecordVersion: before.RecordVersion})
 	require.NoError(t, err)
 	require.True(t, after.UpdatedAt.After(before.UpdatedAt))

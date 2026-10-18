@@ -1,32 +1,97 @@
 package http
 
 import (
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
-	"github.com/gin-gonic/gin"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/pgstate"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"net/http"
 )
 
-// newErrorResponse builds a fully-populated ErrorResponse. The wire shape
-// mirrors iam-org-membership's dto.ErrorResponse and platform-gincommon's
-// own ErrorResponse — flat, with both `error`+`code` and
-// `request_id`+`trace_id` for cross-service correlation. c may be nil in
-// tests; trace_id and request_id are then omitted.
-func newErrorResponse(c *gin.Context, code, message string) ErrorResponse {
-	er := ErrorResponse{
-		Error:   code,
-		Code:    code,
-		Message: message,
+// Domain-specific problem types registered once at startup. Lower-kebab name,
+// human title, correct HTTP status, UPPER_SNAKE_CASE code — per RFC 9457 and
+// the IAM error registry (LLD §17).
+var (
+	ptDeptNotFound     = problem.MustType("iam-catalog", "department-not-found", "Department Not Found", 404, "DEPARTMENT_NOT_FOUND")
+	ptPlanNotFound     = problem.MustType("iam-catalog", "plan-not-found", "Plan Not Found", 404, "PLAN_NOT_FOUND")
+	ptVersionConflict  = problem.MustType("iam-catalog", "optimistic-lock-conflict", "Version Conflict", 409, "OPTIMISTIC_LOCK_CONFLICT")
+	ptFieldImmutable   = problem.MustType("iam-catalog", "field-immutable", "Field Immutable", 422, "FIELD_IMMUTABLE")
+	ptSysNameImmutable = problem.MustType("iam-catalog", "system-name-immutable", "System Name Immutable", 422, "SYSTEM_NAME_IMMUTABLE")
+	ptSysDeptRetired   = problem.MustType("iam-catalog", "system-department-retired", "System Department Cannot Be Retired", 422, "SYSTEM_DEPARTMENT_CANNOT_BE_RETIRED")
+	ptDeleteNotAllowed = problem.MustType("iam-catalog", "delete-not-allowed", "Delete Not Allowed", 405, "METHOD_NOT_ALLOWED")
+)
+
+// domainToProblem classifies any handler-layer error into an RFC 9457
+// *problem.Error suitable for gincommon.AbortWithProblem. It replaces the
+// old HandleError + newErrorResponse pair — the caller passes the result
+// directly to gincommon.AbortWithProblem(c, domainToProblem(err)).
+//
+// Mapping:
+//   - *http.MaxBytesError                → 413 PAYLOAD_TOO_LARGE
+//   - *domain.DomainError                → per-code mapping (see switch)
+//   - PgError SQLSTATE 08/53/57/58       → 503 DB_UNAVAILABLE
+//   - anything else                      → 500 internal-error (detail redacted)
+func domainToProblem(err error) *problem.Error {
+	// Chunked-request body oversize (MaxBytesReader path).
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return problem.NewError(problem.TypePayloadTooLarge, "The request body must not exceed 1 MB.")
 	}
-	if c != nil {
-		if tid := gincommon.TraceIDFromContext(c); tid != "" {
-			er.TraceID = tid
-		}
-		if rid := gincommon.RequestIDFromContext(c); rid != "" {
-			er.RequestID = rid
-		} else if rid := c.GetHeader(gincommon.HeaderRequestID); rid != "" {
-			er.RequestID = rid
-		} else if rid := c.Writer.Header().Get(gincommon.HeaderRequestIDResponse); rid != "" {
-			er.RequestID = rid
+
+	var de *domain.DomainError
+	if errors.As(err, &de) {
+		switch {
+		case errors.Is(de.Cause, domain.ErrValidation):
+			return problem.NewBadRequestError(de.Message).WithCode("VALIDATION_ERROR")
+		case errors.Is(de.Cause, domain.ErrNoMutableField):
+			return problem.NewBadRequestError(de.Message).WithCode("NO_MUTABLE_FIELD")
+		case errors.Is(de.Cause, domain.ErrInvalidFeatureValue):
+			return problem.NewBadRequestError(de.Message).WithCode("INVALID_FEATURE_VALUE")
+		case errors.Is(de.Cause, domain.ErrMissingIdentity):
+			return problem.NewUnauthorizedError(de.Message).WithCode("MISSING_IDENTITY_HEADERS")
+		case errors.Is(de.Cause, domain.ErrInsufficientRole):
+			return problem.NewForbiddenError(de.Message).WithCode("INSUFFICIENT_ROLE")
+		case errors.Is(de.Cause, domain.ErrDepartmentNotFound):
+			return problem.NewError(ptDeptNotFound, de.Message)
+		case errors.Is(de.Cause, domain.ErrPlanNotFound):
+			return problem.NewError(ptPlanNotFound, de.Message)
+		case errors.Is(de.Cause, domain.ErrOptimisticLockConflict):
+			detail := de.Message
+			if v, ok := de.Details["record_version"]; ok {
+				detail = fmt.Sprintf("%s (current record_version: %v)", de.Message, v)
+			}
+			return problem.NewError(ptVersionConflict, detail)
+		case errors.Is(de.Cause, domain.ErrConflict):
+			return problem.NewConflictError(de.Message)
+		case errors.Is(de.Cause, domain.ErrFieldImmutable):
+			pe := problem.NewError(ptFieldImmutable, de.Message)
+			if field, ok := de.Details["field"].(string); ok && field != "" {
+				pe = pe.WithFields(problem.FieldError{Field: field, Message: "is immutable"})
+			}
+			return pe
+		case errors.Is(de.Cause, domain.ErrSystemNameImmutable):
+			return problem.NewError(ptSysNameImmutable, de.Message)
+		case errors.Is(de.Cause, domain.ErrSystemDepartmentCannotBeRetired):
+			return problem.NewError(ptSysDeptRetired, de.Message)
+		case errors.Is(de.Cause, domain.ErrMethodNotAllowed):
+			return problem.NewError(ptDeleteNotAllowed, de.Message)
+		case errors.Is(de.Cause, domain.ErrDBUnavailable),
+			errors.Is(de.Cause, domain.ErrCacheUnavailable),
+			errors.Is(de.Cause, domain.ErrDependencyUnavailable):
+			return problem.NewServiceUnavailableError(de.Message).WithCode(strings.ToUpper(de.Code))
 		}
 	}
-	return er
+
+	// Raw PgError that leaked past wrapConnErr (e.g. in tests or a missed
+	// translation). Map SQLSTATE classes 08/53/57/58 to 503 without importing
+	// pgconn — same fallback logic as the old HandleError.
+	if pgcommon.IsConnectionException(err) || pgcommon.IsInsufficientResources(err) || pgstate.IsOperatorOrSystemError(err) {
+		return problem.NewServiceUnavailableError("The database is unavailable.").WithCode("DB_UNAVAILABLE")
+	}
+
+	return problem.NewInternalError(err)
 }

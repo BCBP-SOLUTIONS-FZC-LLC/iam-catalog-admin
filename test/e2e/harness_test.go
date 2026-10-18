@@ -40,8 +40,8 @@ import (
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/test/dbseed"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 )
 
 // pingerFunc adapts a plain func to httpadapter.Pinger, mirroring
@@ -204,4 +204,14 @@ func systemHeaders(req *http.Request) {
 	req.Header.Set("x-user-id", "iam-system")
 	req.Header.Set("x-tenant-id", "22222222-2222-2222-2222-222222222222")
 	req.Header.Set("x-tenant-roles", "iam-system")
+}
+
+// commercialSystemHeaders returns identity headers for the commercial-system
+// principal (CD-19 — Entitlements admitted to CAT-I2 only).
+// x-user-id uses the literal principal name "commercial-system";
+// IdentityBridgeMiddleware maps it to UUID 00000000-0000-0000-0000-0000000000c1.
+func commercialSystemHeaders(req *http.Request) {
+	req.Header.Set("x-user-id", "commercial-system")
+	req.Header.Set("x-tenant-id", "22222222-2222-2222-2222-222222222222")
+	req.Header.Set("x-tenant-roles", "commercial-system")
 }

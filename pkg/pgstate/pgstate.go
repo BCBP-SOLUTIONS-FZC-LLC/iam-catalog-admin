@@ -12,7 +12,7 @@ package pgstate
 import (
 	"strings"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 )
 
 // IsOperatorOrSystemError reports whether err is a Postgres error in SQLSTATE

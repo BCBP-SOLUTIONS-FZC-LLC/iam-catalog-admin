@@ -36,6 +36,6 @@ func (n *NoopEventNotifier) NotifyDepartmentChanged(_ context.Context, _, _ stri
 }
 
 // NotifyPlanChanged does nothing and always returns nil.
-func (n *NoopEventNotifier) NotifyPlanChanged(_ context.Context, _ string) error {
+func (n *NoopEventNotifier) NotifyPlanChanged(_ context.Context, _ string, _ map[string]any) error {
 	return nil
 }

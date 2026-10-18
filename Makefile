@@ -77,7 +77,8 @@ help:
 	@echo "  make cover           - merged coverage HTML report across unit+postgres+integration+e2e (requires Docker)"
 	@echo "  make cover-func      - merged coverage summary by function across unit+postgres+integration+e2e (requires Docker)"
 	@echo "  make validate-metrics - validate metric names/suffixes against the observability standard"
-	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + test-ci + build"
+	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + helm-check + test-ci + build"
+	@echo "  make helm-check      - lint chart + template all env values files (requires helm >= 3.17)"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"
@@ -284,6 +285,13 @@ swag:
 swag-check:
 	bash .github/scripts/check-swagger-stale.sh
 
+# helm-check: lint the Helm chart and template all environment values files.
+# Mirrors the CI validate-helm.yml job — run locally before pushing Helm changes.
+# Requires helm >= 3.17 on PATH.
+.PHONY: helm-check
+helm-check:
+	bash .github/scripts/helm-check.sh
+
 # -----------------------------
 # CI
 # -----------------------------
@@ -293,7 +301,7 @@ validate-metrics:
 	python3 scripts/validate_metrics.py
 
 .PHONY: ci
-ci: tidy fmt-check vet lint arch-lint validate-metrics test-ci build
+ci: tidy fmt-check vet lint arch-lint validate-metrics helm-check test-ci build
 
 # -----------------------------
 # COVERAGE

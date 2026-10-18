@@ -215,7 +215,7 @@ type errNotifier struct{}
 func (*errNotifier) NotifyDepartmentChanged(_ context.Context, _, _ string, _ port.DepartmentChangeType) error {
 	return errors.New("sns unavailable")
 }
-func (*errNotifier) NotifyPlanChanged(_ context.Context, _ string) error {
+func (*errNotifier) NotifyPlanChanged(_ context.Context, _ string, _ map[string]any) error {
 	return errors.New("sns unavailable")
 }
 

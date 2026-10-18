@@ -22,7 +22,7 @@ type Cache struct {
 var _ port.Cache = (*Cache)(nil)
 
 // Logger is the minimal structured-logging capability this package needs —
-// satisfied structurally by platform-gincommon/pkg/logger's port.Logger
+// satisfied structurally by platform-gincommon/v2/pkg/logger's port.Logger
 // (an internal type, so this package declares its own duck-typed interface
 // rather than importing it directly).
 type Logger interface {

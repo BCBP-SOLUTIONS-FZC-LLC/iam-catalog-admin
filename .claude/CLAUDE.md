@@ -6,7 +6,7 @@ Service** (`iam-catalog-admin`), a Go microservice in the IAM subsystem.
 ## What This Repo Is
 
 `iam-catalog-admin` is a **private Go service** (module:
-`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.6) that is the authoritative system
+`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.9) that is the authoritative system
 of record for the platform's two **global, non-tenant-scoped** reference catalogs:
 
 - **`departments`** — the operator-managed list of departments a tenant may activate (10 seeded
@@ -138,7 +138,7 @@ them (max-count strategy) into `coverage.out` — a Postgres-only file only show
 `test/postgres`'s profile is merged with `test/unit`'s. CI's coverage gate is **≥ 98%** (this
 service's own established baseline — a much smaller surface than `iam-user-profile`'s 95%, with no
 outbox/RLS machinery to leave deliberately uncovered). Currently at **98.5%** (`make ci`,
-2026-09-25, LLD v1.42). The audit-delivery code is fully covered; the remainder is in the Glue/SNS
+2026-09-25, LLD v1.52). The audit-delivery code is fully covered; the remainder is in the Glue/SNS
 event adapters and a few service `With*` setters — see CHANGELOG.md's `[Unreleased]` section for
 what's landed since the gate was set.
 
@@ -196,10 +196,10 @@ iam-catalog-admin/
 │       │       ├── asyncapi_handler.go    # GET /asyncapi — BCBP-themed HTML event catalog viewer
 │       │       ├── router.go              # single source of truth for routes/middleware (LLD-aligned)
 │       │       ├── middleware.go          # IdentityBridgeMiddleware, RequireOperatorRole,
-│       │       │                          #   RequireSystemRole, RequireJSONContentType,
-│       │       │                          #   NormalizeAuthErrors, HandleError, domainErrorStatus
-│       │       ├── dto.go                 # ErrorResponse, request/response DTOs
-│       │       ├── errors.go              # newErrorResponse
+│       │       │                          #   RequireSystemRole, RequireInternalRole,
+│       │       │                          #   RequireJSONContentType
+│       │       ├── dto.go                 # request/response DTOs (no error types)
+│       │       ├── errors.go              # domainToProblem — maps DomainError → *problem.Error
 │       │       ├── swagger_initializer.go # /swagger/*any handler + swaggo entrypoint
 │       │       └── swagger_theme.go       # custom Swagger UI CSS
 │       └── outbound/
@@ -248,7 +248,7 @@ iam-catalog-admin/
 │   │   └── mermaid/                   # layer-model, package-dependencies, request-flow, write-flow,
 │   │                                  #   cache-strategy (.mmd; inlined in ARCHITECTURE.md)
 │   └── lld/
-│       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.45)
+│       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.52)
 ├── api/
 │   ├── asyncapi.yaml                  # DepartmentCatalogChanged + PlanCatalogChanged event contracts
 │   └── embed.go                       # embeds asyncapi.yaml; served at GET /asyncapi.yaml (raw YAML)
@@ -288,21 +288,24 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon   v1.6.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon    v1.3.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2   v2.1.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.0.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.1.0
 )
 ```
 
-- `platform-gincommon` — HTTP middleware, logging, tracing (OTel OTLP), `ObservabilityMiddlewares`,
-  `ProtectedMiddlewares`, `HealthHandler`, `InitTracingFromEnv`, `MetricsRegisterer`,
-  `MetricsHandler`, `NewSpanTracer` (pgcommon pool tracer), `InjectTraceContext` (outbound HTTP).
-  v1.6.0 requires `Config.Domain` and `Config.Environment` fields.
-- `platform-pgcommon` — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
+- `platform-gincommon/v2` v2.0.0 — HTTP middleware, logging, tracing (OTel OTLP),
+  `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `InitTracingFromEnv`,
+  `MetricsRegisterer`, `MetricsHandler`, `NewSpanTracer` (pgcommon pool tracer),
+  `InjectTraceContext` (outbound HTTP). Owns RFC 9457 Problem Details (`pkg/problem`):
+  `gincommon.AbortWithProblem`, `ClassifyError`, `ShouldBindJSON`, `BindingError`.
+  `Config.Domain` and `Config.Environment` are required fields.
+- `platform-pgcommon/v2` v2.0.2 — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
   (`pkg/migrate.Runner`), `RunInTx`, `IsUniqueViolation`/`IsCheckViolation`/`ConstraintName`/
   `IsConnectionException`/`IsInsufficientResources`/`IsPgError` helpers,
-  `pgmetrics.InitWithRegisterer`. `pgcommon.Config.Tracer` is now wired via `gincommon.NewSpanTracer`
-  (previously via the now-deleted `internal/adapter/outbound/postgres/otel_tracer.go`).
+  `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), reg)` (v2 replaced
+  `InitWithRegisterer` with an `Identity{Domain, Service, Environment}` model). `pgcommon.Config.Tracer`
+  is wired via `gincommon.NewSpanTracer` (previously via the now-deleted `internal/adapter/outbound/postgres/otel_tracer.go`).
 
 **Direct dependency: `platform-events/v2` v2.1.0** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher` + `events.WithCodec`); no transactional
@@ -350,7 +353,7 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   default 8081) so NetworkPolicy can grant scrape access without also granting API access.
   Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingFromEnv()`
   always, `ObservabilityMiddlewares` primed before `catmetrics.Register` /
-  `pgmetrics.InitWithRegisterer`, `pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)`.
+  `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), gincommon.MetricsRegisterer())`, `pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)`.
   EventNotifier wiring: `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set — two publishers,
   one per `EventType` attribute (`DepartmentCatalogChanged` / `PlanCatalogChanged`), both backed by
   `platform-events/v2 NewSNSPublisher` via `eventsadapter.NewGlueCodecFromEnv` (AWS region/endpoint
@@ -404,20 +407,19 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   DB-trigger-enforced `system_name_immutable`/`system_department_cannot_be_retired` checks above.
 - **`internal/adapter/inbound/http/middleware.go`** — `IdentityBridgeMiddleware` (role-check-only
   identity parsing — no RLS GUC to bridge, unlike `iam-org-membership`'s `GUCBridgeMiddleware`);
-  `RequireOperatorRole`/`RequireSystemRole` (route-group gates, each re-checked in-handler too via
-  `requireOperator`/`requireSystem` — defense-in-depth); `HandleError`/`domainErrorStatus` (maps
-  `DomainError.Code` → HTTP status); leaked PgError 503 fallback via
-  `pgcommon.IsConnectionException`/`IsInsufficientResources`/`pgstate.IsOperatorOrSystemError`
-  (SQLSTATE class `08`/`53`/`57`/`58` → `503 db_unavailable`, no `pgconn` import);
-  `NormalizeAuthErrors` (rewrites `platform-gincommon`'s bare 401s to include this service's
-  `code` field).
-- **`internal/adapter/inbound/http/errors.go`** — `newErrorResponse` populates `trace_id`/
-  `request_id` via `gincommon.TraceIDFromContext(c)`/`RequestIDFromContext(c)` (with a header
-  fallback for the latter) — the same source `HandleError` above uses for its structured log line.
-  All trace IDs come only through `gincommon`. Direct OTel usage is limited to
-  `go.opentelemetry.io/otel/codes` (span status enum) in `internal/adapter/outbound/auditlog/client.go`;
-  the Tracer itself is created via `gincommon.NewTracer("iam-catalog-admin/auditlog")` (a package-
-  level var) to record one client span per AL-5 delivery. `pgcommon.Config.Tracer` is wired via
+  `RequireOperatorRole`/`RequireSystemRole`/`RequireInternalRole` (route-group gates, each
+  re-checked in-handler too via `requireOperator`/`requireSystem`/`requireInternalCaller` —
+  defense-in-depth). All middleware errors use `gincommon.AbortWithProblem` with typed
+  `*problem.Error` values. `NormalizeAuthErrors` was removed — `ObservabilityMiddlewares`' global
+  error handler renders 401s natively as `application/problem+json`.
+- **`internal/adapter/inbound/http/errors.go`** — `domainToProblem` maps every `*domain.DomainError`
+  sentinel and infrastructure error (raw `*pgconn.PgError`, `*http.MaxBytesError`) to a typed
+  `*problem.Error` from `platform-gincommon/v2/pkg/problem`. Domain-specific problem types are
+  registered once at startup via `problem.MustType`. All trace IDs come only through `gincommon`.
+  Direct OTel usage is limited to `go.opentelemetry.io/otel/codes` (span status enum) in
+  `internal/adapter/outbound/auditlog/client.go`; the Tracer is created via
+  `gincommon.NewTracer("iam-catalog-admin/auditlog")` (a package-level var) to record one client
+  span per AL-5 delivery. `pgcommon.Config.Tracer` is wired via
   `gincommon.NewSpanTracer(cfg.ServiceName)` — the deleted `otel_tracer.go` is no longer needed.
 - **`internal/adapter/outbound/postgres/db.go`** — `withPool` wraps every repository call in its
   own transaction via `pgcommon.RunInTx` — there is **no** higher-level `TxRunner`/event-injection
@@ -481,7 +483,7 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   dependency exists at runtime; writes succeed and consumers propagate via TTL only.
 - **`pkg/requestctx/context.go`** — `RequestContext{UserID, TenantID, Roles, ClientIP, UserAgent}`,
   `HasRole`, `IsOperator()` (`platform_operator` role), `IsSystem()` (`iam-system` role).
-- **`docs/lld/iam-lld-catalog-admin-config-service.md`** — the authoritative LLD (currently v1.44).
+- **`docs/lld/iam-lld-catalog-admin-config-service.md`** — the authoritative LLD (currently v1.52).
   Read this before making any contract-level change; it carries a decision register (CAT-D1
   through CAT-D15, §16) and a full error taxonomy (§17) that must stay in sync with the code.
 

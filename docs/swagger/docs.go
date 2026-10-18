@@ -60,10 +60,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     }
                 }
             }
@@ -95,16 +92,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     }
                 }
             }
@@ -126,16 +117,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     }
                 }
             }
@@ -157,16 +142,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     }
                 }
             }
@@ -203,28 +182,16 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Bad Request"
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "409": {
-                        "description": "duplicate_code",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Conflict — duplicate_code"
                     }
                 }
             }
@@ -250,22 +217,13 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "405": {
-                        "description": "Method Not Allowed",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Method Not Allowed"
                     }
                 }
             },
@@ -308,40 +266,22 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Bad Request"
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     },
                     "409": {
-                        "description": "optimistic_lock_conflict",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Conflict — optimistic_lock_conflict"
                     },
                     "422": {
-                        "description": "field_immutable | system_name_immutable | system_department_cannot_be_retired",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unprocessable — field_immutable | system_name_immutable | system_department_cannot_be_retired"
                     }
                 }
             }
@@ -363,16 +303,10 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     }
                 }
             }
@@ -408,22 +342,13 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     }
                 }
             },
@@ -470,34 +395,19 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "no_mutable_field | invalid_feature_value | validation_error",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Bad Request — no_mutable_field | invalid_feature_value | validation_error"
                     },
                     "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Unauthorized"
                     },
                     "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Forbidden"
                     },
                     "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Not Found"
                     },
                     "409": {
-                        "description": "optimistic_lock_conflict",
-                        "schema": {
-                            "$ref": "#/definitions/http.ErrorResponse"
-                        }
+                        "description": "Conflict — optimistic_lock_conflict"
                     }
                 }
             }
@@ -570,33 +480,6 @@ const docTemplate = `{
                 }
             }
         },
-        "http.ErrorResponse": {
-            "type": "object",
-            "properties": {
-                "code": {
-                    "type": "string",
-                    "example": "not_found"
-                },
-                "error": {
-                    "type": "string",
-                    "example": "not_found"
-                },
-                "message": {
-                    "type": "string",
-                    "example": "resource not found"
-                },
-                "request_id": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "integer",
-                    "example": 404
-                },
-                "trace_id": {
-                    "type": "string"
-                }
-            }
-        },
         "http.InternalDepartmentsResponse": {
             "type": "object",
             "properties": {
@@ -632,6 +515,14 @@ const docTemplate = `{
         "http.PlanPatchRequest": {
             "type": "object",
             "properties": {
+                "api_rate_limit_rps": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "api_request_budget_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
                 "audit_query_window_days": {
                     "type": "integer",
                     "minimum": 1
@@ -649,6 +540,19 @@ const docTemplate = `{
                 "feature_set": {
                     "type": "object",
                     "additionalProperties": {}
+                },
+                "llm_token_quota_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "model_tier": {
+                    "description": "ModelTier accepts \"basic\", \"standard\", or \"premium\"; null is rejected (CD-41).",
+                    "type": "string",
+                    "enum": [
+                        "basic",
+                        "standard",
+                        "premium"
+                    ]
                 },
                 "record_version": {
                     "type": "integer"
@@ -672,6 +576,13 @@ const docTemplate = `{
         "http.PlanResponse": {
             "type": "object",
             "properties": {
+                "api_rate_limit_rps": {
+                    "type": "integer"
+                },
+                "api_request_budget_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
                 "audit_query_window_days": {
                     "type": "integer",
                     "example": 365
@@ -698,6 +609,19 @@ const docTemplate = `{
                     "type": "object",
                     "additionalProperties": {}
                 },
+                "llm_token_quota_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "model_tier": {
+                    "description": "ModelTier is a catalog grant consumed by Entitlements and rendered into the\nModel Gateway allow-list (CD-41). The list of models per tier is owned by\nthe LLM team; Catalog only holds the tier label.",
+                    "type": "string",
+                    "enum": [
+                        "basic",
+                        "standard",
+                        "premium"
+                    ]
+                },
                 "record_version": {
                     "type": "integer"
                 },
@@ -705,6 +629,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "tender_limit": {
+                    "description": "TenderLimit is the maximum number of concurrent active tenders (tenders with an assigned workflow).\nNull means unlimited. Known as concurrent_tender_limit in the Entitlements service and Commercial HLD §6.2/§7.3 (CD-16b mapping).",
                     "type": "integer",
                     "x-nullable": "true"
                 },

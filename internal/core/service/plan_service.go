@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -13,6 +14,11 @@ import (
 // defaultPlansCacheTTL is LLD §6's cat:plans TTL default. Externalized via
 // CATALOG_TTL_SECONDS (LLD §12) — see WithCacheTTL.
 const defaultPlansCacheTTL = 60 * time.Second
+
+// DefaultRPSCeiling is the maximum api_rate_limit_rps value accepted by
+// CAT-5. Override at startup via WithRPSCeiling if the platform's Envoy
+// global-rate-limit configuration supports higher values.
+const DefaultRPSCeiling = 10_000
 
 // PlanService implements CAT-4, CAT-5, and the listing half of CAT-I2.
 // Every write method assumes the handler-layer platform_operator gate
@@ -32,11 +38,21 @@ type PlanService struct {
 	// logger is optional. When set, cache-write failures are surfaced as
 	// WARN-level structured log lines so operators can detect a degraded
 	// write-path without waiting for cache-miss rate to spike in dashboards.
-	logger port.Logger
+	logger     port.Logger
+	rpsCeiling int
 }
 
 func NewPlanService(repo port.PlanRepository, cache port.Cache) *PlanService {
-	return &PlanService{repo: repo, cache: cache, cacheTTL: defaultPlansCacheTTL}
+	return &PlanService{repo: repo, cache: cache, cacheTTL: defaultPlansCacheTTL, rpsCeiling: DefaultRPSCeiling}
+}
+
+// WithRPSCeiling overrides the maximum api_rate_limit_rps value accepted by
+// CAT-5 (default DefaultRPSCeiling). Ignored if n <= 0.
+func (s *PlanService) WithRPSCeiling(n int) *PlanService {
+	if n > 0 {
+		s.rpsCeiling = n
+	}
+	return s
 }
 
 // WithLogger injects the structured logger used to surface advisory cache
@@ -84,7 +100,7 @@ func (s *PlanService) List(ctx context.Context) ([]domain.Plan, error) {
 		if raw, jerr := json.Marshal(all); jerr == nil {
 			if setErr := s.cache.Set(ctx, "cat:plans", raw, s.cacheTTL); setErr != nil && s.logger != nil {
 				s.logger.Warn("cat:plans cache set failed — next read will fall through to Postgres",
-					map[string]interface{}{"error": setErr.Error()})
+					map[string]any{"error": setErr.Error()})
 			}
 		}
 	}
@@ -114,11 +130,15 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 	if patch.DisplayName == nil &&
 		patch.WorkflowTemplateLimit == nil &&
 		patch.TenderLimit == nil &&
+		patch.LLMTokenQuotaMonthly == nil &&
+		patch.APIRequestBudgetMonthly == nil &&
+		patch.APIRateLimitRPS == nil &&
 		patch.TrialDurationDays == nil &&
 		patch.SSOEnabled == nil &&
 		patch.CustomBranding == nil &&
 		patch.AuditQueryWindowDays == nil &&
-		patch.FeatureSet == nil {
+		patch.FeatureSet == nil &&
+		patch.ModelTier == nil {
 		return nil, domain.NewError(domain.ErrNoMutableField, "at least one field must be provided").
 			WithDetails(map[string]any{"code": "no_mutable_field"})
 	}
@@ -130,6 +150,25 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 	}
 	if patch.TenderLimit != nil && *patch.TenderLimit != nil && **patch.TenderLimit < 0 {
 		return nil, domain.NewError(domain.ErrValidation, "tender_limit must be >= 0")
+	}
+	// Monthly quotas: NULL (unlimited) is valid; a set value must be > 0.
+	// 0 is rejected — a zero-token/request budget is operationally equivalent
+	// to a total lockout and almost certainly a mistake.
+	if patch.LLMTokenQuotaMonthly != nil && *patch.LLMTokenQuotaMonthly != nil && **patch.LLMTokenQuotaMonthly <= 0 {
+		return nil, domain.NewError(domain.ErrValidation, "llm_token_quota_monthly must be > 0")
+	}
+	if patch.APIRequestBudgetMonthly != nil && *patch.APIRequestBudgetMonthly != nil && **patch.APIRequestBudgetMonthly <= 0 {
+		return nil, domain.NewError(domain.ErrValidation, "api_request_budget_monthly must be > 0")
+	}
+	// RPS: always a finite positive value (NOT NULL in DB, no unlimited RPS).
+	if patch.APIRateLimitRPS != nil {
+		if *patch.APIRateLimitRPS <= 0 {
+			return nil, domain.NewError(domain.ErrValidation, "api_rate_limit_rps must be > 0")
+		}
+		if *patch.APIRateLimitRPS > s.rpsCeiling {
+			return nil, domain.NewError(domain.ErrValidation,
+				fmt.Sprintf("api_rate_limit_rps must be <= %d", s.rpsCeiling))
+		}
 	}
 	if patch.TrialDurationDays != nil && *patch.TrialDurationDays < 0 {
 		return nil, domain.NewError(domain.ErrValidation, "trial_duration_days must be >= 0")
@@ -157,6 +196,21 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 			return nil, domain.NewError(domain.ErrInvalidFeatureValue, "feature_set values must be scalars").
 				WithDetails(map[string]any{"key": k})
 		}
+		// CD-45: feature_set contains paid plan features only; dotted keys
+		// ("llm.refiner.*" style) are rollout flags and must not be stored here.
+		if strings.Contains(k, ".") {
+			return nil, domain.NewError(domain.ErrInvalidFeatureValue, "feature_set keys must not contain '.' (dotted keys are rollout flags, not catalog grants)").
+				WithDetails(map[string]any{"key": k})
+		}
+	}
+	// CD-41: model_tier must be one of the three allowed values; null is
+	// rejected (the column is NOT NULL — an absent model tier is not defined).
+	if patch.ModelTier != nil {
+		switch *patch.ModelTier {
+		case "basic", "standard", "premium":
+		default:
+			return nil, domain.NewError(domain.ErrValidation, "model_tier must be one of: basic, standard, premium")
+		}
 	}
 	// record_version starts at 1 in the DB (DEFAULT 1 in DDL). A zero value
 	// means the client omitted the field; surface a clear 400 instead of a
@@ -172,21 +226,26 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 		_ = s.cache.Delete(ctx, "cat:plans")
 	}
 	// Notify downstream consumers so they can clear om:plans immediately
-	// instead of waiting for the 600s TTL to expire. Best-effort — a missed
+	// instead of waiting for the 600s TTL to expire. Pass the updated plan's
+	// feature_set so Core can recompute tenants' effective feature_flags on
+	// receipt without a separate CAT-I2 call (CD-28). Best-effort — a missed
 	// notification self-heals within the cat:plans 60s TTL.
-	s.notify(ctx, string(code))
+	s.notify(ctx, string(code), p.FeatureSet)
 	return p, nil
 }
 
-// notify fires a PlanCatalogChanged event notification. Always best-effort —
-// never propagates errors to the caller, but logs a Warn so operators can
-// detect a non-noop publish failure without waiting for the cache-miss rate.
-func (s *PlanService) notify(ctx context.Context, code string) {
+// notify fires a PlanCatalogChanged event notification. featureSet is the
+// plan's updated baseline grants — included in the event so Core can
+// recompute affected tenants' effective feature_flags without a round-trip
+// to CAT-I2 (CD-28). Always best-effort — never propagates errors to the
+// caller, but logs a Warn so operators can detect a non-noop publish failure
+// without waiting for the cache-miss rate.
+func (s *PlanService) notify(ctx context.Context, code string, featureSet map[string]any) {
 	if s.notifier == nil {
 		return
 	}
-	if err := s.notifier.NotifyPlanChanged(ctx, code); err != nil && s.logger != nil {
+	if err := s.notifier.NotifyPlanChanged(ctx, code, featureSet); err != nil && s.logger != nil {
 		s.logger.Warn("PlanCatalogChanged publish failed — cache consumers will self-heal on TTL",
-			map[string]interface{}{"plan_code": code, "error": err.Error()})
+			map[string]any{"plan_code": code, "error": err.Error()})
 	}
 }

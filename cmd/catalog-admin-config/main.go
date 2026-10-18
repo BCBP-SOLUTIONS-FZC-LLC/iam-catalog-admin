@@ -33,10 +33,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
 )
 
 // buildVersion is injected by -ldflags at build time (see Dockerfile / Makefile).
@@ -56,7 +56,6 @@ func main() {
 		panic("init logger: " + err.Error())
 	}
 
-	httpadapter.SetLogger(log)
 	valkeyadapter.SetLogger(log)
 
 	// ── 2. Tracing — always install gincommon's TracerProvider so in-process
@@ -78,12 +77,17 @@ func main() {
 		Logger:       log,
 		ServiceName:  envOr("APP_NAME", "catalog-admin-config"),
 		BuildVersion: envOr("BUILD_VERSION", buildVersion),
-		// Domain and Environment are required by platform-gincommon v1.5.0's
+		// Domain and Environment are required by platform-gincommon v2's
 		// metrics registry. They match the constLabels set on the Prometheus
-		// metrics below — both sources must agree (gincommon v1.5.0 validates
+		// metrics below — both sources must agree (gincommon v2 validates
 		// Environment against its vocabulary: local/dev/test/staging/prod).
 		Domain:      "iam",
 		Environment: appEnv,
+		// RequestTimeout appends a 30 s timeout as ObservabilityMiddlewares'
+		// innermost handler so metrics and the access log record the same 503
+		// the client gets on a timeout (previously TimeoutMiddleware was called
+		// before ObservabilityMiddlewares which caused a metric/response mismatch).
+		RequestTimeout: 30 * time.Second,
 	}
 	// ObservabilityMiddlewares is gincommon's public metrics-init API. Call
 	// it here (before any collector registration) so catalog_admin_* /
@@ -106,7 +110,16 @@ func main() {
 	constLabels["domain"] = "iam"
 	constLabels["environment"] = appEnv
 	catmetrics.Register(gincommon.MetricsRegisterer(), constLabels)
-	pgmetrics.InitWithRegisterer(cfg.ServiceName, cfg.BuildVersion, gincommon.MetricsRegisterer())
+	if pgWarns, pgErr := pgmetrics.InitWithIdentity(
+		pgmetrics.IdentityFromLabels(constLabels),
+		gincommon.MetricsRegisterer(),
+	); pgErr != nil {
+		log.Warn("pgmetrics init failed", map[string]interface{}{"error": pgErr.Error()})
+	} else {
+		for _, w := range pgWarns {
+			log.Warn("pgmetrics registration warning", map[string]interface{}{"metric": w.Metric, "error": w.Err.Error()})
+		}
+	}
 	// platform-events v2: InitWithRegisterer was removed; use InitMetrics with the
 	// mandatory {domain, service, environment} identity instead (CHANGELOG v2.0.0).
 	// Warnings are logged but never fatal — a metric already registered with a

@@ -97,6 +97,11 @@ type departmentCatalogChangedData struct {
 type planCatalogChangedData struct {
 	Code       string `json:"code"`
 	ChangeType string `json:"change_type"`
+	// FeatureSet is the plan tier's updated baseline feature set (CD-28).
+	// Included so Core (iam-org-membership) can immediately recompute
+	// affected tenants' effective feature_flags on receipt, without a
+	// separate CAT-I2 call. Always present; normalised to {} when nil.
+	FeatureSet map[string]any `json:"feature_set"`
 }
 
 // NotifyDepartmentChanged publishes a DepartmentCatalogChanged event to
@@ -136,13 +141,17 @@ func (n *SNSEventNotifier) NotifyDepartmentChanged(ctx context.Context, departme
 // NotifyPlanChanged publishes a PlanCatalogChanged event to iam-catalog-events
 // after every successful CAT-5 write, so consumers (iam-org-membership) can
 // immediately clear their om:plans cache instead of waiting for TTL expiry.
+// featureSet is included in the payload (CD-28) so Core can recompute
+// affected tenants' effective feature_flags without a separate CAT-I2 call.
 // Always best-effort — a missed notification self-heals within the 60s TTL.
-func (n *SNSEventNotifier) NotifyPlanChanged(ctx context.Context, code string) error {
-	// planCatalogChangedData contains only string fields — json.Marshal cannot
-	// return an error for this struct. The error branch is defensive only.
+func (n *SNSEventNotifier) NotifyPlanChanged(ctx context.Context, code string, featureSet map[string]any) error {
+	if featureSet == nil {
+		featureSet = map[string]any{}
+	}
 	dataJSON, err := json.Marshal(planCatalogChangedData{
 		Code:       code,
 		ChangeType: "updated",
+		FeatureSet: featureSet,
 	})
 	if err != nil {
 		return fmt.Errorf("sns_notifier: marshal plan payload: %w", err)

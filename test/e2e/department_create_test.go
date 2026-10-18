@@ -48,7 +48,7 @@ func TestCreateDepartment_TenantOwnerRole_Returns403(t *testing.T) {
 		req.Header.Set("x-tenant-roles", "tenant_owner")
 	}, map[string]any{"code": "crt_a04", "name": "Owner Forbidden"})
 	require.Equal(t, http.StatusForbidden, status, string(raw))
-	assert.Equal(t, "insufficient_role", decodeMap(t, raw)["code"])
+	assert.Equal(t, "INSUFFICIENT_ROLE", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA1-A-03/A-05 (authorization confirmed): tenant_admin → 403; operator → 201

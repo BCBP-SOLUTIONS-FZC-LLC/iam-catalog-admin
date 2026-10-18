@@ -4,7 +4,8 @@
   "type": "object",
   "required": [
     "code",
-    "change_type"
+    "change_type",
+    "feature_set"
   ],
   "additionalProperties": true,
   "properties": {
@@ -21,6 +22,10 @@
       "enum": [
         "updated"
       ]
+    },
+    "feature_set": {
+      "type": "object",
+      "additionalProperties": true
     }
   }
 }

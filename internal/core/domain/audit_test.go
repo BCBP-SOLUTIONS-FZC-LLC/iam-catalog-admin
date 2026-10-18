@@ -143,3 +143,16 @@ func TestAuditMetadata_CappedToAL5Limit(t *testing.T) {
 	assert.NotContains(t, string(small.Metadata), "truncated", "metadata within the limit is untouched")
 	assert.False(t, metadataFits(map[string]any{"bad": func() {}}), "unencodable metadata never counts as fitting")
 }
+
+// CD-19: assert the literal UUID value of CommercialSystemActorID so a typo
+// in the constant is caught by the test suite, not discovered at runtime.
+func TestCommercialSystemActorID_LiteralUUID(t *testing.T) {
+	parsed, err := uuid.Parse(CommercialSystemActorID)
+	require.NoError(t, err, "CommercialSystemActorID must be a valid UUID")
+	assert.Equal(t, "00000000-0000-0000-0000-0000000000c1", parsed.String(),
+		"CommercialSystemActorID must equal the platform-reserved commercial-system UUID")
+	// Sanity: must be distinct from the iam-system sentinel (uuid.Nil) and
+	// from SystemActorID so principals are never confused.
+	assert.NotEqual(t, uuid.Nil, parsed, "must not be uuid.Nil (the iam-system sentinel)")
+	assert.NotEqual(t, SystemActorID, CommercialSystemActorID, "must not collide with SystemActorID")
+}

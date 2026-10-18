@@ -296,7 +296,8 @@ func TestNotifier_PlanChanged_PublishesGlueFramedPayload(t *testing.T) {
 	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec)
 	require.NoError(t, err)
 
-	require.NoError(t, notifier.NotifyPlanChanged(context.Background(), "starter"))
+	// Starter has an empty feature_set (no paid feature flags).
+	require.NoError(t, notifier.NotifyPlanChanged(context.Background(), "starter", map[string]any{}))
 
 	versionID := versionIDs[eventsadapter.EventPlanCatalogChanged]
 	var env struct {
@@ -312,7 +313,7 @@ func TestNotifier_PlanChanged_PublishesGlueFramedPayload(t *testing.T) {
 	assert.Equal(t, byte(0x00), env.Data[1], "no compression")
 	want := uuid.MustParse(versionID)
 	assert.Equal(t, want[:], env.Data[2:18], "header carries the schema version UUID")
-	assert.JSONEq(t, `{"code":"starter","change_type":"updated"}`, string(env.Data[18:]))
+	assert.JSONEq(t, `{"code":"starter","change_type":"updated","feature_set":{}}`, string(env.Data[18:]))
 }
 
 // TestNotifier_PlanChanged_ConsumerDecodesPayload mirrors
@@ -343,11 +344,15 @@ func TestNotifier_PlanChanged_ConsumerDecodesPayload(t *testing.T) {
 	go func() { _ = cons.Start(ctx) }()
 	defer func() { _ = cons.Stop() }()
 
-	require.NoError(t, notifier.NotifyPlanChanged(context.Background(), "enterprise"))
+	// Enterprise feature_set mirrors the seeded catalog grants (CD-28).
+	enterpriseFS := map[string]any{"require_mfa_all_users_allowed": true, "dedicated_workflow_queue": true}
+	require.NoError(t, notifier.NotifyPlanChanged(context.Background(), "enterprise", enterpriseFS))
 	select {
 	case env := <-got:
 		assert.Equal(t, "PlanCatalogChanged", env.Type)
-		assert.JSONEq(t, `{"code":"enterprise","change_type":"updated"}`, string(env.Payload))
+		assert.JSONEq(t,
+			`{"code":"enterprise","change_type":"updated","feature_set":{"require_mfa_all_users_allowed":true,"dedicated_workflow_queue":true}}`,
+			string(env.Payload))
 	case <-time.After(30 * time.Second):
 		t.Fatal("consumer never received the PlanCatalogChanged message")
 	}

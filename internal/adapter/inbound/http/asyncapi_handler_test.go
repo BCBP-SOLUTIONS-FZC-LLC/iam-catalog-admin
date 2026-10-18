@@ -231,7 +231,8 @@ func TestAsyncAPICatalogHandler_InvalidSpec_Returns500(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
-	assert.Contains(t, w.Body.String(), "internal_error")
+	assert.Contains(t, w.Header().Get("Content-Type"), "application/problem+json")
+	assert.Contains(t, w.Body.String(), "INTERNAL_ERROR")
 }
 
 func TestAsyncHelpers(t *testing.T) {

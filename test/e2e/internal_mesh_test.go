@@ -151,3 +151,91 @@ func TestInternalPlans_NoOutboxEventsOnRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, exists)
 }
+
+// ═════════════════════════════════════════════════════════════════════════
+// CD-19 — commercial-system (Entitlements) admitted to CAT-I2 only
+// ═════════════════════════════════════════════════════════════════════════
+
+// CD19-A-01: commercial-system → GET /api/v1/internal/plans → 200
+func TestCD19_CommercialSystem_CAT_I2_Returns200(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", commercialSystemHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	assert.Len(t, body.Plans, 3, "CAT-I2 must return all three plan tiers")
+}
+
+// CD19-A-02: commercial-system → GET /api/v1/internal/departments (CAT-I1) → 403
+// commercial-system is admitted ONLY on CAT-I2; CAT-I1 requires iam-system.
+func TestCD19_CommercialSystem_CAT_I1_Returns403(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/departments", commercialSystemHeaders, nil)
+	assert.Equal(t, http.StatusForbidden, status, string(raw))
+}
+
+// CD19-A-03: commercial-system → GET /api/v1/operator/plans (CAT-4) → 403
+// The operator surface requires platform_operator; commercial-system never gets it.
+func TestCD19_CommercialSystem_CAT4_Returns403(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/plans", commercialSystemHeaders, nil)
+	assert.Equal(t, http.StatusForbidden, status, string(raw))
+}
+
+// CD19-A-04: commercial-system → PATCH /api/v1/operator/plans/:code (CAT-5) → 403
+func TestCD19_CommercialSystem_CAT5_Returns403(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro",
+		commercialSystemHeaders,
+		map[string]any{"display_name": "Injected", "record_version": 1})
+	assert.Equal(t, http.StatusForbidden, status, string(raw))
+}
+
+// CD19-A-05: commercial-system → POST /api/v1/operator/departments (CAT-1) → 403
+func TestCD19_CommercialSystem_CAT1_Returns403(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments",
+		commercialSystemHeaders,
+		map[string]any{"code": "CD19_INJECT", "name": "Should Not Create"})
+	assert.Equal(t, http.StatusForbidden, status, string(raw))
+}
+
+// CD19-A-06: iam-system still authorised on CAT-I2 (no regression).
+func TestCD19_IamSystem_CAT_I2_StillReturns200(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", systemHeaders, nil)
+	assert.Equal(t, http.StatusOK, status, string(raw))
+}
+
+// CD19-A-07: commercial-system → CAT-I2 returns quota fields (bigint, rps int)
+func TestCD19_CommercialSystem_CAT_I2_QuotaFieldsPresent(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	_, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", commercialSystemHeaders, nil)
+
+	var body struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	require.NotEmpty(t, body.Plans)
+
+	required := []string{"llm_token_quota_monthly", "api_request_budget_monthly", "api_rate_limit_rps"}
+	for _, plan := range body.Plans {
+		for _, key := range required {
+			_, ok := plan[key]
+			assert.True(t, ok, "CAT-I2 plan %v missing CD-16 field %q", plan["code"], key)
+		}
+		// api_rate_limit_rps is NOT NULL — must always be a number, never null.
+		rps, ok := plan["api_rate_limit_rps"].(float64)
+		assert.True(t, ok && rps > 0, "api_rate_limit_rps must be a positive number for plan %v, got %v",
+			plan["code"], plan["api_rate_limit_rps"])
+	}
+}

@@ -33,10 +33,12 @@ highlights most relevant to day-to-day work:
    subscribed consumers clear `om:departments`/`gm:departments` at once; TTL stays the correctness
    backstop, and plans remain TTL-only.
 
-6. **`error` always matches `code` in the error envelope, even after a sub-code override
-   (CAT-D9).** Fixed at the shared `errorResponseWithDetails` builder, not per call site — if you
-   add a new sub-code via `WithDetails({"code": "..."})`, you get this guarantee for free; don't
-   re-implement it locally.
+6. **All error responses are RFC 9457 `application/problem+json` (CAT-D9 updated).** Every handler
+   error goes through `domainToProblem` (`internal/adapter/inbound/http/errors.go`) → registered
+   `*problem.Type` → `gincommon.AbortWithProblem`. The `errorCode` field carries the
+   `UPPER_SNAKE_CASE` sentinel name; `type` is a stable URI per registered type. Do not create new
+   custom error DTOs or call `c.JSON` with an error body — always add a new `problem.MustType` entry
+   to `errors.go` and a new mapping branch in `domainToProblem`.
 
 7. **`/readyz` fails on a Valkey-only outage despite the cache being "advisory" (CAT-D11).**
    "Advisory" is true per-request (a miss/DEL failure falls through to Postgres with no wrong
@@ -93,12 +95,12 @@ highlights most relevant to day-to-day work:
   method → repository method. Give it a `CAT-` ID and add it to the LLD's endpoint catalogue (§5.3)
   and this repo's `README.md` API table — this service's numbering convention (CAT-1..CAT-I2) is
   deliberately its own, not the legacy `O-` numbering from the source LLD (CAT-D5).
-- **New domain error / error code:** Add a sentinel to `internal/core/domain/errors.go`, map it to
-  an HTTP status in `domainErrorStatus` (`internal/adapter/inbound/http/middleware.go`), and add a
-  row to the LLD's error taxonomy appendix (§17) and this doc's error-code table below — that
-  table's own history shows it has drifted from the real code before (missing `duplicate_code`,
-  then six more codes) and been caught only by a deliberate reconciliation pass; don't let it drift
-  again.
+- **New domain error / error code:** Add a sentinel to `internal/core/domain/errors.go`, register
+  a domain `*problem.Type` via `problem.MustType` in `internal/adapter/inbound/http/errors.go`, add
+  a mapping branch to `domainToProblem` in the same file, and add a row to the LLD's error taxonomy
+  appendix (§17) and this doc's error-code table below — that table's own history shows it has
+  drifted from the real code before (missing `duplicate_code`, then six more codes) and been caught
+  only by a deliberate reconciliation pass; don't let it drift again.
 - **New CHECK constraint that can't actually be a CHECK** (compares `OLD` vs `NEW`, like
   `chk_system_department_name_immutable`): write it as a `BEFORE UPDATE OF <col>` trigger that
   `RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = '<synthetic_name>', ...` — never
@@ -208,40 +210,37 @@ regression, not a test failure, so it won't surface as a CI red X.
 
 # Appendix — Error Codes
 
-Every error response uses the flat `ErrorResponse` envelope (see
-[api-and-events.md](api-and-events.md) for the full shape). `code == error` always, including
-after a sub-code override (CAT-D9). Status mapping lives in `domainErrorStatus`
-(`internal/adapter/inbound/http/middleware.go`) — any code not covered there falls through to 500.
+Every error response is an RFC 9457 `application/problem+json` body. The `errorCode` field
+(UPPER_SNAKE_CASE) is the primary discriminator for clients; `type` is a stable URI per registered
+`*problem.Type`. Mapping lives in `domainToProblem` (`internal/adapter/inbound/http/errors.go`) —
+any error not covered there falls through to 500 internal-error (detail redacted).
+See [api-and-events.md](api-and-events.md) for the full response shape.
 
-| `code` | HTTP | Extra field(s) | Meaning |
+| `errorCode` | HTTP | Extra field(s) | Meaning |
 |---|---|---|---|
-| `validation_error` | 400 | — | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), a negative limit/trial-days field, an `audit_query_window_days` below 1, or an unrecognized `custom_branding` (CAT-5). The generic 400 — `no_mutable_field`/`invalid_feature_value`/`invalid_uuid` are its more specific siblings. |
-| `unsupported_media_type` | 415 | — | A POST/PUT/PATCH `Content-Type` isn't `application/json` (`RequireJSONContentType`). |
-| `request_entity_too_large` | 413 | — | Request body exceeds the 1 MB cap (`Content-Length` pre-check or `http.MaxBytesReader`). |
-| `invalid_uuid` | 400 | — | A path parameter (e.g. CAT-2/CAT-7's `:id`) is missing or not a valid UUID (`parseUUIDParam`). A sub-code over `validation_error`. |
-| `no_mutable_field` | 400 | — | CAT-2 body has neither `name` nor `is_active`; or CAT-5 body has no mutable field set at all. |
-| `invalid_feature_value` | 400 | `key` | CAT-5's `feature_set` contains a non-scalar value (nested object/array barred). |
-| `missing_identity_headers` | 401 | — | `x-user-id`/`x-tenant-id` absent or not a valid UUID (`IdentityBridgeMiddleware`), or a defense-in-depth re-check finds no identity context at all. |
-| `insufficient_role` | 403 | — | Caller lacks the role a route requires — `platform_operator` for CAT-1–5, `iam-system` for CAT-I1/I2. |
-| `department_not_found` | 404 | — | No `departments` row for the given ID (CAT-2, CAT-7). |
-| `plan_not_found` | 404 | — | No `plans` row for the given tier code (CAT-4, CAT-5), including an unrecognized code. |
-| `field_immutable` | 422 | `field` (`"code"` or `"is_system"`) | CAT-2 body includes `code` or `is_system` (D-2/D-10, D-7/D-11). |
-| `system_department_cannot_be_retired` | 422 | — | CAT-2 attempted to set `is_active=false` on an `is_system=true` department (D-7, D-9/D-11). |
-| `system_name_immutable` | 422 | `field` (always `"name"`) | CAT-2 attempted a `name` change on an `is_system=true` department (D-11). Distinct from `field_immutable` — this is about *which department*, not which field. |
-| `optimistic_lock_conflict` | 409 | `record_version` (int) | CAT-2/CAT-5's `record_version` didn't match the current row. |
-| `duplicate_code` | 409 | — | CAT-1's `code` already exists (unique violation on `uq_departments_code`, D-10). Sub-code over `conflict`. |
-| `db_unavailable` | 503 | — | A raw Postgres error whose SQLSTATE class (`08`/`53`/`57`/`58`) indicates connectivity/resource exhaustion, not a logic error. |
-| `dependency_unavailable` | 503 | — | A DB error that isn't a recognized SQL-protocol error, `DomainError`, `pgx.ErrNoRows`, or a context cancellation — catch-all for "something else broke the DB connection." |
-| `catalog_unavailable` | 503 | — | Emitted by a **consumer** (Core, Group Mapping), never by this service — the downstream consequence of this service being unavailable while a consumer's cache is also empty/stale-if-error-expired (§11.1). |
-| `method_not_allowed` | 405 | — | `DELETE /operator/departments/:id` (CAT-3), or any route hit with a disallowed HTTP verb generically (the router's `NoMethod` handler). |
-
-`cache_unavailable` is declared in `internal/core/domain/errors.go` and status-mapped, but **no
-code path ever constructs it** — cache failures are advisory and fall through to Postgres
-silently, never surfacing as a client-facing error. Don't be surprised it's unreachable; that's by
-design (CAT-FAIL-1).
+| `VALIDATION_ERROR` | 400 | — | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), whitespace-only name, negative limit/trial-days, `audit_query_window_days` < 1, unrecognized `custom_branding`, or `record_version=0` on a PATCH. |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | — | A POST/PUT/PATCH `Content-Type` isn't `application/json` (`RequireJSONContentType`). |
+| `PAYLOAD_TOO_LARGE` | 413 | — | Request body exceeds the 1 MB cap (`Content-Length` pre-check or `http.MaxBytesReader`). |
+| `NO_MUTABLE_FIELD` | 400 | — | CAT-2 body has neither `name` nor `is_active`; or CAT-5 body has no mutable field set at all. |
+| `INVALID_FEATURE_VALUE` | 400 | — | CAT-5's `feature_set` contains a non-scalar value (nested object/array barred). |
+| `MISSING_IDENTITY_HEADERS` | 401 | — | `x-user-id`/`x-tenant-id` absent or not a valid UUID (`IdentityBridgeMiddleware`), or a defense-in-depth re-check finds no identity context at all. |
+| `INSUFFICIENT_ROLE` | 403 | — | Caller lacks the role a route requires — `platform_operator` for CAT-1–5, `iam-system` for CAT-I1/CAT-I2 (iam-system only), or `iam-system`/`commercial-system` for CAT-I2. |
+| `DEPARTMENT_NOT_FOUND` | 404 | — | No `departments` row for the given ID (CAT-2, CAT-7). |
+| `PLAN_NOT_FOUND` | 404 | — | No `plans` row for the given tier code (CAT-4, CAT-5), including an unrecognized code. |
+| `FIELD_IMMUTABLE` | 422 | `validationErrors[].field` (`"code"` or `"is_system"`) | CAT-2 body includes `code` or `is_system` (D-2/D-10, D-7/D-11). |
+| `SYSTEM_DEPARTMENT_CANNOT_BE_RETIRED` | 422 | — | CAT-2 attempted to set `is_active=false` on an `is_system=true` department (D-7, D-9/D-11). |
+| `SYSTEM_NAME_IMMUTABLE` | 422 | — | CAT-2 attempted a `name` change on an `is_system=true` department (D-11). |
+| `OPTIMISTIC_LOCK_CONFLICT` | 409 | `detail` includes current `record_version` | CAT-2/CAT-5's `record_version` didn't match the current row. |
+| `CONFLICT` | 409 | — | CAT-1's `code` already exists (unique violation on `uq_departments_code`, D-10). |
+| `DB_UNAVAILABLE` | 503 | — | A raw Postgres error whose SQLSTATE class (`08`/`53`/`57`/`58`) indicates connectivity/resource exhaustion (`pgcommon.IsConnectionException`/`IsInsufficientResources`/`pgstate.IsOperatorOrSystemError`). |
+| `DEPENDENCY_UNAVAILABLE` | 503 | — | A DB error that isn't a recognized SQL-protocol error, `DomainError`, `pgx.ErrNoRows`, or a context cancellation — catch-all for transport failures. |
+| `CACHE_UNAVAILABLE` | 503 | — | Mapped but **never emitted** — cache failures are advisory and fall through to Postgres silently (CAT-FAIL-1). |
+| `METHOD_NOT_ALLOWED` | 405 | — | `DELETE /operator/departments/:id` (CAT-3), or any route hit with a disallowed HTTP verb (the router's `NoMethod` handler). |
+| `INTERNAL_ERROR` | 500 | — | Unclassified failure; detail is **never** sent to the client. Includes `GET /asyncapi` failing to parse the embedded spec. |
+| `catalog_unavailable` | 503 | — | Emitted by a **consumer** (Core, Group Mapping), **never by this service** — the downstream consequence of this service being unavailable while a consumer's cache is also empty. |
 
 ---
 
-**LLD version:** v1.42 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
+**LLD version:** v1.52 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
 history table before assuming any section number or claim above is still current; this service's
 own history shows the LLD gets corrected via dedicated audit passes fairly often.

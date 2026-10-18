@@ -36,7 +36,12 @@ type EventNotifier interface {
 
 	// NotifyPlanChanged fires a PlanCatalogChanged event after a successful
 	// CAT-5 write. code is the tier ("starter", "pro", "enterprise").
+	// featureSet is the plan's updated baseline feature set — included in
+	// the event payload so Core (iam-org-membership) can immediately
+	// recompute affected tenants' effective feature_flags on receipt,
+	// without a separate CAT-I2 call (CD-28). A nil featureSet is
+	// normalised to an empty map by the SNS implementation.
 	// Always best-effort — a notification failure must never fail the
 	// caller's response (cache TTL self-heals within 60s).
-	NotifyPlanChanged(ctx context.Context, code string) error
+	NotifyPlanChanged(ctx context.Context, code string, featureSet map[string]any) error
 }

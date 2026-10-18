@@ -285,11 +285,15 @@ components:
           payload:
             code: "starter"
             change_type: "updated"
+            feature_set: {}
         - name: EnterprisePlanUpdatedExample
-          summary: An operator patched the enterprise plan entitlements.
+          summary: An operator patched the enterprise plan entitlements (CD-28 seed).
           payload:
             code: "enterprise"
             change_type: "updated"
+            feature_set:
+              dedicated_workflow_queue: true
+              require_mfa_all_users_allowed: true
 
     DepartmentCatalogChanged:
       name: DepartmentCatalogChanged
@@ -334,12 +338,14 @@ components:
         `iam-catalog-events`): the event-specific payload carried, Glue-framed,
         in the envelope's `data` field. OPEN (`additionalProperties: true`),
         like every IAM produced schema, so additive fields never break a
-        consumer. Carries enough information for a consumer to know which
-        plan tier changed — though consumers typically only need to clear
-        their full plan cache on any receipt.
+        consumer. Carries the plan code, change type, and the updated
+        `feature_set` so Core (iam-org-membership) can immediately recompute
+        affected tenants' effective `feature_flags` on receipt without a
+        separate CAT-I2 call (CD-28).
       required:
         - code
         - change_type
+        - feature_set
       properties:
         code:
           type: string
@@ -361,6 +367,22 @@ components:
             Always `updated` — plan tiers cannot be created or deleted
             (PLAN-4/CAT-D6). Provided for forward-compatibility with any
             future schema extension.
+        feature_set:
+          type: object
+          description: >-
+            The plan tier's updated baseline feature set (CD-28). Included so
+            Core (iam-org-membership) can immediately recompute affected
+            tenants' effective `feature_flags` on receipt, without a separate
+            CAT-I2 call. Core's per-tenant override delta
+            (`tenants.feature_flags`) is merged on top of this baseline at I-8
+            read time (PLAN-6). An empty object (`{}`) means no feature flags
+            are set for this tier (Starter and Pro default to `{}`). Enterprise
+            includes `dedicated_workflow_queue: true` and
+            `require_mfa_all_users_allowed: true` as of the CD-28 seed.
+            Consumers receiving `PlanCatalogChanged` with a non-empty
+            `feature_set` should recompute the effective flags for all tenants
+            on this plan tier; an empty `feature_set` means no grants changed.
+          additionalProperties: true
       additionalProperties: true
 
     DepartmentCatalogChangedEnvelope:
