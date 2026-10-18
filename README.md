@@ -8,7 +8,7 @@ RLS-protected, or participated in Core's I-8 hot-path SQL join.
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`
 **Module:** Go 1.26.9 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
-**Design:** Refines ADR-0007's decomposition rationale; LLD **v1.47** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
+**Design:** Refines ADR-0007's decomposition rationale; LLD **v1.52** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
 
 ---
 
@@ -104,28 +104,31 @@ and the handler doc-comments in the same package (`@Summary`/`@Failure` swaggo a
 
 ## Input validation
 
-Domain-rule failures are raised as a `*domain.DomainError` wrapping one of the 16 sentinel error
-values in `internal/core/domain/errors.go`; `HandleError`/`domainErrorStatus`
-(`internal/adapter/inbound/http/middleware.go`) maps `DomainError.Code` to a frozen HTTP status. A
-raw `*pgconn.PgError` that escapes the repository layer untranslated is classified by SQLSTATE
-class — `08`/`53` via `pgcommon.IsConnectionException`/`IsInsufficientResources`, `57`/`58` via a
-small local fallback (pgcommon has no dedicated helper for those two yet) — into `503
-db_unavailable`; anything else falls back to `503 dependency_unavailable` and is logged.
+Domain-rule failures are raised as a `*domain.DomainError` wrapping one of the sentinel error
+values in `internal/core/domain/errors.go`; `domainToProblem`
+(`internal/adapter/inbound/http/errors.go`) maps each sentinel to a typed RFC 9457
+`*problem.Error`, which `gincommon.AbortWithProblem` renders as `application/problem+json`. A raw
+`*pgconn.PgError` that escapes the repository layer untranslated is classified by SQLSTATE class —
+`08`/`53` via `pgcommon.IsConnectionException`/`IsInsufficientResources`, `57`/`58` via
+`pgstate.IsOperatorOrSystemError` (`pkg/pgstate`) — into `503 DB_UNAVAILABLE`; anything else falls
+back to `500 internal-error` with the detail redacted from the client.
 
 ```json
 {
-  "error": "optimistic_lock_conflict",
-  "code": "optimistic_lock_conflict",
+  "type": "https://errors.company.com/iam-catalog/optimistic-lock-conflict",
+  "title": "Version Conflict",
   "status": 409,
-  "message": "record version conflict",
-  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
-  "request_id": "req_01hz...",
-  "record_version": 4
+  "detail": "record version conflict (current record_version: 4)",
+  "instance": "/api/v1/operator/departments/...",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "errorCode": "OPTIMISTIC_LOCK_CONFLICT",
+  "timestamp": "2026-10-18T11:00:00Z"
 }
 ```
 
-`DomainError.Details` merges into the flat envelope at the top level (`record_version`, `field`,
-`key`) rather than a nested `details` object — see LLD §17 for the complete error taxonomy.
+All error responses carry `Content-Type: application/problem+json`. Field-level validation errors
+(e.g. `field_immutable`) include a `validationErrors` array
+(`[{"field": "code", "message": "is immutable"}]`). See LLD §17 for the complete error taxonomy.
 
 ### Notable validation rules
 
@@ -168,7 +171,7 @@ iam-catalog-admin/
 │           └── metrics/               # iam_catalog_admin_* Prometheus metrics (deprecated catalog_admin_* twins in parallel)
 ├── pkg/requestctx/                    # Typed RequestContext{UserID, TenantID, Roles}
 ├── docs/
-│   ├── lld/                           # LLD v1.47 — §16 Decision Register + open-question register, §17 error taxonomy
+│   ├── lld/                           # LLD v1.52 — §16 Decision Register + open-question register, §17 error taxonomy
 │   └── swagger/                       # Generated REST contract (make swag) — not hand-authored
 ├── api/                               # asyncapi.yaml (DepartmentCatalogChanged + PlanCatalogChanged event contracts) + embed.go
 ├── deploy/                            # Helm chart, monitoring alerts, SLO burn-rate rules, SNS/SQS infra reference
@@ -213,8 +216,8 @@ cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two publi
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon` | v1.6.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics, `gincommon.MetricsHandler`, `gincommon.NewSpanTracer` |
-| `platform-pgcommon/v2` | v2.0.1 | pgx/v5 pool, migrations, structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
+| `platform-gincommon/v2` | v2.0.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics, RFC 9457 Problem Details (`pkg/problem`), `gincommon.AbortWithProblem`, `gincommon.MetricsHandler`, `gincommon.NewSpanTracer` |
+| `platform-pgcommon/v2` | v2.0.2 | pgx/v5 pool, migrations, structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
 | `platform-events/v2` | v2.1.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently |
 
 **Direct dependency: `platform-events/v2` v2.1.0** — SNS publishing goes through
@@ -262,7 +265,7 @@ bulk-read used by all three mesh consumers.
 
 ### 4. Handling errors
 
-Every non-2xx response is the flat envelope shown above. See
+Every non-2xx response is an RFC 9457 `application/problem+json` body (see the example above). See
 `docs/lld/iam-lld-catalog-admin-config-service.md` §17 for the complete error taxonomy. A `503
 catalog_unavailable` a *consumer* returns means this service (or its own cache) had nothing to
 serve at the time of the call — that code is emitted by the consumer, not by this service itself.
@@ -407,7 +410,7 @@ cross-service-test; outbound SNS publishing is unit-tested via `mock.Publisher`,
   / `port.PlanRepository` / `port.Cache` (and, for `AuditDeliveryService`,
   `port.PendingAuditEntryRepository` / `port.AuditLogClient`) directly, no mocking library, no DB.
 - **`internal/**/*_test.go`** (white-box) — handler, adapter, domain, and helper tests that need
-  package-private access (`isOperatorOrSystemErrorSQLState`, `requireOperator`, `withPool`, `envOr`, ...).
+  package-private access (`pgstate.IsOperatorOrSystemError`, `requireOperator`, `withPool`, `envOr`, ...).
 - **`test/postgres/`** (package `postgres_test`, tag `integration`) — real Postgres via
   testcontainers; doubles as the migration test (applies every migration from scratch every run).
 - **`test/e2e/`** (package `e2e_test`, tag `e2e`) — boots the actual production router (same
@@ -526,8 +529,9 @@ configured) alerts.
 ### Tracing and logs
 
 `gincommon.InitTracingFromEnv()` (always installed; OTLP export is a no-op until
-`OTEL_EXPORTER_OTLP_ENDPOINT` is set), plus a `db.query` span per query via `NewOTelTracer` and
-an `otelhttp` client span per AL-5 delivery.
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set), plus a `db.query` span per query via
+`gincommon.NewSpanTracer` (wired into the pgcommon pool) and an `auditlog.WriteEntry` client span
+per AL-5 delivery via `gincommon.NewTracer("iam-catalog-admin/auditlog")`.
 Structured logs (Zap) via `platform-gincommon/pkg/logger`.
 
 ---
@@ -693,7 +697,7 @@ the same tier the equivalent existing test lives in (see **Testing** above) befo
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Layer model, request/write flows, cache strategy, threat model, key invariants |
 | [`VERSIONING.md`](VERSIONING.md) | SemVer scope, release process, compatibility matrix |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.47 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.52 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
 
 ---
 

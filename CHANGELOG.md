@@ -13,6 +13,18 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed
+
+- **RFC 9457 Problem Details adoption (complete)** — all HTTP error responses now carry
+  `Content-Type: application/problem+json` and the standard `{type, title, status, detail,
+  errorCode, traceId, timestamp}` envelope, served through `platform-gincommon/v2`'s
+  `gincommon.AbortWithProblem` and the `*problem.Error` type. Domain sentinel errors are
+  mapped by `domainToProblem` (`internal/adapter/inbound/http/errors.go`); the global error
+  boundary is `gincommon.ObservabilityMiddlewares`. The last legacy error path — `GET /asyncapi`'s
+  parse-failure response — was migrated from a custom `{"code":"internal_error","message":"..."}`
+  body to `problem.NewInternalError(err)`, completing end-to-end RFC 9457 coverage. No custom
+  error DTOs, no duplicate serialization logic.
+
 ### Added
 
 - **CAT-I1 response wire contract test** (`TestInternalHandler_Departments_CAT_I1_WireContract`, `internal/adapter/inbound/http/internal_handler_test.go`) — decodes the handler's JSON response via a consumer-shaped struct (not `InternalDepartmentsResponse`) to pin all JSON field names (`id`, `code`, `name`, `is_system`, `is_active`, `record_version`) and the RFC 3339 `as_of` top-level field. Any field rename in `DepartmentResponse` now fails this test. Closes GM-GAP-004.
