@@ -170,7 +170,7 @@ Both should match a `v[0-9]*.[0-9]*.[0-9]*-*` tag trigger and produce a signed, 
 
 | iam-catalog-admin | Go (`go.mod`) | Shared platform libraries | `platform-schemagov` (`schema-gov` CLI) |
 |---|---|---|---|
-| Unreleased (`main`) | `1.26.6` | `platform-gincommon` v1.3.0, `platform-pgcommon` v1.3.0 | `0.4` (`schema-gov extract`/`validate`/`register`; `DepartmentCatalogChanged` in the `iam-catalog-events` Glue registry) |
+| Unreleased (`main`) | `1.26.10` | `platform-gincommon` v1.3.0, `platform-pgcommon` v1.3.0 | `0.4` (`schema-gov extract`/`validate`/`register`; `DepartmentCatalogChanged` in the `iam-catalog-events` Glue registry) |
 
 `platform-events` is deliberately not in this table — this service does not use the transactional-outbox pattern, only `platform-events`' SNS publisher (with a Glue `WithCodec`). None of the libraries above is re-exported — a consumer of this *service* never needs them as a direct dependency of *this* module. Callers depend on the HTTP contract, not on any Go package here. This service has no Keycloak Admin API dependency of its own — Keycloak server version is entirely Realm Provisioner's and Keycloak ops' concern, invisible to this compatibility matrix.
 

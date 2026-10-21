@@ -15,6 +15,11 @@ history (§ "Revision history").
 
 ### Changed
 
+- **Go toolchain 1.26.9 → 1.26.10** — fixes GO-2026-6809 (CVE-2026-111943, HIGH) in `crypto/x509`,
+  which failed the govulncheck CI step and Trivy's image scan. `go.mod` directive updated to
+  `go 1.26.10`; Dockerfile builder re-pinned to
+  `golang:1.26.10-alpine@sha256:9ce231b2…f7ca`. `govulncheck` reports 0 findings.
+
 - **RFC 9457 Problem Details adoption (complete)** — all HTTP error responses now carry
   `Content-Type: application/problem+json` and the standard `{type, title, status, detail,
   errorCode, traceId, timestamp}` envelope, served through `platform-gincommon/v2`'s
