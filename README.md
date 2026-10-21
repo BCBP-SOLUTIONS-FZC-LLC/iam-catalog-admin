@@ -548,9 +548,11 @@ that same process, one per pod (replicas never double-claim, `FOR UPDATE SKIP LO
 make build   # bin/catalog-admin-config
 ```
 
-Two-stage `Dockerfile`: `golang:1.26.10-alpine` builder (base image pinned to a SHA digest), runtime
-is `gcr.io/distroless/static-debian12:nonroot` (no shell, non-root UID 65532) — only the one
-compiled binary is copied in. `EXPOSE 8081 9090`.
+Three-stage `Dockerfile`, every base image pinned to a SHA digest: a `golang:1.26.10-alpine`
+builder; a `debian:bookworm-slim` `certs` stage, whose patched CA bundle (ca-certificates
+deb12u2, DLA-4845-1) replaces distroless's until distroless ships it; and the
+`gcr.io/distroless/static-debian12:nonroot` runtime (no shell, non-root UID 65532), into which
+only the one compiled binary and that CA bundle are copied. `EXPOSE 8081 9090`.
 
 ### Helm chart
 
