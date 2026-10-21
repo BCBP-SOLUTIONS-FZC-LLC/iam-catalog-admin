@@ -64,7 +64,7 @@ env:
   OBSERVABILITY_DOMAIN: iam
   APP_PORT: "8081"
   # Serve this long after SIGTERM before draining, so the endpoint removal
-  # reaches kube-proxy / the gateway first. Delay + 30s drain must fit in
+  # reaches kube-proxy / the gateway first. Delay + 30s API + 10s metrics drain must fit in
   # terminationGracePeriodSeconds.
   SHUTDOWN_DELAY: 5s
   # Go GC soft memory limit, ~90% of resources.limits.memory (256Mi), so
@@ -163,9 +163,12 @@ secretValues:
   VALKEY_URL: ""
   DOCS_AUTH_TOKEN: ""
 
-# 5s SHUTDOWN_DELAY + 30s HTTP drain (main.go's shutdown timeout) + 10s buffer. No outbox/SQS
-# consumer to drain — this service has neither (LLD §7, CAT-EVT-1/2).
-terminationGracePeriodSeconds: 45
+# 5s SHUTDOWN_DELAY + 30s API drain + 10s metrics drain (main.go's sequential
+# shutdown timeouts) + 5s buffer for the tracer/logger flush. The metrics
+# server's ReadHeaderTimeout is 5s so it rarely holds for the full 10s; the API
+# serves short operator writes only. No outbox/SQS consumer to drain — this
+# service has neither (LLD §7, CAT-EVT-1/2).
+terminationGracePeriodSeconds: 50
 
 podDisruptionBudget:
   enabled: true
@@ -234,6 +237,8 @@ networkPolicy:
         app.kubernetes.io/name: group-mapping        # gm:departments
     - podSelector:
         app.kubernetes.io/name: iam-audit-log        # plans.audit_query_window_days
+    - podSelector:
+        app.kubernetes.io/name: iam-delegation       # CAT-7 scope=department check (DLG-CAT-GAP-001)
   additionalIngressRules: []
   additionalEgressRules: []
   # Egress to Audit Log's API, opened only when env.AUDIT_LOG_BASE_URL is
@@ -246,6 +251,24 @@ networkPolicy:
     port: 8080
     namespaceSelector: {}
     podSelector: {}
+
+# CD-19 — commercial-system (Entitlements) admitted to CAT-I2 only.
+# Set enabled: true in every environment once the commercial namespace exists.
+# Istio AuthorizationPolicy is created only when both enabled AND istio.enabled.
+commercialCallers:
+  enabled: false
+  istio:
+    # Set true in environments where Istio mTLS peer-authentication is active.
+    enabled: false
+    # Matches the Istio trust domain (cluster.local for AWS EKS).
+    trustDomain: cluster.local
+    # Namespaces of existing IAM callers already admitted to internal routes.
+    # Appear as rule 1 in the AuthorizationPolicy (all paths, no method filter)
+    # so they retain their current access while the commercial rule is rule 2.
+    # Populate from the NetworkPolicy's existing ingress namespaces:
+    #   iam              — Core, Group Mapping, Audit Log (same namespace)
+    #   envoy-gateway-system — operator UI requests routed through the gateway
+    existingCallerNamespaces: []
 
 serviceMonitor:
   enabled: true

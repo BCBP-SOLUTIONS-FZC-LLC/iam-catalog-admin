@@ -19,7 +19,7 @@ func TestNewSNSEventNotifier_InvalidTopicARN(t *testing.T) {
 	if n != nil {
 		t.Fatal("no notifier on error")
 	}
-	if !strings.Contains(err.Error(), "create SNS publisher") {
+	if !strings.Contains(err.Error(), "create department SNS publisher") {
 		t.Fatalf("err = %v, want the wrapped publisher error", err)
 	}
 }

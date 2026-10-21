@@ -22,15 +22,29 @@
 package metrics
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 )
 
 var (
-	// ── Primary metrics — Tier 3: iam_catalog_admin_* ─────────────────────
+	// ── Tier 1: platform_* — registry-owned, platform-shared ─────────────
+	//
+	// DependencyRequestSeconds is the registry's
+	// platform_dependency_request_seconds{dependency, operation, outcome}:
+	// client-observed wall time of one outbound call. platform-events owns
+	// the collector (it records its SNS publish and Glue codec calls on it);
+	// this service adds its AL-5 deliveries (dependency="auditlog",
+	// operation="write_entry") on the same collector — built from the
+	// registry entry via gincommon.NewSharedHistogramVec, or adopted when
+	// platform-events registered it first — so name, help, labels and
+	// buckets match the rest of the fleet.
+	DependencyRequestSeconds *prometheus.HistogramVec
+
+	// ── Tier 3: iam_catalog_admin_* — service-specific metrics ────────────
 	//
 	// CacheHits counts cat:departments/cat:plans cache hits, labelled by key.
 	// LLD §11.2: "cat:departments/cat:plans cache hit ratio" is derived from
@@ -99,6 +113,8 @@ const (
 // must already be set (gincommon.ObservabilityMiddlewares). Until Register
 // runs the vars are nil and the recording helpers below are no-ops.
 func build(reg prometheus.Registerer) {
+	DependencyRequestSeconds = mustShared(gincommon.NewSharedHistogramVec(reg, "platform_dependency_request_seconds"))
+
 	CacheHits = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_cache_hits_total",
 		"Cache hits against this service's own cat:* keys, labelled by key.",
 		"key"))
@@ -135,6 +151,22 @@ func must[C any](c C, err error) C {
 		panic("metrics: register service collector: " + err.Error())
 	}
 	return c
+}
+
+// mustShared returns the registry collector gincommon built, or — when an
+// identical collector is already registered (platform-events registered it
+// first) — the existing one. Any other error panics, like MustRegister.
+func mustShared[C prometheus.Collector](c C, err error) C {
+	if err == nil {
+		return c
+	}
+	var are prometheus.AlreadyRegisteredError
+	if errors.As(err, &are) {
+		if existing, ok := are.ExistingCollector.(C); ok {
+			return existing
+		}
+	}
+	panic("metrics: register shared platform collector: " + err.Error())
 }
 
 var (
@@ -239,6 +271,28 @@ func AddAuditDelivery(outcome string, n int) {
 func SetPendingAuditEntries(status string, n int64) {
 	if AuditEntries != nil {
 		AuditEntries.WithLabelValues(status).Set(float64(n))
+	}
+}
+
+// Dependency call outcomes on platform_dependency_request_seconds, from the
+// registry's fixed `outcome` vocabulary.
+const (
+	// DependencyOutcomeSuccess: the dependency did what was asked.
+	DependencyOutcomeSuccess = "success"
+	// DependencyOutcomeFailure: the dependency rejected the request for a
+	// business reason (a non-retryable 4xx).
+	DependencyOutcomeFailure = "failure"
+	// DependencyOutcomeError: transport fault, 429 or 5xx (retryable).
+	DependencyOutcomeError = "error"
+)
+
+// ObserveDependencyCall records one outbound call on
+// platform_dependency_request_seconds. dependency is the logical service name
+// (e.g. "auditlog"), operation the call (e.g. "write_entry") and outcome one
+// of the DependencyOutcome* values.
+func ObserveDependencyCall(dependency, operation, outcome string, seconds float64) {
+	if DependencyRequestSeconds != nil {
+		DependencyRequestSeconds.WithLabelValues(dependency, operation, outcome).Observe(seconds)
 	}
 }
 

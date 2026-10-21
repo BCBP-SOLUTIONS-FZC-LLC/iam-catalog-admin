@@ -226,4 +226,23 @@ spec:
               retries every few seconds, so Audit Log (AUDIT_LOG_BASE_URL) is unreachable,
               or delivery is not configured (iam_catalog_admin_audit_delivery_enabled == 0)
               or erroring. Nothing is lost: entries stay durable until delivered.
+
+        # A missed DepartmentCatalogChanged/PlanCatalogChanged self-heals on the
+        # cat:* TTL; a sustained error rate means consumers serve stale catalog
+        # data for longer. platform-events counts every publish attempt.
+        - alert: IAMCatalogAdminEventPublishErrors
+          expr: |
+            sum by (domain, service, environment, event_type) (rate(platform_messages_published_total{job={{ include "iam-catalog-admin.fullname" . | quote }}, outcome="error"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            runbook: "docs/observability/runbooks.md#iamcatalogadmineventpublisherrors"
+            summary: iam-catalog-admin SNS event publish failures sustained for 10 minutes
+            description: >-
+              {{ "{{ $labels.event_type }}" }} publishes to iam-catalog-events are failing. Check SNS
+              topic health, IRSA permissions and CATALOG_SNS_TOPIC_ARN. Consumers
+              self-heal on cache TTL expiry, but catalog changes are not reflected
+              immediately until the publisher recovers.
 {{- end }}

@@ -131,9 +131,9 @@ func TestPlanHandler_Patch_OptimisticLockConflict(t *testing.T) {
 	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
 	h.Patch(c)
 	require.Equal(t, http.StatusConflict, w.Code)
-	var er ErrorResponse
+	var er map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &er))
-	assert.Equal(t, "optimistic_lock_conflict", er.Code)
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", er["errorCode"])
 }
 
 func TestPlanHandler_Patch_NonScalarFeatureSetValue_Returns400InvalidFeatureValue(t *testing.T) {
@@ -143,11 +143,8 @@ func TestPlanHandler_Patch_NonScalarFeatureSetValue_Returns400InvalidFeatureValu
 	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
 	h.Patch(c)
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	var er ErrorResponse
+	var er map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &er))
-	// LLD §17: a distinct invalid_feature_value code, not the
-	// generic validation_error — error and code must agree, like every
-	// other error this service returns.
-	assert.Equal(t, "invalid_feature_value", er.Code)
-	assert.Equal(t, "invalid_feature_value", er.Error)
+	// LLD §17: INVALID_FEATURE_VALUE — distinct from generic VALIDATION_ERROR.
+	assert.Equal(t, "INVALID_FEATURE_VALUE", er["errorCode"])
 }

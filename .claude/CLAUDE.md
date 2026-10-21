@@ -6,12 +6,12 @@ Service** (`iam-catalog-admin`), a Go microservice in the IAM subsystem.
 ## What This Repo Is
 
 `iam-catalog-admin` is a **private Go service** (module:
-`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.6) that is the authoritative system
+`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.10) that is the authoritative system
 of record for the platform's two **global, non-tenant-scoped** reference catalogs:
 
-- **`departments`** — the operator-managed list of departments a tenant may activate (5 seeded
-  system departments — Engineering, Design, Procurement, Finance, Legal — plus operator-added
-  entries).
+- **`departments`** — the operator-managed list of departments a tenant may activate (10 seeded
+  system departments — Engineering, Design, Procurement, Finance, Legal, Tender / BD, Contracts,
+  Planning, HSE, QA / QC — plus operator-added entries).
 - **`plans`** — the three-tier (`starter`/`pro`/`enterprise`) baseline entitlement catalog every
   tenant's *effective* feature set is computed against. This service owns the baseline only; Core
   Org & Membership (`iam-org-membership`) owns the per-tenant override delta
@@ -120,7 +120,7 @@ own `_test.go` files must be in the Makefile's `TEST_INTERNAL_PKGS`** (`cmd/...`
   `internal/adapter/outbound/auditlog/*_test.go`, `internal/adapter/outbound/events/*_test.go`,
   `internal/adapter/outbound/valkey/*_test.go`, `internal/adapter/outbound/metrics/*_test.go`,
   `internal/core/domain/*_test.go`, `pkg/**/*_test.go`) — these reach package-private helpers
-  (`isOperatorOrSystemErrorSQLState`, `requireOperator`, `withPool`, `envOr`, …) a black-box `test/unit`
+  (`pgstate.IsOperatorOrSystemError`, `requireOperator`, `withPool`, `envOr`, …) a black-box `test/unit`
   package can't reach.
 - `test/postgres/` — Postgres + constraints/trigger integration (testcontainers), `-tags=integration`.
   Seed/assert SQL uses `test/dbseed` (`pgcommon.NewPool`/`WithConn`), not a raw `pgxpool`.
@@ -144,12 +144,10 @@ into separate `.coverage/{unit,postgres,integration,e2e}.out` profiles, then `sc
 them (max-count strategy) into `coverage.out` — a Postgres-only file only shows real coverage once
 `test/postgres`'s profile is merged with `test/unit`'s. CI's coverage gate is **≥ 98%** (this
 service's own established baseline — a much smaller surface than `iam-user-profile`'s 95%, with no
-outbox/RLS machinery to leave deliberately uncovered). Currently at **99.9%** (all four tiers,
-2026-10-04, LLD v1.46). The one uncovered statement is `NotifyDepartmentChanged`'s `json.Marshal`
-error branch, unreachable for a struct of three strings and kept defensively. `cmd/` is outside the
-gate; its helpers are tested (`main_test.go`, `main_codec_test.go` drives `buildEventCodec` against a
-fake Glue endpoint), only `main()` itself is not. On a loaded machine the e2e tier can approach its
-7-minute timeout; run it alone with a longer `-timeout` if so.
+outbox/RLS machinery to leave deliberately uncovered). Currently at **99.1%** (`make test-ci`,
+2026-10-22, LLD v1.55). `cmd/` is outside the gate; its helpers are tested (`main_test.go`,
+`main_codec_test.go` drives `buildEventCodec` against a fake Glue endpoint), only `main()` itself
+is not. On a loaded machine the e2e tier can approach its 10-minute timeout; run it alone if so.
 
 **Testcontainers note:** Postgres integration tests spin up a real container via
 `testcontainers-go`; set `TESTCONTAINERS_RYUK_DISABLED=true` in CI to skip the reaper sidecar.
@@ -208,10 +206,10 @@ iam-catalog-admin/
 │       │       ├── asyncapi_handler.go    # GET /asyncapi — BCBP-themed HTML event catalog viewer
 │       │       ├── router.go              # single source of truth for routes/middleware (LLD-aligned)
 │       │       ├── middleware.go          # IdentityBridgeMiddleware, RequireOperatorRole,
-│       │       │                          #   RequireSystemRole, RequireJSONContentType,
-│       │       │                          #   NormalizeAuthErrors, HandleError, domainErrorStatus
-│       │       ├── dto.go                 # ErrorResponse, request/response DTOs
-│       │       ├── errors.go              # newErrorResponse
+│       │       │                          #   RequireSystemRole, RequireInternalRole,
+│       │       │                          #   RequireJSONContentType
+│       │       ├── dto.go                 # request/response DTOs (no error types)
+│       │       ├── errors.go              # domainToProblem — maps DomainError → *problem.Error
 │       │       ├── swagger_initializer.go # /swagger/*any handler + swaggo entrypoint
 │       │       └── swagger_theme.go       # custom Swagger UI CSS
 │       └── outbound/
@@ -233,16 +231,26 @@ iam-catalog-admin/
 │           │   └── client.go          # 201/200 ok; 429/5xx transient; other 4xx ErrAuditEntryRejected
 │           └── events/                # SNS event publishing (Gap-12)
 │               ├── noop_notifier.go   # NoopEventNotifier — default when CATALOG_SNS_TOPIC_ARN unset
-│               ├── sns_notifier.go    # SNSEventNotifier — publishes DepartmentCatalogChanged to
-│               │                      #   iam-catalog-events via platform-events.Publisher + WithCodec
+│               ├── sns_notifier.go    # SNSEventNotifier — two publishers (one per EventType attribute):
+│               │                      #   deptPublisher → DepartmentCatalogChanged
+│               │                      #   planPublisher → PlanCatalogChanged
+│               │                      #   via platform-events/v2 Publisher + WithCodec
 │               ├── glue_codec.go      # GlueCodec — Glue header; version by definition, once, at startup
+│               │                      #   NewGlueCodecFromEnv — factory using plateventsconfig.LoadSNS()
 │               ├── validating_codec.go # ValidatingCodec — embedded-schema check before publish
-│               ├── schemas.go         # //go:embed schemas/*.json; ProducedSchemas()
-│               └── schemas/department_catalog_changed.json  # schema-gov extract output
+│               ├── schemas.go         # //go:embed schemas/*.json; ProducedSchemas();
+│               │                      #   EventDepartmentCatalogChanged, EventPlanCatalogChanged constants
+│               └── schemas/           # schema-gov extract output (CI drift-gated)
+│                   ├── department_catalog_changed.json
+│                   └── plan_catalog_changed.json
 ├── pkg/
-│   └── requestctx/
-│       └── context.go                 # RequestContext{UserID, TenantID, Roles, ClientIP, UserAgent},
-│                                       #   HasRole, IsOperator, IsSystem
+│   ├── requestctx/
+│   │   └── context.go                 # RequestContext{UserID, TenantID, Roles, ClientIP, UserAgent},
+│   │                                   #   HasRole, IsOperator, IsSystem
+│   └── pgstate/
+│       └── pgstate.go                 # IsOperatorOrSystemError(err) — SQLSTATE class 57/58 helper
+│                                       #   shared by adapters_outbound (db.go) and adapters_inbound
+│                                       #   (middleware.go); neither can import the other directly
 ├── docs/
 │   ├── swagger/                       # generated by `make swag` — checked in to repo
 │   ├── observability/                 # Observability Standard: README (identity/tiers/CI/SLOs),
@@ -253,9 +261,9 @@ iam-catalog-admin/
 │   │   └── mermaid/                   # layer-model, package-dependencies, request-flow, write-flow,
 │   │                                  #   cache-strategy (.mmd; inlined in ARCHITECTURE.md)
 │   └── lld/
-│       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.46)
+│       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.55)
 ├── api/
-│   ├── asyncapi.yaml                  # DepartmentCatalogChanged event contract (platform-events envelope)
+│   ├── asyncapi.yaml                  # DepartmentCatalogChanged + PlanCatalogChanged event contracts
 │   └── embed.go                       # embeds asyncapi.yaml; served at GET /asyncapi.yaml (raw YAML)
 │                                      #   and GET /asyncapi (HTML viewer via asyncapi_handler.go)
 ├── scripts/                           # local dev + build tooling only
@@ -295,25 +303,33 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.6.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2  v2.0.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2    v2.0.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.1.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.1.0
 )
 ```
 
-- `platform-gincommon` — HTTP middleware, logging, tracing (OTel OTLP), `ObservabilityMiddlewares`,
-  `ProtectedMiddlewares`, `HealthHandler`, `InitTracingWithConfig`, `NewSpanTracer`,
-  `MetricsRegisterer`/`MetricsHandler`, `Config.RequestTimeout`.
-- `platform-pgcommon` — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
+- `platform-gincommon/v2` v2.1.0 — HTTP middleware, logging, tracing (OTel OTLP),
+  `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `InitTracingWithConfig`,
+  `MetricsRegisterer`, `MetricsHandler`, `NewSpanTracer` (pgcommon pool tracer),
+  `InjectTraceContext` (outbound HTTP), `NewSharedHistogramVec` (registry-owned Tier 1 collectors), `Config.RequestTimeout`. Owns RFC 9457 Problem Details (`pkg/problem`):
+  `gincommon.AbortWithProblem`, `ClassifyError`, `ShouldBindJSON`, `BindingError`.
+  `Config.Domain` and `Config.Environment` are required fields.
+- `platform-pgcommon/v2` v2.0.2 — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
   (`pkg/migrate.Runner`), `RunInTx`, `IsUniqueViolation`/`IsCheckViolation`/`ConstraintName`/
   `IsConnectionException`/`IsInsufficientResources`/`IsPgError` helpers,
-  `pgmetrics.InitWithIdentity`, `Config.Tracer` via `gincommon.NewSpanTracer`.
+  `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), reg)` (v2 replaced
+  `InitWithRegisterer` with an `Identity{Domain, Service, Environment}` model). `pgcommon.Config.Tracer`
+  is wired via `gincommon.NewSpanTracer` (previously via the now-deleted `internal/adapter/outbound/postgres/otel_tracer.go`).
 
-**Direct dependency: `platform-events/v2` v2.0.0** — SNS publishing goes through
+**Direct dependency: `platform-events/v2` v2.1.0** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher` + `events.WithCodec`); no transactional
-outbox, no SQS consumer. `aws-sdk-go-v2/config` and `aws-sdk-go-v2/service/glue` are direct (the
-startup `GetSchemaByDefinition` lookup), as is `santhosh-tekuri/jsonschema/v6` (validation before
-publish). `service/sns`/`service/sqs` are used directly only by `test/integration`.
+outbox, no SQS consumer. Two publishers are built per notifier — one with `EventType:
+DepartmentCatalogChanged`, one with `EventType: PlanCatalogChanged` — so SQS filter policies can
+route each to its own queue. `aws-sdk-go-v2/service/glue` is a direct dependency of the events
+adapter (Glue `GetSchemaByDefinition` startup lookup via `NewGlueCodecFromEnv`); `main.go` no longer
+imports raw AWS SDK packages for event wiring. `santhosh-tekuri/jsonschema/v6` validates both
+schemas before publish. `service/sns`/`service/sqs` used directly only by `test/integration`.
 `iam-keycloakclient` is not a dependency.
 
 ### Dependency rules (enforced in CI via `go-arch-lint`, see `.go-arch-lint.yml`)
@@ -326,10 +342,12 @@ publish). `service/sns`/`service/sqs` are used directly only by `test/integratio
   inbound HTTP adapter, the outbound valkey/postgres adapters and `cmd` (cross-cutting).
 - `adapters_inbound` (`http`) — may depend on `service`/`port`/`domain`/`requestctx`/
   `observability`.
+- `adapters_inbound` (`http`) — may depend on `service`/`port`/`domain`/`requestctx`/
+  `observability`/`pgstate`.
 - `adapters_outbound` (`postgres`, `valkey`, `events`, `auditlog`) — may depend on `port`/`domain`/
-  `observability` only (not `service` or `requestctx`, which is why the operator identity reaches
-  the postgres adapter as a `domain.AuditRequest` via `port.WithAuditRequest`). Nothing in `core/`
-  ever imports `adapter/`.
+  `observability`/`pgstate` only (not `service` or `requestctx`, which is why the operator identity
+  reaches the postgres adapter as a `domain.AuditRequest` via `port.WithAuditRequest`). Nothing in
+  `core/` ever imports `adapter/`.
 - `cmd` — the composition root; may depend on everything.
 
 `deepScan: false` is deliberate (`.go-arch-lint.yml` comment): a deep scan would follow method
@@ -351,18 +369,21 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingWithConfig`
   always (same identity as metrics), `ObservabilityMiddlewares` (with `Domain: "iam"`, else `OBSERVABILITY_DOMAIN`) primed
   before `catmetrics.Register` / `pgmetrics.InitWithIdentity` / `events.InitMetrics` (all
-  before `pgcommon.NewPool`), `pgCfg.Tracer = gincommon.NewSpanTracer`, `/metrics` via `gincommon.MetricsHandler()`,
+  before `pgcommon.NewPool`, identity from `gincommon.MetricsConstLabels()`), `pgCfg.Tracer = gincommon.NewSpanTracer`, `/metrics` via `gincommon.MetricsHandler()`,
   `Config.RequestTimeout` = `httpadapter.DefaultRequestTimeout` (30 s). EventNotifier wiring:
-  `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set (platform-events `NewSNSPublisher`
-  via `config.LoadSNS()` — `AWS_REGION` + `AWS_ENDPOINT_URL` routes to Floci in local dev),
-  else `NoopEventNotifier`; init failures fall back to noop with a warning log. Shutdown order: `SHUTDOWN_DELAY` (5 s, keep serving while the endpoint removal propagates) → HTTP `Shutdown` → metrics server `Shutdown` →
+  `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set — two publishers, one per `EventType`
+  attribute (`DepartmentCatalogChanged` / `PlanCatalogChanged`), both `platform-events/v2
+  NewSNSPublisher` with the service logger, codec from `eventsadapter.NewGlueCodecFromEnv` (AWS
+  region/endpoint from `plateventsconfig.LoadSNS()` — `AWS_ENDPOINT_URL` routes to Floci in local dev);
+  else `NoopEventNotifier`; init failures fall back to noop with a warning log. Shutdown order: `SHUTDOWN_DELAY` (5 s, keep serving while the endpoint removal propagates) → HTTP `Shutdown` (30 s) → metrics server `Shutdown` (10 s) →
   `cancelBackground` (stops the audit drainer; an interrupted delivery is retried later under the
   same idempotency key) → `shutdownTracing` → `gincommon.Shutdown` — no outbox/SQS-consumer drain
   step (no event outbox, no in-process SQS consumer; SNS publish completes inside the HTTP request).
-- **`deploy/helm/templates/networkpolicy.yaml`** — the API port admits only the gateway namespace
-  and `networkPolicy.internalCallers` (org-membership, group-mapping, audit-log by
-  `app.kubernetes.io/name`); roles are trusted gateway headers, so a namespace-wide rule would let
-  any pod act as `platform_operator`. A new CAT-I1/CAT-I2 consumer must be added there.
+- **`deploy/helm/templates/networkpolicy.yaml`** — the API port admits only the gateway namespace,
+  `networkPolicy.internalCallers` (org-membership, group-mapping, audit-log, delegation by
+  `app.kubernetes.io/name`) and, when `commercialCallers.enabled`, Entitlements; roles are trusted
+  gateway headers, so a namespace-wide rule would let any pod act as `platform_operator`. A new
+  in-cluster caller must be added there.
 - **`internal/adapter/inbound/http/router.go`** — single source of truth for every route,
   method, and middleware (`NewRouter`); both `main.go` and `test/e2e`'s harness call this same
   function, so route drift between them is structurally impossible. Disables
@@ -386,22 +407,29 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   `active_only` filtering applied **in-memory after** the cache read) and CAT-I1 (internal bulk,
   `activeOnly=false`) off the **same** `cat:departments` cache entry. `Create`/`Patch` validate `code` (`domain.ValidateDepartmentCode`,
   `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) and trim/limit `name` (`domain.NormalizeDisplayName`, ≤ 200
-  chars, no control characters). The `DepartmentCatalogChanged` publish (`notify`) is detached from
-  request cancellation, bounded by `eventPublishTimeout` (3 s) and logged on failure. `Patch` validates
-  `record_version >= 1` (zero → `400 validation_error`); translates two distinct Postgres
-  CHECK-violation constraint names (`chk_system_department_active` →
-  `system_department_cannot_be_retired`, `chk_system_department_name_immutable` →
-  `system_name_immutable`) into domain errors via `pgcommon.IsCheckViolation`/`ConstraintName`.
+  chars, no control characters). `Patch` validates
+  `record_version >= 1` (zero → `400 validation_error`). CHECK violation translation
+  (`chk_system_department_active` → `system_department_cannot_be_retired`,
+  `chk_system_department_name_immutable` → `system_name_immutable`) now lives in
+  `department_repository.go`'s `deptUpdateFromTx` (not the service layer — `pgcommon` must not be
+  imported in `core/`). `notify()` publishes `DepartmentCatalogChanged` with the correct
+  `change_type`: `created` (CAT-1), `renamed` (CAT-2 name-only), `retired` (CAT-2 `is_active=false`),
+  `reactivated` (CAT-2 `is_active=true`) — detached from request cancellation, bounded by
+  `eventPublishTimeout` (3 s) and logged on failure (`PlanService.notify` does the same for
+  `PlanCatalogChanged`). `cat:*` invalidation is `invalidateCatalogKey` (`cache_invalidation.go`):
+  delete now and again 2 s later (delayed double delete), each failure logged.
   `DeleteBlocked` unconditionally returns `405 method_not_allowed` (CAT-3). `WithLogger(port.Logger)`
-  injects the service-layer logger for WARN-level cache `Set` failure surfacing.
+  injects the service-layer logger for WARN-level cache `Set` and notify-failure surfacing.
 - **`internal/core/service/plan_service.go`** — `Patch` validates `record_version >= 1` (zero →
   `400 validation_error`); mirrors every DB-level `CHECK` constraint at the service layer
   (non-negative limits, `audit_query_window_days >= 1` (CAT-D15), `custom_branding` enum) so
   violations surface as `400 validation_error` rather than a raw constraint error. `feature_set`
-  values must be scalars (string/bool/number/nil)
-  — a nested object/array returns `400 invalid_feature_value` with the offending `key`. Never reads
-  or writes `tenants.feature_flags` — per-tenant override merge happens exclusively in Core at I-8
-  read time (PLAN-6). `WithLogger(port.Logger)` injects the service-layer logger.
+  values must be scalars (string/bool/number/nil) — a nested object/array returns
+  `400 invalid_feature_value` with the offending `key`. Never reads or writes `tenants.feature_flags`
+  — per-tenant override merge happens exclusively in Core at I-8 read time (PLAN-6). `notify()`
+  publishes `PlanCatalogChanged` (code, `change_type: "updated"`) after every successful `Patch`;
+  publish errors are logged via `s.logger`. `WithEventNotifier`/`WithLogger` inject the notifier
+  and service-layer logger.
 - **`internal/adapter/inbound/http/plan_handler.go`** — `Patch`'s `parseLimit` distinguishes three
   JSON states for `workflow_template_limit`/`tender_limit` via `json.RawMessage`: field absent (no
   `**int` at all → no `SET` clause), explicit `null` (`**int` → `nil *int` → `NULL` in DB =
@@ -413,37 +441,33 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   DB-trigger-enforced `system_name_immutable`/`system_department_cannot_be_retired` checks above.
 - **`internal/adapter/inbound/http/middleware.go`** — `IdentityBridgeMiddleware` (role-check-only
   identity parsing — no RLS GUC to bridge, unlike `iam-org-membership`'s `GUCBridgeMiddleware`);
-  `RequireOperatorRole`/`RequireSystemRole` (route-group gates, each re-checked in-handler too via
-  `requireOperator`/`requireSystem` — defense-in-depth; both operator gates also reject the
-  `iam-system` service identity, which is for CAT-I1/CAT-I2 only, so no write is audited without an
-  actor); `HandleError`/`domainErrorStatus` (maps
-  `DomainError.Code` → HTTP status); leaked PgError 503 fallback via
-  `pgcommon.IsConnectionException`/`IsInsufficientResources`/`isOperatorOrSystemErrorSQLState`
-  (SQLSTATE class `08`/`53`/`57`/`58` → `503 db_unavailable`, no `pgconn` import);
-  `NormalizeAuthErrors` (rewrites `platform-gincommon`'s bare 401s to
-  include this service's `code` field; its `bufferedWriter` buffers only a 401, passes every other
-  status through, and hands the real writer back to the outer middlewares — same as
-  `iam-org-membership`). `HandleError` first calls `leaveToRequestContext`: an expired request
-  deadline aborts without writing so gincommon writes its 503 (and counts
-  `platform_http_request_timeouts_total`); a client disconnect records 499. `isOperatorOrSystemErrorSQLState`
-  is `pgcommon.IsOperatorIntervention`/`IsQueryCanceled`/`IsSystemError`, in both HTTP and postgres.
-- **`internal/adapter/inbound/http/errors.go`** — `newErrorResponse` populates `trace_id`/
-  `request_id` via `gincommon.TraceIDFromContext(c)`/`RequestIDFromContext(c)` (with a header
-  fallback for the latter) — the same source `HandleError` above uses for its structured log line.
-  Previously read `trace_id` via the raw `go.opentelemetry.io/otel/trace` API directly instead of
-  the `gincommon` helper (fixed — see CHANGELOG `[Unreleased]`); response `trace_id` still comes
-  only through gincommon. The only remaining direct OTel import is
-  `internal/adapter/outbound/auditlog`'s `otelhttp` transport (a client span per AL-5 delivery) —
-  `db.query` spans use `gincommon.NewSpanTracer` (the hand-rolled `otel_tracer.go` adapter was
-  removed in favour of it, matching `iam-org-membership`).
+  `RequireOperatorRole`/`RequireSystemRole`/`RequireInternalRole` (route-group gates, each
+  re-checked in-handler too via `requireOperator`/`requireSystem`/`requireInternalCaller` —
+  defense-in-depth; both operator gates also reject the `iam-system` and `commercial-system`
+  service identities, which are for CAT-I1/CAT-I2 only, so no write is audited without a human
+  actor). All middleware errors use `gincommon.AbortWithProblem` with typed
+  `*problem.Error` values. `NormalizeAuthErrors` was removed — `ObservabilityMiddlewares`' global
+  error handler renders 401s natively as `application/problem+json`.
+- **`internal/adapter/inbound/http/errors.go`** — `domainToProblem` maps every `*domain.DomainError`
+  sentinel and infrastructure error (raw `*pgconn.PgError`, `*http.MaxBytesError`) to a typed
+  `*problem.Error` from `platform-gincommon/v2/pkg/problem`; a field-level `VALIDATION_ERROR` names
+  its field in `validationErrors`. Domain-specific problem types are
+  registered once at startup via `problem.MustType`. Handlers fail through `abortWithError`, which
+  first calls `leaveToRequestContext`: an expired request deadline aborts without writing so
+  gincommon writes its `503 REQUEST_TIMEOUT` (and counts `platform_http_request_timeouts_total`);
+  a client disconnect records 499. All trace IDs come only through `gincommon`.
+  Direct OTel usage is limited to `go.opentelemetry.io/otel/codes` (span status enum) in
+  `internal/adapter/outbound/auditlog/client.go`; the Tracer is created via
+  `gincommon.NewTracer("iam-catalog-admin/auditlog")` (a package-level var) to record one client
+  span per AL-5 delivery. `pgcommon.Config.Tracer` is wired via
+  `gincommon.NewSpanTracer(cfg.ServiceName)` — the deleted `otel_tracer.go` is no longer needed.
 - **`internal/adapter/outbound/postgres/db.go`** — `withPool` wraps every repository call in its
   own transaction via `pgcommon.RunInTx` — there is **no** higher-level `TxRunner`/event-injection
   seam here (unlike `iam-user-profile`). Each write changes one business row; the CAT-1/2/5 writes
   also `FOR UPDATE`-lock the pre-image and `enqueueAuditFromTx` their AL-5 entry, all inside that
   same repository call's transaction (CAT-FAIL-3 as amended by CAT-D14). `wrapConnErr` remaps SQLSTATE class
   `08`/`53`/`57`/`58` and `55P03` (lock timeout) to `ErrDBUnavailable` via
-  `pgcommon.IsConnectionException`/`IsInsufficientResources`/`IsLockNotAvailable` (plus
-  `isOperatorOrSystemErrorSQLState` for 57/58);
+  `pgstate.IsUnavailable` (pgcommon v2's structured SQLSTATE helpers, shared with `errors.go`);
   other PgErrors, `DomainError`, `pgx.ErrNoRows`, and context cancellations pass through.
   Generic transport errors become `ErrDependencyUnavailable`. The app DSN is
   `pgcommon.ConfigFromEnv`'s own; `PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT` are applied by pgcommon
@@ -503,7 +527,7 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   dependency exists at runtime; writes succeed and consumers propagate via TTL only.
 - **`pkg/requestctx/context.go`** — `RequestContext{UserID, TenantID, Roles, ClientIP, UserAgent}`,
   `HasRole`, `IsOperator()` (`platform_operator` role), `IsSystem()` (`iam-system` role).
-- **`docs/lld/iam-lld-catalog-admin-config-service.md`** — the authoritative LLD (currently v1.46).
+- **`docs/lld/iam-lld-catalog-admin-config-service.md`** — the authoritative LLD (currently v1.55).
   Read this before making any contract-level change; it carries a decision register (CAT-D1
   through CAT-D15, §16) and a full error taxonomy (§17) that must stay in sync with the code.
 

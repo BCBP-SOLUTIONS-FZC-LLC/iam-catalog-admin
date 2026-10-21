@@ -39,7 +39,7 @@ immediately (cache is invalidated post-commit, before any read can observe a sta
 their cache, not this service's problem to solve beyond keeping its own `cat:*` keys short-lived
 (60s) so its own read-replica-shielding purpose doesn't add meaningfully to that bound.
 
-**Delayed double delete (v1.46).** A write deletes its `cat:*` key right after the commit and again
+**Delayed double delete (v1.54).** A write deletes its `cat:*` key right after the commit and again
 2 s later (`internal/core/service/cache_invalidation.go`, `cacheRedeleteDelay`), both on a context
 detached from the request. A read that loaded the catalog from Postgres just before the commit
 could otherwise `SET` that stale copy just after the first delete and serve it for the full 60 s —

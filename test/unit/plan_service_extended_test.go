@@ -204,3 +204,37 @@ func TestPlanService_List_CacheUnavailable_FailsOpen(t *testing.T) {
 	require.NoError(t, err, "cache failure must be swallowed — fail-open (CAT-FAIL-1)")
 	assert.NotEmpty(t, plans)
 }
+
+// ── WithLogger / WithEventNotifier builder coverage ───────────────────
+// errNotifier and warnCapture are defined in department_service_extended_test.go
+// (same package unit_test), so they are reused here without redeclaration.
+
+// TestPlanService_WithLogger_ReturnsSelf covers the 0% WithLogger path.
+func TestPlanService_WithLogger_ReturnsSelf(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).
+		WithLogger(&warnCapture{})
+	require.NotNil(t, svc)
+}
+
+// TestPlanService_WithEventNotifier_ReturnsSelf covers the 0% WithEventNotifier path.
+func TestPlanService_WithEventNotifier_ReturnsSelf(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).
+		WithEventNotifier(&errNotifier{})
+	require.NotNil(t, svc)
+}
+
+// ── notify() error-logging branch ────────────────────────────────────
+
+// TestPlanService_Patch_NotifyError_LogsWarn covers the
+// `err != nil && s.logger != nil` branch inside PlanService.notify().
+func TestPlanService_Patch_NotifyError_LogsWarn(t *testing.T) {
+	log := &warnCapture{}
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).
+		WithEventNotifier(&errNotifier{}).
+		WithLogger(log)
+	one := 1
+	patch := &domain.PlanPatch{TrialDurationDays: &one, RecordVersion: 1}
+	_, err := patchPlan(t, svc, domain.PlanStarter, patch)
+	require.NoError(t, err)
+	assert.Contains(t, log.msg, "PlanCatalogChanged", "Warn must be logged on notify error")
+}

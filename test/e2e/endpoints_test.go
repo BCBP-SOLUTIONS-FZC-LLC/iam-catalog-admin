@@ -120,7 +120,7 @@ func TestE2E011_CreateDepartment_RequiresOperatorRole(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", publicHeaders,
 		map[string]any{"code": "X_011", "name": "X"})
 	require.Equal(t, http.StatusForbidden, status, string(raw))
-	assert.Equal(t, "insufficient_role", decodeMap(t, raw)["code"])
+	assert.Equal(t, "INSUFFICIENT_ROLE", decodeMap(t, raw)["errorCode"])
 }
 
 // Test Case ID:      CAT-E2E-012
@@ -141,7 +141,7 @@ func TestE2E012_CreateDepartment_DuplicateCode_Returns409(t *testing.T) {
 	status2, raw2 := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
 		map[string]any{"code": "DUP_012", "name": "Second"})
 	require.Equal(t, http.StatusConflict, status2, string(raw2))
-	assert.Equal(t, "duplicate_code", decodeMap(t, raw2)["code"])
+	assert.Equal(t, "CONFLICT", decodeMap(t, raw2)["errorCode"])
 }
 
 // Test Case ID:      CAT-E2E-013
@@ -192,7 +192,7 @@ func TestE2E021_PatchDepartment_ImmutableCode_Returns422(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"code": "CHANGED", "record_version": 1})
 	require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-	assert.Equal(t, "field_immutable", decodeMap(t, raw)["code"])
+	assert.Equal(t, "FIELD_IMMUTABLE", decodeMap(t, raw)["errorCode"])
 }
 
 // Test Case ID:      CAT-E2E-022
@@ -208,7 +208,7 @@ func TestE2E022_PatchDepartment_ImmutableIsSystem_Returns422(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"is_system": true, "record_version": 1})
 	require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-	assert.Equal(t, "field_immutable", decodeMap(t, raw)["code"])
+	assert.Equal(t, "FIELD_IMMUTABLE", decodeMap(t, raw)["errorCode"])
 }
 
 // Test Case ID:      CAT-E2E-023
@@ -224,7 +224,7 @@ func TestE2E023_PatchDepartment_SystemDeptCannotBeRetired(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"is_active": false, "record_version": 1})
 	require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-	assert.Equal(t, "system_department_cannot_be_retired", decodeMap(t, raw)["code"])
+	assert.Equal(t, "SYSTEM_DEPARTMENT_CANNOT_BE_RETIRED", decodeMap(t, raw)["errorCode"])
 }
 
 // Test Case ID:      CAT-E2E-024
@@ -240,7 +240,7 @@ func TestE2E024_PatchDepartment_StaleVersion_Returns409(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "X", "record_version": 99})
 	require.Equal(t, http.StatusConflict, status, string(raw))
-	assert.Equal(t, "optimistic_lock_conflict", decodeMap(t, raw)["code"])
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", decodeMap(t, raw)["errorCode"])
 }
 
 // Test Case ID:      CAT-E2E-025
@@ -272,8 +272,8 @@ func TestE2E030_DeleteDepartment_Always405(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodDelete, "/api/v1/operator/departments/"+id, operatorHeaders, nil)
 	require.Equal(t, http.StatusMethodNotAllowed, status, string(raw))
 	body := decodeMap(t, raw)
-	assert.Equal(t, "method_not_allowed", body["code"])
-	assert.Equal(t, "method_not_allowed", body["error"])
+	assert.Equal(t, "METHOD_NOT_ALLOWED", body["errorCode"])
+	assert.Contains(t, body["type"], "/iam-catalog/delete-not-allowed")
 	assert.EqualValues(t, http.StatusMethodNotAllowed, body["status"])
 }
 
@@ -293,7 +293,7 @@ func TestE2E040_ListDepartments_PublicIncludesSeeded(t *testing.T) {
 		Items []map[string]any `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &body))
-	assert.GreaterOrEqual(t, len(body.Items), 5, "5 system departments are seeded by migration 000001_init_schema")
+	assert.GreaterOrEqual(t, len(body.Items), 10, "10 system departments are seeded by 000001_init_schema")
 }
 
 // Test Case ID:      CAT-E2E-041
@@ -460,7 +460,7 @@ func TestE2E063_PatchPlan_StaleVersion_Returns409(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
 		map[string]any{"display_name": "X", "record_version": 99})
 	require.Equal(t, http.StatusConflict, status, string(raw))
-	assert.Equal(t, "optimistic_lock_conflict", decodeMap(t, raw)["code"])
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", decodeMap(t, raw)["errorCode"])
 }
 
 // Test Case ID:      CAT-E2E-064
@@ -495,8 +495,8 @@ func TestE2E066_PatchPlan_NonScalarFeatureSetValue_Returns400InvalidFeatureValue
 		map[string]any{"feature_set": map[string]any{"nested": map[string]any{"a": 1}}, "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	body := decodeMap(t, raw)
-	assert.Equal(t, "invalid_feature_value", body["code"])
-	assert.Equal(t, "invalid_feature_value", body["error"])
+	assert.Equal(t, "INVALID_FEATURE_VALUE", body["errorCode"])
+	assert.EqualValues(t, http.StatusBadRequest, body["status"])
 }
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -584,7 +584,7 @@ func TestE2E081_MalformedUserIDHeader_Returns401(t *testing.T) {
 		req.Header.Set("x-tenant-id", "22222222-2222-2222-2222-222222222222")
 	}, nil)
 	require.Equal(t, http.StatusUnauthorized, status, string(raw))
-	assert.Equal(t, "missing_identity_headers", decodeMap(t, raw)["code"])
+	assert.Equal(t, "MISSING_IDENTITY_HEADERS", decodeMap(t, raw)["errorCode"])
 }
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -672,5 +672,5 @@ func TestE2E092_PatchDepartment_SystemDeptRename_Returns422SystemNameImmutable(t
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
 		map[string]any{"name": "Renamed", "record_version": 1})
 	require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
-	assert.Equal(t, "system_name_immutable", decodeMap(t, raw)["code"])
+	assert.Equal(t, "SYSTEM_NAME_IMMUTABLE", decodeMap(t, raw)["errorCode"])
 }

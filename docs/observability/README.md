@@ -19,13 +19,13 @@ How this service implements the standard defined and enforced by [platform-ginco
 
 | Library | Version | Emits here | Wiring |
 |---|---|---|---|
-| platform-gincommon | v1.6.0 | `platform_http_*`, `platform_build_info`, `platform_library_info{library="platform-gincommon"}`; owns the registry and `metricslint` | `gincommon.ObservabilityMiddlewares(cfg)` in `internal/adapter/inbound/http/router.go`; `/metrics` served by `gincommon.MetricsHandler()` on `METRICS_PORT` (default 9090, separate from the API port) |
-| platform-pgcommon/v2 | v2.0.0 | `platform_db_*`, labelled `pool="default"` (the one app pool) | `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(...), gincommon.MetricsRegisterer())`, before `pgcommon.NewPool` |
-| platform-events/v2 | v2.0.0 | `platform_messages_published_total`, `platform_dependency_request_seconds` (SNS publish, codec encode), `platform_telemetry_label_overflow_total`, `platform_library_info` | `events.InitMetrics(events.MetricsIdentityFromLabels(gincommon.MetricsConstLabels()), gincommon.MetricsRegisterer())` |
+| platform-gincommon/v2 | v2.1.0 | `platform_http_*`, `platform_unclassified_errors_total`, `platform_build_info`, `platform_library_info{library="platform-gincommon"}`; owns the registry and `metricslint` | `gincommon.ObservabilityMiddlewares(cfg)` in `internal/adapter/inbound/http/router.go`; `/metrics` served by `gincommon.MetricsHandler()` on `METRICS_PORT` (default 9090, separate from the API port) |
+| platform-pgcommon/v2 | v2.0.2 | `platform_db_*`, labelled `pool="default"` (the one app pool) | `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(...), gincommon.MetricsRegisterer())`, before `pgcommon.NewPool` |
+| platform-events/v2 | v2.1.0 | `platform_messages_published_total`, `platform_dependency_request_seconds` (SNS publish, codec encode; this service adds its AL-5 calls, `dependency="auditlog"`, `operation="write_entry"`, on the same collector via `gincommon.NewSharedHistogramVec`), `platform_telemetry_label_overflow_total`, `platform_library_info` | `events.InitMetrics(events.MetricsIdentityFromLabels(gincommon.MetricsConstLabels()), gincommon.MetricsRegisterer())` |
 
 All three register on `gincommon.MetricsRegisterer()`, so one scrape serves every collector. Order in `main.go`: `InitTracingWithConfig` (same identity) → `ObservabilityMiddlewares` (fixes the identity) → `catmetrics.Register` → `pgmetrics.InitWithIdentity` → `events.InitMetrics` → `pgcommon.NewPool`. A metric a library cannot register is disabled and logged as a warning; an invalid identity aborts startup. `TestStandard_ProductionRegistrationOrder` (`internal/adapter/outbound/metrics/standard_test.go`) runs that order and asserts no library metric is disabled.
 
-This service has no SQS consumer, no inbox and no transactional outbox: the one event, `DepartmentCatalogChanged`, is published to SNS best-effort inside the CAT-1/CAT-2 request. platform-events still registers its consume and outbox metrics, but they never get a series here (listed at the end of the inventory's Tier 1 section).
+This service has no SQS consumer, no inbox and no transactional outbox: its two events, `DepartmentCatalogChanged` (CAT-1/CAT-2) and `PlanCatalogChanged` (CAT-5), are published to SNS best-effort inside the request (capped at 3 s). platform-events still registers its consume and outbox metrics, but they never get a series here (listed at the end of the inventory's Tier 1 section).
 
 ## Identity
 
@@ -107,4 +107,4 @@ Recording rules and burn-rate alerts in `deploy/monitoring/slo-rules.yml` (LLD �
 
 - `gincommon.InitTracingWithConfig` always installs the TracerProvider; OTLP export is a no-op until `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and `OTEL_TRACES_EXPORTER=none` turns it off.
 - `db.query` spans come from `gincommon.NewSpanTracer` on `pgcommon.Config.Tracer`; the AL-5 client's `otelhttp` transport records one client span per audit delivery (its own root span, since the drainer runs outside any request; the request's `trace_id` travels in the audit entry).
-- Structured JSON logs (Zap, `platform-gincommon/pkg/logger`) carry `trace_id` and `request_id`; error responses carry both too.
+- Structured JSON logs (Zap, `platform-gincommon/v2/pkg/logger`) carry `trace_id` and `request_id`; error responses carry both too.

@@ -55,7 +55,7 @@ services:
       - ./scripts/init-floci.sh:/etc/floci/init/ready.d/init-floci.sh
       - ./internal/adapter/outbound/events/schemas:/etc/floci/init/schemas:ro
     healthcheck:
-      # Checks for the DepartmentCatalogChanged Glue schema — the last thing
+      # Checks for the PlanCatalogChanged Glue schema — the last thing
       # init-floci.sh creates — so healthy means the whole topology exists and
       # an app started with GLUE_REGISTRY_NAME set won't fail GlueCodec's
       # startup lookup.
@@ -64,7 +64,7 @@ services:
       # us-east-1 regardless of FLOCI_DEFAULT_REGION (floci treats region as
       # an isolation boundary, so a us-east-1 call can't see ap-south-1 queues).
       test: ["CMD", "aws", "--region", "ap-south-1", "glue", "get-schema",
-             "--schema-id", "RegistryName=iam-catalog-events,SchemaName=DepartmentCatalogChanged"]
+             "--schema-id", "RegistryName=iam-catalog-events,SchemaName=PlanCatalogChanged"]
       interval: 5s
       timeout: 5s
       retries: 12

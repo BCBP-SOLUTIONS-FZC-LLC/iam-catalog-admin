@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,7 +144,7 @@ func TestNewRouter_NoMethodHandler(t *testing.T) {
 	require.Equal(t, http.StatusMethodNotAllowed, w.Code)
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	assert.Equal(t, "method_not_allowed", body["code"])
+	assert.Equal(t, "METHOD_NOT_ALLOWED", body["errorCode"])
 }
 
 // TestDocsRoutes_CSSAndInitializerBranches exercises the two non-default

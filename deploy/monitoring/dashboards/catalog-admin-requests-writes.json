@@ -3,20 +3,26 @@
     {
       "name": "DS_PROMETHEUS",
       "label": "Prometheus",
-      "description": "Prometheus datasource scraping iam-catalog-admin's /metrics port (LLD §11.2/§11.4).",
+      "description": "Prometheus datasource scraping iam-catalog-admin's /metrics port (LLD \u00a711.2/\u00a711.4).",
       "type": "datasource",
       "pluginId": "prometheus"
     }
   ],
-  "title": "Catalog / Admin Config — Requests & Writes",
-  "description": "LLD §11.4's 'Requests & Writes' dashboard: request rate/latency for CAT-1 through CAT-I2 by route, cat:departments/cat:plans cache hit ratio, and optimistic-lock-conflict rate. Place in a 'Catalog / Admin Config' Grafana folder alongside the platform's existing 'IAM' folder. The other two panels §11.4 names — 'Consumer Health' (sourced from iam-org-membership's/iam-group-mapping's own metrics, not this service's) and 'Migration Soak' (retired — the Wave-1 routes it would watch no longer exist) — are out of this dashboard's scope; see §11.4 for why.",
-  "tags": ["iam", "catalog-admin"],
+  "title": "Catalog / Admin Config \u2014 Requests & Writes",
+  "description": "LLD \u00a711.4's 'Requests & Writes' dashboard: request rate/latency for CAT-1 through CAT-I2 by route, cat:departments/cat:plans cache hit ratio, and optimistic-lock-conflict rate. Place in a 'Catalog / Admin Config' Grafana folder alongside the platform's existing 'IAM' folder. The other two panels \u00a711.4 names \u2014 'Consumer Health' (sourced from iam-org-membership's/iam-group-mapping's own metrics, not this service's) and 'Migration Soak' (retired \u2014 the Wave-1 routes it would watch no longer exist) \u2014 are out of this dashboard's scope; see \u00a711.4 for why.",
+  "tags": [
+    "iam",
+    "catalog-admin"
+  ],
   "timezone": "utc",
   "schemaVersion": 39,
   "version": 1,
   "editable": true,
   "graphTooltip": 1,
-  "time": { "from": "now-6h", "to": "now" },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
   "refresh": "30s",
   "templating": {
     "list": [
@@ -34,8 +40,13 @@
     {
       "id": 1,
       "type": "row",
-      "title": "Traffic — CAT-1 through CAT-I2",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "title": "Traffic \u2014 CAT-1 through CAT-I2",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
       "collapsed": false,
       "panels": []
     },
@@ -43,16 +54,36 @@
       "id": 2,
       "type": "timeseries",
       "title": "Request rate by route + status",
-      "description": "iam_catalog_admin_requests_total (LLD §11.2) — every CAT-1 through CAT-I2 terminal outcome, exact status code.",
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 1 },
+      "description": "iam_catalog_admin_requests_total (LLD \u00a711.2) \u2014 every CAT-1 through CAT-I2 terminal outcome, exact status code.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
       "fieldConfig": {
-        "defaults": { "unit": "reqps", "custom": { "drawStyle": "line", "fillOpacity": 10, "stacking": { "mode": "normal" } } },
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
         "overrides": []
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "sum by (route, status) (rate(iam_catalog_admin_requests_total{job=\"iam-catalog-admin\"}[5m]))",
           "legendFormat": "{{route}} [{{status}}]",
           "refId": "A"
@@ -63,28 +94,51 @@
       "id": 3,
       "type": "timeseries",
       "title": "Request latency by route (p50/p90/p99)",
-      "description": "iam_catalog_admin_request_duration_seconds_bucket (LLD §11.2) — a Histogram (CAT-D13), so p50/p90/p99 are computed here via histogram_quantile() over the rate-summed buckets, per route. Feeds the §11.1 SLOs (40ms read / 100ms write p99) and deploy/monitoring/slo-rules.yml burn-rate alerts.",
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 1 },
+      "description": "iam_catalog_admin_request_duration_seconds_bucket (LLD \u00a711.2) \u2014 a Histogram (CAT-D13), so p50/p90/p99 are computed here via histogram_quantile() over the rate-summed buckets, per route. Feeds the \u00a711.1 SLOs (40ms read / 100ms write p99) and deploy/monitoring/slo-rules.yml burn-rate alerts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
       "fieldConfig": {
-        "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 0 } },
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 0
+          }
+        },
         "overrides": []
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "histogram_quantile(0.5, sum by (le, route) (rate(iam_catalog_admin_request_duration_seconds_bucket{job=\"iam-catalog-admin\"}[5m])))",
           "legendFormat": "{{route}} p50",
           "refId": "A"
         },
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "histogram_quantile(0.9, sum by (le, route) (rate(iam_catalog_admin_request_duration_seconds_bucket{job=\"iam-catalog-admin\"}[5m])))",
           "legendFormat": "{{route}} p90",
           "refId": "B"
         },
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "histogram_quantile(0.99, sum by (le, route) (rate(iam_catalog_admin_request_duration_seconds_bucket{job=\"iam-catalog-admin\"}[5m])))",
           "legendFormat": "{{route}} p99",
           "refId": "C"
@@ -95,7 +149,12 @@
       "id": 4,
       "type": "row",
       "title": "cat:departments / cat:plans cache",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
       "collapsed": false,
       "panels": []
     },
@@ -103,21 +162,35 @@
       "id": 5,
       "type": "timeseries",
       "title": "Cache hit ratio by key",
-      "description": "Derived from iam_catalog_admin_cache_hits_total/iam_catalog_admin_cache_misses_total (LLD §11.2) — a raw ratio gauge was deliberately not instrumented as a third, redundant series; this is the documented PromQL derivation from the two counters that already exist.",
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 10 },
+      "description": "Derived from iam_catalog_admin_cache_hits_total/iam_catalog_admin_cache_misses_total (LLD \u00a711.2) \u2014 a raw ratio gauge was deliberately not instrumented as a third, redundant series; this is the documented PromQL derivation from the two counters that already exist.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 10
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
           "min": 0,
           "max": 1,
-          "custom": { "drawStyle": "line", "fillOpacity": 10 }
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
         },
         "overrides": []
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "sum by (key) (rate(iam_catalog_admin_cache_hits_total{job=\"iam-catalog-admin\"}[5m])) / (sum by (key) (rate(iam_catalog_admin_cache_hits_total{job=\"iam-catalog-admin\"}[5m])) + sum by (key) (rate(iam_catalog_admin_cache_misses_total{job=\"iam-catalog-admin\"}[5m])))",
           "legendFormat": "{{key}}",
           "refId": "A"
@@ -128,22 +201,42 @@
       "id": 6,
       "type": "timeseries",
       "title": "Cache hits vs. misses (raw rate)",
-      "description": "The two underlying counters behind the ratio panel — useful when the ratio alone hides a low-traffic period (e.g. 0/0 during a quiet window).",
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 10 },
+      "description": "The two underlying counters behind the ratio panel \u2014 useful when the ratio alone hides a low-traffic period (e.g. 0/0 during a quiet window).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 10
+      },
       "fieldConfig": {
-        "defaults": { "unit": "ops", "custom": { "drawStyle": "line", "fillOpacity": 10 } },
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        },
         "overrides": []
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "sum by (key) (rate(iam_catalog_admin_cache_hits_total{job=\"iam-catalog-admin\"}[5m]))",
           "legendFormat": "{{key}} hits",
           "refId": "A"
         },
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "sum by (key) (rate(iam_catalog_admin_cache_misses_total{job=\"iam-catalog-admin\"}[5m]))",
           "legendFormat": "{{key}} misses",
           "refId": "B"
@@ -153,8 +246,13 @@
     {
       "id": 7,
       "type": "row",
-      "title": "Writes — CAT-1, CAT-2, CAT-5",
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 18 },
+      "title": "Writes \u2014 CAT-1, CAT-2, CAT-5",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
       "collapsed": false,
       "panels": []
     },
@@ -162,16 +260,33 @@
       "id": 8,
       "type": "timeseries",
       "title": "Writes by table + op",
-      "description": "iam_catalog_admin_writes_total (LLD §11.2) — departments/plans inserts and updates.",
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 19 },
+      "description": "iam_catalog_admin_writes_total (LLD \u00a711.2) \u2014 departments/plans inserts and updates.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 19
+      },
       "fieldConfig": {
-        "defaults": { "unit": "ops", "custom": { "drawStyle": "bars", "fillOpacity": 30 } },
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 30
+          }
+        },
         "overrides": []
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "sum by (table, op) (rate(iam_catalog_admin_writes_total{job=\"iam-catalog-admin\"}[5m]))",
           "legendFormat": "{{table}} {{op}}",
           "refId": "A"
@@ -182,25 +297,126 @@
       "id": 9,
       "type": "timeseries",
       "title": "Optimistic-lock-conflict rate by table",
-      "description": "iam_catalog_admin_optimistic_lock_conflicts_total (LLD §11.2) — feeds IAMCatalogAdminOptimisticLockConflicts (deploy/monitoring/app-alerts.yml): writes are rare enough that any sustained nonzero rate for >15m is itself diagnostic of a caller retry-storm or tooling bug.",
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 19 },
+      "description": "iam_catalog_admin_optimistic_lock_conflicts_total (LLD \u00a711.2) \u2014 feeds IAMCatalogAdminOptimisticLockConflicts (deploy/monitoring/app-alerts.yml): writes are rare enough that any sustained nonzero rate for >15m is itself diagnostic of a caller retry-storm or tooling bug.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      },
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "custom": { "drawStyle": "line", "fillOpacity": 10 },
-          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 0.001 }] }
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.001
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
           "expr": "sum by (table) (rate(iam_catalog_admin_optimistic_lock_conflicts_total{job=\"iam-catalog-admin\"}[5m]))",
           "legendFormat": "{{table}}",
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 10,
+      "title": "AL-5 Dependency Call Duration (p50/p95/p99)",
+      "type": "timeseries",
+      "description": "Outbound AL-5 audit-entry delivery call latency via platform_dependency_request_seconds{dependency=auditlog}. Tier 1 platform-shared metric.",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\", operation=\"write_entry\"}[5m])) by (le))",
+          "legendFormat": "p50",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\", operation=\"write_entry\"}[5m])) by (le))",
+          "legendFormat": "p95",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\", operation=\"write_entry\"}[5m])) by (le))",
+          "legendFormat": "p99",
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "SNS Event Publish Rate (success / error)",
+      "type": "timeseries",
+      "description": "Rate of DepartmentCatalogChanged and PlanCatalogChanged SNS publish attempts by outcome. Non-zero error rate means cache consumers self-heal on TTL only.",
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(platform_messages_published_total{job=\"iam-catalog-admin\", outcome=\"success\"}[5m])) by (event_type)",
+          "legendFormat": "success \u2014 {{event_type}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(rate(platform_messages_published_total{job=\"iam-catalog-admin\", outcome=\"error\"}[5m])) by (event_type)",
+          "legendFormat": "error \u2014 {{event_type}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
     }
   ]
 }

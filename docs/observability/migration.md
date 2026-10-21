@@ -30,13 +30,24 @@ The identity became mandatory at the same time: `domain="iam"` via `gincommon.Co
 
 Alert rules that query a `proposed` registry metric (`platform_http_*`) carry `metric_status: proposed`.
 
-## 3. Label value corrections (LLD v1.46, 2026-10-04)
+## 3. Label value corrections (LLD v1.54, 2026-10-04)
 
 | Before | After | Why |
 |---|---|---|
 | `iam_catalog_admin_audit_delivery_total{outcome="delivered"\|"rejected"\|"retry"}` | `{outcome="success"\|"failure"\|"error"}` | `outcome` is a registry label with the fixed set `success, failure, error`; `metricslint check` rejected the old values. The meaning is unchanged: delivered, permanently rejected (row parked `failed`), transient (retried) |
 
 No alert or dashboard queried the old values.
+
+## 4. Service-side duplicates of library metrics removed (LLD v1.55, 2026-10-22)
+
+Two collectors `main` had added at LLD v1.45 duplicated metrics platform-events owns, and are folded into the library's:
+
+| Was | Now |
+|---|---|
+| `iam_catalog_admin_event_publish_total{event_type, outcome}` | `platform_messages_published_total{topic, event_type, outcome}` (platform-events' SNS publisher, same `success`/`error` values) |
+| `platform_dependency_request_seconds{dependency="auditlog", result}` (`result` = `success`/`transient_error`/`rejected`/`error`), registered by the service with its own label set | the registry's `platform_dependency_request_seconds{dependency, operation, outcome}`, shared with platform-events: `dependency="auditlog"`, `operation="write_entry"`, `outcome` = `success` / `failure` (was `rejected`) / `error` (was `transient_error` or `error`) |
+
+The second also fixes a real fault: the service registered the name first with a label set that disagreed with the registry, so platform-events' own SNS and codec series on it were disabled (a registration warning). `IAMCatalogAdminEventPublishErrors` and the dashboard panels were moved to the library metrics.
 
 ## Querying after the migration
 
@@ -50,4 +61,10 @@ sum(rate(iam_catalog_admin_audit_delivery_total{service="iam-catalog-admin",outc
 # 5xx ratio across every route (was http_requests_total)
 sum by (environment) (rate(platform_http_requests_total{service="iam-catalog-admin",status_class="5xx"}[5m]))
   / sum by (environment) (rate(platform_http_requests_total{service="iam-catalog-admin"}[5m]))
+
+# SNS publish failures by event type (was iam_catalog_admin_event_publish_total)
+sum by (environment, event_type) (rate(platform_messages_published_total{service="iam-catalog-admin",outcome="error"}[5m]))
+
+# AL-5 p99 latency (was dependency="auditlog" with a result label)
+histogram_quantile(0.99, sum by (le) (rate(platform_dependency_request_seconds_bucket{service="iam-catalog-admin",dependency="auditlog",operation="write_entry"}[5m])))
 ```

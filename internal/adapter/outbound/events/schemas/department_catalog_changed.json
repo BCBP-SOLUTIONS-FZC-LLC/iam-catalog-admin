@@ -21,7 +21,8 @@
       "enum": [
         "created",
         "renamed",
-        "retired"
+        "retired",
+        "reactivated"
       ]
     }
   }

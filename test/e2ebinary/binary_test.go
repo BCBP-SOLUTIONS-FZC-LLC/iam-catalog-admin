@@ -161,7 +161,7 @@ func TestBinary_ServiceIdentityCannotWrite(t *testing.T) {
 		},
 		map[string]any{"code": uniqueCode("E2EBIN_SVC"), "name": "Service write"})
 	assert.Equal(t, http.StatusForbidden, status, string(raw))
-	assert.Contains(t, string(raw), `"code":"insufficient_role"`)
+	assert.Contains(t, string(raw), `"errorCode":"INSUFFICIENT_ROLE"`)
 }
 
 func TestBinary_InvalidDepartmentCodeRejected(t *testing.T) {

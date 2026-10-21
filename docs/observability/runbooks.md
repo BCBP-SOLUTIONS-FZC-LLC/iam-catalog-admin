@@ -96,6 +96,14 @@ Never `DELETE` a `failed` row unless the change is recorded in Audit Log some ot
 
 **Mitigate.** Restore Audit Log or the egress. Once it answers, full batches drain back to back and the backlog clears without intervention.
 
+## Event publishing
+
+### IAMCatalogAdminEventPublishErrors
+
+**Meaning.** `DepartmentCatalogChanged` (CAT-1/CAT-2) or `PlanCatalogChanged` (CAT-5) publishes to `iam-catalog-events` have been failing for 10 minutes (`platform_messages_published_total{outcome="error"}`, counted by platform-events; `event_type` says which). The write itself committed; only the notification is lost. There is no durable retry: consumers (`iam-org-membership`, `iam-group-mapping`) pick the change up when their cache entry expires.
+
+**Triage.** The service logs a WARN per failed publish (`… publish failed — consumers refresh on cache TTL instead` / `PlanCatalogChanged publish failed`) with the error; platform-events logs the SNS error too. Check, in order: SNS topic health and `CATALOG_SNS_TOPIC_ARN`; IRSA permissions (`sns:Publish`); the Glue schema registry (a codec failure is counted as an `error` outcome too, see `platform_dependency_request_seconds{dependency="codec"}`); egress on 443 (the NetworkPolicy opens it only when the topic ARN is set). Each publish is capped at 3 s, so a hung SNS call slows CAT-1/CAT-2/CAT-5 by at most that much.
+
 ## SLO burn rates
 
 The SLIs come from `iam_catalog_admin_request_duration_seconds`, whose buckets sit exactly on the SLO thresholds. A fast burn (14.4× the 1% budget over 5 m and 1 h) needs attention now; a slow burn (6× over 1 h for 15 m) is a ticket.

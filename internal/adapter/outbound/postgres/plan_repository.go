@@ -24,15 +24,16 @@ func NewPlanRepository(pool *pgcommon.Pool) *PlanRepository {
 	return &PlanRepository{pool: pool}
 }
 
-const planCols = `code, display_name, workflow_template_limit, tender_limit, trial_duration_days, sso_enabled, custom_branding, audit_query_window_days, feature_set, record_version, created_at, updated_at`
+const planCols = `code, display_name, workflow_template_limit, tender_limit, llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps, trial_duration_days, sso_enabled, custom_branding, audit_query_window_days, feature_set, model_tier, record_version, created_at, updated_at`
 
 func scanPlan(row pgx.Row) (*domain.Plan, error) {
 	var p domain.Plan
 	var code, branding string
 	var featureSetJSON []byte
 	if err := row.Scan(&code, &p.DisplayName, &p.WorkflowTemplateLimit, &p.TenderLimit,
+		&p.LLMTokenQuotaMonthly, &p.APIRequestBudgetMonthly, &p.APIRateLimitRPS,
 		&p.TrialDurationDays, &p.SSOEnabled, &branding, &p.AuditQueryWindowDays, &featureSetJSON,
-		&p.RecordVersion, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		&p.ModelTier, &p.RecordVersion, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
 	p.Code = domain.TenantPlan(code)
@@ -111,6 +112,15 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 	if patch.TenderLimit != nil {
 		sets = append(sets, "tender_limit = "+next(*patch.TenderLimit))
 	}
+	if patch.LLMTokenQuotaMonthly != nil {
+		sets = append(sets, "llm_token_quota_monthly = "+next(*patch.LLMTokenQuotaMonthly))
+	}
+	if patch.APIRequestBudgetMonthly != nil {
+		sets = append(sets, "api_request_budget_monthly = "+next(*patch.APIRequestBudgetMonthly))
+	}
+	if patch.APIRateLimitRPS != nil {
+		sets = append(sets, "api_rate_limit_rps = "+next(*patch.APIRateLimitRPS)) // *int → value
+	}
 	if patch.TrialDurationDays != nil {
 		sets = append(sets, "trial_duration_days = "+next(*patch.TrialDurationDays))
 	}
@@ -129,6 +139,9 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 			return nil, err
 		}
 		sets = append(sets, "feature_set = "+next(string(fsJSON))+"::jsonb")
+	}
+	if patch.ModelTier != nil {
+		sets = append(sets, "model_tier = "+next(*patch.ModelTier))
 	}
 	if len(sets) == 0 {
 		return nil, domain.NewError(domain.ErrNoMutableField, "at least one field must be provided")

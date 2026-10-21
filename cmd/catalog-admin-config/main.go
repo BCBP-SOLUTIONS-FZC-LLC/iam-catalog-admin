@@ -20,11 +20,6 @@ import (
 	"syscall"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/glue"
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/api"
 	_ "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/docs/swagger"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/inbound/http"
@@ -34,10 +29,12 @@ import (
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
 )
@@ -46,8 +43,8 @@ import (
 var buildVersion = "dev"
 
 // defaultShutdownDelay is how long the server keeps serving after SIGTERM
-// before draining (SHUTDOWN_DELAY). It plus the 30 s HTTP drain must stay
-// under the pod's terminationGracePeriodSeconds (45).
+// before draining (SHUTDOWN_DELAY). It plus the 30 s HTTP and 10 s metrics drains must stay
+// under the pod's terminationGracePeriodSeconds (50).
 const defaultShutdownDelay = 5 * time.Second
 
 func main() {
@@ -69,7 +66,6 @@ func main() {
 		panic("init logger: " + err.Error())
 	}
 
-	httpadapter.SetLogger(log)
 	valkeyadapter.SetLogger(log)
 
 	cfg := gincommon.Config{
@@ -267,6 +263,7 @@ func main() {
 		WithLogger(log)
 	planSvc := service.NewPlanService(planRepo, cache).
 		WithCacheTTL(catalogTTL).
+		WithEventNotifier(notifier).
 		WithLogger(log)
 
 	// CAT-Q7/CAT-D14: deliver the CAT-1/CAT-2/CAT-5 audit entries the
@@ -318,6 +315,9 @@ func main() {
 	// access without also granting it access to the tenant-facing/gateway
 	// API surface. Mirrors iam-org-membership's/iam-tender-acl's/
 	// iam-user-profile's identical split.
+	// gincommon.MetricsHandler() serves every collector on MetricsRegisterer —
+	// gincommon's own HTTP metrics plus catmetrics, pgmetrics, and events metrics —
+	// with ContinueOnError so a broken collector never blanks the scrape page.
 	metricsMux := http.NewServeMux()
 	// gincommon.MetricsHandler serves exactly MetricsRegisterer's registry
 	// (HTTP + iam_catalog_admin_* + platform_db_* + platform-events), and a
@@ -384,16 +384,20 @@ func main() {
 	// stops the audit-entry drainer; an in-flight delivery it interrupts is
 	// retried on the next start (the row is still pending, the key stable).
 	//
-	// Each server gets its own independent 30s budget rather than sharing
-	// one context sequentially — a slow API drain (in-flight requests
-	// finishing) would otherwise eat into, or exhaust, the time left for
-	// the metrics server's own shutdown.
+	// Each server gets its own independent budget (API 30s, metrics 10s)
+	// rather than sharing one context sequentially — a slow API drain
+	// (in-flight requests finishing) would otherwise eat into, or exhaust,
+	// the time left for the metrics server's own shutdown. SHUTDOWN_DELAY +
+	// 30s + 10s must stay under terminationGracePeriodSeconds (50).
 	apiShutdownCtx, cancelAPI := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelAPI()
 	if err := srv.Shutdown(apiShutdownCtx); err != nil {
 		log.Error("HTTP server shutdown error", map[string]interface{}{"error": err.Error()})
 	}
-	metricsShutdownCtx, cancelMetrics := context.WithTimeout(context.Background(), 30*time.Second)
+	// Metrics server only serves /metrics — scrapes complete in milliseconds
+	// and ReadHeaderTimeout is 5s, so 10s is more than sufficient. The API
+	// server gets the full 30s because it may have operator writes in flight.
+	metricsShutdownCtx, cancelMetrics := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelMetrics()
 	if err := metricsServer.Shutdown(metricsShutdownCtx); err != nil {
 		log.Error("metrics server shutdown error", map[string]interface{}{"error": err.Error()})
@@ -421,23 +425,16 @@ func envOr(key, def string) string {
 	return def
 }
 
-// buildEventCodec returns the DepartmentCatalogChanged publish codec: a
-// ValidatingCodec over a GlueCodec resolved once, by definition, against
-// registryName, or over NoopCodec (plain JSON) when registryName is empty,
-// which validateRequiredEnv allows only in dev (isDevEnv).
+// buildEventCodec returns the publish codec: a ValidatingCodec over a
+// GlueCodec resolved once by definition against registryName, or over
+// NoopCodec (plain JSON) when registryName is empty (dev only, per
+// validateRequiredEnv). All AWS wiring — region, endpoint, credentials —
+// is resolved inside the events adapter via platform-events' own config
+// chain so main.go carries no raw AWS SDK imports for event infrastructure.
 func buildEventCodec(ctx context.Context, registryName string) (events.Codec, error) {
 	var inner events.Codec = events.NoopCodec{}
 	if registryName != "" {
-		awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("load AWS config: %w", err)
-		}
-		glueClient := glue.NewFromConfig(awsCfg, func(o *glue.Options) {
-			if ep := os.Getenv("AWS_ENDPOINT_URL"); ep != "" {
-				o.BaseEndpoint = &ep
-			}
-		})
-		gc, err := eventsadapter.NewGlueCodec(ctx, glueClient, registryName)
+		gc, err := eventsadapter.NewGlueCodecFromEnv(ctx, registryName)
 		if err != nil {
 			return nil, err
 		}

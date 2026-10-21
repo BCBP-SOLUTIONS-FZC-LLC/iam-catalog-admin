@@ -34,3 +34,8 @@ func NewNoopEventNotifier() *NoopEventNotifier { return &NoopEventNotifier{} }
 func (n *NoopEventNotifier) NotifyDepartmentChanged(_ context.Context, _, _ string, _ port.DepartmentChangeType) error {
 	return nil
 }
+
+// NotifyPlanChanged does nothing and always returns nil.
+func (n *NoopEventNotifier) NotifyPlanChanged(_ context.Context, _ string, _ map[string]any) error {
+	return nil
+}

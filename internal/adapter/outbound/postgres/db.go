@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/pgstate"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/jackc/pgx/v5"
 )
@@ -59,8 +60,7 @@ func wrapConnErr(err error) error {
 	if errors.As(err, &de) {
 		return err
 	}
-	if pgcommon.IsConnectionException(err) || pgcommon.IsInsufficientResources(err) || isOperatorOrSystemErrorSQLState(err) ||
-		pgcommon.IsLockNotAvailable(err) {
+	if pgstate.IsUnavailable(err) {
 		return domain.NewError(domain.ErrDBUnavailable, "database unavailable")
 	}
 	if strings.HasPrefix(pgcommon.SQLState(err), "22") {
@@ -80,11 +80,4 @@ func wrapConnErr(err error) error {
 		return err
 	}
 	return domain.NewError(domain.ErrDependencyUnavailable, "database unavailable")
-}
-
-// isOperatorOrSystemErrorSQLState reports whether err is a Postgres error
-// in SQLSTATE class 57 (operator_intervention, including 57014
-// query_canceled) or 58 (system_error), via pgcommon's structured helpers.
-func isOperatorOrSystemErrorSQLState(err error) bool {
-	return pgcommon.IsOperatorIntervention(err) || pgcommon.IsQueryCanceled(err) || pgcommon.IsSystemError(err)
 }

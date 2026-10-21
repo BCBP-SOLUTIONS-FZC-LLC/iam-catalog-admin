@@ -175,68 +175,106 @@ implemented in this repository; documented here only for the full propagation pi
 | `gm:departments` | Group Mapping Service | 600 s | CAT-I1 |
 | `om:departments:stale` / `om:plans:stale` / `gm:departments:stale` | same as above | 24 h | Refreshed opportunistically on every successful CAT-I1/CAT-I2 call; served **only** when the primary key has expired **and** the live call to this service fails |
 
-**Cross-service propagation — Gap-12 fix applied, infra pending:**
-When `CATALOG_SNS_TOPIC_ARN` is set and the SNS/SQS infra is provisioned, a write here publishes
-`DepartmentCatalogChanged` (see Events section below) and consumers clear their caches
-immediately — propagation drops to **<1 second**. Until then (noop mode), propagation is
-TTL-only: expected ~5 min average, 600s worst case, or up to 24h under the stale-if-error
-fallback. This bound applies to `departments` even though it now governs a correctness-adjacent
-access gate (D-5/TD-1 — no new tenant-department activation against a retired department);
-accepted because department retirement is a rare, planned operator action (CAT-D7).
-See `CACHE_DESIGN.md` and `deploy/messaging/README.md`.
+**Cross-service propagation — Gap-12 fix and om:plans gap applied, infra pending:**
+When `CATALOG_SNS_TOPIC_ARN` is set and the SNS/SQS infra is provisioned:
+- CAT-1/CAT-2 writes publish `DepartmentCatalogChanged` → consumers clear `om:departments`/`gm:departments` immediately
+- CAT-5 writes publish `PlanCatalogChanged` → consumers clear `om:plans` immediately
+
+Until infra is provisioned (noop mode), propagation is TTL-only: 600 s worst case for consumer
+caches, or up to 24 h under the stale-if-error fallback. See `CACHE_DESIGN.md` and
+`deploy/messaging/README.md`.
 
 # Events
 
-## Outbound — `DepartmentCatalogChanged` (Gap-12 fix)
+## Outbound — `DepartmentCatalogChanged` and `PlanCatalogChanged`
 
-This service **publishes one event type** when `CATALOG_SNS_TOPIC_ARN` is set: `DepartmentCatalogChanged`.
+This service **publishes two event types** when `CATALOG_SNS_TOPIC_ARN` is set. Both use the same
+SNS topic (`iam-catalog-events`) but separate publishers so SQS filter policies can route each to
+its own queue via the `EventType` MessageAttribute. Both are best-effort, fire-and-forget; publish
+failures are logged (via `s.logger`) but never fail the HTTP response.
+
+### `DepartmentCatalogChanged`
 
 | Field | Value |
 |---|---|
 | Event type | `DepartmentCatalogChanged` |
-| Publisher | `internal/adapter/outbound/events/SNSEventNotifier` |
+| Publisher | `SNSEventNotifier.deptPublisher` (`internal/adapter/outbound/events/`) |
 | SNS topic | `iam-catalog-events` |
-| Triggered by | Every successful CAT-1 (create) and CAT-2 (rename/retire) write |
+| Triggered by | Every successful CAT-1 (create) and CAT-2 (rename / retire / **reactivate**) write |
 | Delivery | Best-effort, fire-and-forget, after the commit — detached from the request's cancellation and capped at 3 s; a publish failure is logged (service and publisher) but never fails the HTTP response |
 | Fallback | `NoopEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is unset (local dev, pre-infra envs) — cache TTL self-heals within 60s |
+| Schema | `internal/adapter/outbound/events/schemas/department_catalog_changed.json` |
 
 **Downstream consumers:**
 
 | Queue | Consumer service | Effect |
 |---|---|---|
 | `catalog-orgm-q` | `iam-org-membership` | Clears `om:departments` + stale key immediately |
-| `catalog-groupmap-q` | `iam-group-mapping` | Clears `gm:departments` + stale key — **consumer not yet implemented** (Gap-14, pending TL decision) |
+| `catalog-groupmap-q` | `iam-group-mapping` | Clears `gm:departments` + stale key — consumer implemented, awaiting infra (Gap-14) |
 
-**Payload shape.** A CloudEvents 1.0 envelope whose `data` is **Glue-framed**, like every IAM event:
+**Payload** (Glue-framed, schema OPEN):
+```jsonc
+{ "department_id": "uuid", "code": "ENGINEERING",
+  "change_type": "created" | "renamed" | "retired" | "reactivated" }
+```
+
+### `PlanCatalogChanged`
+
+| Field | Value |
+|---|---|
+| Event type | `PlanCatalogChanged` |
+| Publisher | `SNSEventNotifier.planPublisher` (`internal/adapter/outbound/events/`) |
+| SNS topic | `iam-catalog-events` |
+| Triggered by | Every successful CAT-5 write |
+| Schema | `internal/adapter/outbound/events/schemas/plan_catalog_changed.json` |
+
+**Downstream consumers:**
+
+| Queue | Consumer service | Effect |
+|---|---|---|
+| `catalog-orgm-plans-q` *(not yet provisioned)* | `iam-org-membership` | Will clear `om:plans` + stale key |
+
+**Payload** (Glue-framed, schema OPEN):
+```jsonc
+{ "code": "starter" | "pro" | "enterprise", "change_type": "updated" }
+```
+
+### Shared envelope and codec
+
+Both events use the same CloudEvents 1.0 envelope shape:
 ```jsonc
 {
   "id": "uuid-v7",
-  "type": "DepartmentCatalogChanged",
+  "type": "DepartmentCatalogChanged",   // or "PlanCatalogChanged"
   "source": "iam-catalog-admin",
   "specversion": "1.0",
-  "time": "2026-09-16T10:00:00Z",
-  "subject": "departments",
+  "time": "...",
+  "subject": "departments",             // or "plans"
   "dataschema": "<glue schema version uuid>",
   "data": "<base64: [0x03][0x00][16-byte version uuid] + payload JSON>"
 }
-// payload (the registered DepartmentCatalogChanged schema, OPEN):
-// { "department_id": "uuid", "code": "ENGINEERING",
-//   "change_type": "created" | "renamed" | "retired" }
 ```
 
-SQS filter policy on both queues matches `MessageAttribute["EventType"] = "DepartmentCatalogChanged"`; subscriptions use raw message delivery (the platform-events consumer doesn't unwrap SNS notifications).
+**Codec:** `ValidatingCodec(GlueCodec)` — payload validated against the embedded schema before
+publish; Glue version resolved once at startup by definition (`GetSchemaByDefinition`, must be
+`AVAILABLE`, else startup panics). `GLUE_REGISTRY_NAME=iam-catalog-events` is required with
+`CATALOG_SNS_TOPIC_ARN` outside dev. The Glue client is built inside the events adapter via
+`NewGlueCodecFromEnv`, which resolves region/endpoint from `plateventsconfig.LoadSNS()` — `main.go`
+no longer imports raw AWS SDK packages for event wiring.
 
-**Codec.** The publisher is built with `events.WithCodec(ValidatingCodec(GlueCodec))`. The payload is validated against the embedded schema first, and a violation is never published. The Glue version is resolved once at startup by definition (`GetSchemaByDefinition`, must be `AVAILABLE`); an unregistered definition fails startup. `GLUE_REGISTRY_NAME=iam-catalog-events` is required with `CATALOG_SNS_TOPIC_ARN` outside dev; unset in dev means plain JSON (still validated). Consumers use a decode-only Glue codec, which platform-events calls only when `dataschema` is set.
-
-**Infra status:** SNS topic, SQS queues and Glue registry not yet provisioned. Code is complete and `main.go` auto-selects the real notifier when `CATALOG_SNS_TOPIC_ARN` is set — no code change needed after provisioning. See `deploy/messaging/README.md`.
+**Infra status:** SNS topic, SQS queues and Glue registry not yet provisioned. Code complete;
+`main.go` auto-selects `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set. See
+`deploy/messaging/README.md`.
 
 ## Inbound — None
 
 - **No inbound SQS consumers.** This service has nothing tenant-scoped to scrub — no `TenantOffboarded`-style subscription, no `processed_events` table.
-- **`api/asyncapi.yaml`** documents the `DepartmentCatalogChanged` event contract (embedded into the binary via `api/embed.go`). Served at two infra routes: `GET /asyncapi.yaml` (raw YAML) and `GET /asyncapi` (BCBP-themed interactive HTML viewer rendered by `asyncapi_handler.go` using `go.yaml.in/yaml/v3`). Governed by `platform-schemagov` like every sibling:
-  - `schema-gov extract` derives `internal/adapter/outbound/events/schemas/department_catalog_changed.json`, and CI's `extract --check` fails on drift.
-  - `schema-registry.yml` validates, diffs and registers it in the single-producer `iam-catalog-events` Glue registry.
-  - The event is still a best-effort cache-invalidation signal; governance covers its shape, not its delivery.
+- **`api/asyncapi.yaml`** documents both `DepartmentCatalogChanged` and `PlanCatalogChanged` event
+  contracts (embedded into the binary via `api/embed.go`). Served at `GET /asyncapi.yaml` (raw
+  YAML) and `GET /asyncapi` (BCBP-themed interactive HTML viewer). Governed by `platform-schemagov`:
+  - `schema-gov extract` derives both schema files; CI's `extract --check` fails on drift.
+  - `schema-registry.yml` validates and registers both schemas in `iam-catalog-events`.
+  - Events are best-effort cache-invalidation hints; governance covers shape, not delivery.
 
 **Audit (CAT-D14, CAT-Q7 resolved):** every CAT-1/CAT-2/CAT-5 write produces a durable entry in
 the Audit Log Service through its AL-5 direct-write ingest (`POST /api/v1/internal/audit-entries`).

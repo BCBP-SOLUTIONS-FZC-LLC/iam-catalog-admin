@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -49,7 +50,7 @@ func TestSecurity_SQLInjection_StoredLiterallyOrRejected(t *testing.T) {
 	status, raw = doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
 		map[string]any{"code": injection, "name": "SQL Inject Test"})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "code", decodeMap(t, raw)["field"])
+	assert.Equal(t, "code", problemField(t, raw))
 }
 
 // Scenario CA-SEC-03: XSS payload in name → 201 stored as plain text (API is JSON, no HTML rendering)
@@ -256,7 +257,7 @@ func TestBoundary_CodeLengthLimit(t *testing.T) {
 	status, raw = doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
 		map[string]any{"code": maxCode + "a", "name": "Too Long Code"})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "code", decodeMap(t, raw)["field"])
+	assert.Equal(t, "code", problemField(t, raw))
 }
 
 // Scenario CA-BV-02: name length limit — 200 characters stored, 201 → 400
@@ -272,7 +273,7 @@ func TestBoundary_NameLengthLimit(t *testing.T) {
 	status, raw = doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
 		map[string]any{"code": "bv02_long", "name": maxName + "B"})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "name", decodeMap(t, raw)["field"])
+	assert.Equal(t, "name", problemField(t, raw))
 }
 
 // Scenario CA-BV-03: plan display_name length limit — 201 characters → 400
@@ -284,7 +285,7 @@ func TestBoundary_PlanDisplayNameLengthLimit(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": maxName + "C", "record_version": 1})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
-	assert.Equal(t, "display_name", decodeMap(t, raw)["field"])
+	assert.Equal(t, "display_name", problemField(t, raw))
 
 	status, raw = doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
 		map[string]any{"display_name": maxName, "record_version": 1})
@@ -467,8 +468,24 @@ func TestSecurity_ServiceIdentityCannotWrite(t *testing.T) {
 	status, raw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", serviceOperator,
 		map[string]any{"code": "sec08_svc", "name": "Service Write"})
 	require.Equal(t, http.StatusForbidden, status, string(raw))
-	assert.Equal(t, "insufficient_role", decodeMap(t, raw)["code"])
+	assert.Equal(t, "INSUFFICIENT_ROLE", decodeMap(t, raw)["errorCode"])
 
 	status, _ = doJSON(t, env, http.MethodGet, "/api/v1/internal/departments", serviceOperator, nil)
 	assert.Equal(t, http.StatusOK, status, "the service identity keeps its internal reads")
+}
+
+// problemField returns the field named by an RFC 9457 VALIDATION_ERROR
+// problem's single validationErrors entry.
+func problemField(t *testing.T, raw []byte) string {
+	t.Helper()
+	var p struct {
+		ErrorCode        string `json:"errorCode"`
+		ValidationErrors []struct {
+			Field string `json:"field"`
+		} `json:"validationErrors"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &p), string(raw))
+	require.Equal(t, "VALIDATION_ERROR", p.ErrorCode, string(raw))
+	require.Len(t, p.ValidationErrors, 1, string(raw))
+	return p.ValidationErrors[0].Field
 }

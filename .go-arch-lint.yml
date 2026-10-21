@@ -32,6 +32,12 @@ components:
   requestctx:
     in: pkg/requestctx
 
+  # Shared SQLSTATE class helpers used by both adapters_outbound (postgres/db.go)
+  # and adapters_inbound (http/middleware.go). Neither layer can import the other
+  # (arch-lint prohibits it), so the logic lives here instead.
+  pgstate:
+    in: pkg/pgstate
+
   # Cross-cutting Prometheus counters (LLD §13.2). Imported by both the
   # inbound HTTP adapter and the outbound valkey adapter.
   observability:
@@ -84,6 +90,10 @@ deps:
   requestctx:
     anyVendorDeps: true
 
+  # pgstate: SQLSTATE helpers — only vendor deps (pgcommon).
+  pgstate:
+    anyVendorDeps: true
+
   # observability: instrumentation only, no internal deps.
   observability:
     anyVendorDeps: true
@@ -97,6 +107,7 @@ deps:
       - domain
       - requestctx
       - observability
+      - pgstate
 
   # outbound adapters: port + domain + observability (valkey's cache-hit/
   # -miss counters).
@@ -105,6 +116,7 @@ deps:
       - port
       - domain
       - observability
+      - pgstate
 
   # docs_swagger: pure generated assets, no internal deps.
   docs_swagger:

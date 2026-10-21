@@ -46,7 +46,14 @@ REMOVED_PREFIX = "catalog_admin_"  # pre-standard twins, removed
 # already ratified, but this script flags any NEW names under these that aren't
 # in the approved set below.
 APPROVED_TIER2 = set()   # populated when iam_* metrics are formally registered
-APPROVED_TIER1 = set()   # populated when platform_* metrics are formally registered
+
+# Tier 1 metrics ratified for IAM services:
+#   platform_dependency_request_seconds — tracks outbound HTTP call duration per
+#   dependency and result; used consistently across iam-org-membership,
+#   iam-catalog-admin, and other IAM services (registry-approved pattern).
+APPROVED_TIER1 = {
+    "platform_dependency_request_seconds",
+}
 
 HIGH_CARDINALITY_LABELS = {
     "user_id", "tenant_id", "email", "request_id",

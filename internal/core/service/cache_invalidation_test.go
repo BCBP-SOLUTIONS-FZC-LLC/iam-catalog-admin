@@ -100,6 +100,28 @@ func (n *blockingNotifier) NotifyDepartmentChanged(ctx context.Context, _, _ str
 	return n.err
 }
 
+func (n *blockingNotifier) NotifyPlanChanged(ctx context.Context, _ string, _ map[string]any) error {
+	_, n.gotDeadline = ctx.Deadline()
+	n.ctxErr = ctx.Err()
+	return n.err
+}
+
+// TestPlanNotify_BoundedDetachedAndLogged: PlanCatalogChanged gets the same
+// bounded, detached, logged publish as DepartmentCatalogChanged.
+func TestPlanNotify_BoundedDetachedAndLogged(t *testing.T) {
+	n := &blockingNotifier{err: errors.New("sns unavailable")}
+	log := &recordingLogger{}
+	s := NewPlanService(nil, nil).WithEventNotifier(n).WithLogger(log)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.notify(ctx, "pro", map[string]any{"sso": true})
+
+	assert.True(t, n.gotDeadline, "publish must be bounded by eventPublishTimeout")
+	assert.NoError(t, n.ctxErr, "publish must not inherit the request's cancellation")
+	assert.Equal(t, 1, log.count(), "a failed publish is logged")
+}
+
 // TestNotify_BoundedDetachedAndLogged: the publish runs on a context that
 // survives the request's cancellation but carries eventPublishTimeout, and a
 // failure is logged rather than discarded.

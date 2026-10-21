@@ -1,0 +1,43 @@
+# Reusable workflow — Helm chart validation gate.
+# Lints the chart and templates every environment values file (base, dev,
+# staging, prod). Fails fast on any helm lint error or template render failure.
+#
+# Mirrors iam-org-membership's validate-helm.yml — same structure, same
+# secret-stub pattern, same helm version pin.
+name: Validate / Helm
+
+"on":
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (leave empty to use the caller ref)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  helm:
+    name: helm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4.3.0
+        with:
+          version: 'v3.17.0'
+
+      - name: Helm check (lint + template all envs)
+        run: bash .github/scripts/helm-check.sh

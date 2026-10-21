@@ -27,7 +27,8 @@ import (
 	ginSwagger "github.com/swaggo/gin-swagger"
 
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 )
 
 // Pinger is satisfied by any dependency /readyz must check. pgcommon.Pool
@@ -99,16 +100,11 @@ func NewRouter(cfg RouterConfig) *Router {
 	// path segment, not the list handler's 200).
 	r.RedirectTrailingSlash = false
 	// Gin's built-in 405 handler returns an empty body. Override it so every
-	// 405 carries the same JSON error envelope as all other error responses
-	// (LLD §17). The Allow header is preserved — Gin sets it before this
-	// handler fires.
+	// 405 carries the same RFC 9457 problem envelope as all other error
+	// responses (LLD §17). The Allow header is preserved — Gin sets it before
+	// this handler fires.
 	r.NoMethod(func(c *gin.Context) {
-		c.JSON(http.StatusMethodNotAllowed, map[string]any{
-			"error":   "method_not_allowed",
-			"code":    "method_not_allowed",
-			"message": c.Request.Method + " is not allowed on this endpoint",
-			"status":  http.StatusMethodNotAllowed,
-		})
+		gincommon.AbortWithProblem(c, problem.NewError(problem.TypeMethodNotAllowed, c.Request.Method+" is not allowed on this endpoint"))
 	})
 
 	registerDocsRoutes(r, cfg)
@@ -116,17 +112,12 @@ func NewRouter(cfg RouterConfig) *Router {
 	// 1 MB body cap. Content-Length pre-check returns 413 immediately for
 	// clients that send the header (covers curl, most HTTP clients, and all
 	// SDK callers). MaxBytesReader is kept as a second line of defence for
-	// chunked requests that omit Content-Length — HandleError detects the
+	// chunked requests that omit Content-Length — domainToProblem detects the
 	// resulting *http.MaxBytesError and also returns 413 (LLD §17,
 	// request_entity_too_large row).
 	r.Use(func(c *gin.Context) {
 		if c.Request.ContentLength > 1<<20 {
-			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, map[string]any{
-				"error":   "request_entity_too_large",
-				"code":    "request_entity_too_large",
-				"message": "request body must not exceed 1 MB",
-				"status":  http.StatusRequestEntityTooLarge,
-			})
+			gincommon.AbortWithProblem(c, problem.NewError(problem.TypePayloadTooLarge, "Request body must not exceed 1 MB."))
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
@@ -137,14 +128,15 @@ func NewRouter(cfg RouterConfig) *Router {
 	// defaulted to DefaultRequestTimeout). Inside observability, a timeout is
 	// recorded as the 503 the client gets; registered outside it (the old
 	// r.Use(TimeoutMiddleware) first), metrics and logs recorded 200.
+	// ObservabilityMiddlewares' global error handler renders *problem.Error
+	// values (written via gincommon.AbortWithProblem or c.Error) as
+	// application/problem+json — no NormalizeAuthErrors adapter needed.
 	// Matches iam-org-membership's router.
 	ginCfg := cfg.GinConfig
 	if ginCfg.RequestTimeout <= 0 {
 		ginCfg.RequestTimeout = DefaultRequestTimeout
 	}
 	r.Use(gincommon.ObservabilityMiddlewares(ginCfg)...)
-	// Normalize platform-gincommon 401 responses to include the code field.
-	r.Use(NormalizeAuthErrors())
 
 	registerInfraRoutes(r, cfg)
 	registerAPIRoutes(r, cfg)
@@ -238,10 +230,7 @@ func registerDocsRoutes(r *gin.Engine, cfg RouterConfig) {
 				// plain != leaks content byte-by-byte via early-exit).
 				match := len(got) == len(wantAuth) && subtle.ConstantTimeCompare(got, wantAuth) == 1
 				if !match {
-					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-						"code":    "unauthorized",
-						"message": "docs require Authorization: Bearer <DOCS_AUTH_TOKEN>",
-					})
+					gincommon.AbortWithProblem(c, problem.NewUnauthorizedError("Docs require Authorization: Bearer <DOCS_AUTH_TOKEN>"))
 					return
 				}
 				c.Next()
@@ -320,8 +309,12 @@ func registerAPIRoutes(r *gin.Engine, cfg RouterConfig) {
 	op.GET("/plans/:code", planH.Get)                  // CAT-4
 	op.PATCH("/plans/:code", planH.Patch)              // CAT-5
 
-	// Internal routes — CAT-I1/CAT-I2, mesh-only (LLD §5.3, §10).
-	internal := v1.Group("/internal", RequireSystemRole())
+	// Internal routes — CAT-I1/CAT-I2, mesh-only (LLD §5.3, §10, CD-19).
+	// RequireInternalRole admits iam-system (all internal callers) and
+	// commercial-system (Entitlements → CAT-I2 only). Each handler
+	// defense-in-depth re-checks: CAT-I1 uses requireSystem (iam-system
+	// only); CAT-I2 uses requireInternalCaller (both).
+	internal := v1.Group("/internal", RequireInternalRole())
 	internal.GET("/departments", internalH.Departments) // CAT-I1
 	internal.GET("/plans", internalH.Plans)             // CAT-I2
 }

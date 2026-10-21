@@ -13,6 +13,121 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Merged — closed PR #16 revived onto `main` (LLD v1.55)
+
+The observability-standard / production-readiness branch (its LLD rows 1.45/1.46 renumbered
+1.53/1.54) merged with `main`'s RFC 9457, Commercial-gap and Go 1.26.10 work. Its entries are
+further down this section; what changed in reconciling them:
+
+- **Errors:** `main`'s RFC 9457 handling is kept; the branch's `NormalizeAuthErrors` and
+  `HandleError` are dropped. Its request-deadline fix lives on as `abortWithError` (deadline →
+  gincommon's `503 REQUEST_TIMEOUT`, disconnect → 499) and a field-level `VALIDATION_ERROR` now
+  carries `validationErrors[].field`. `55P03` lock timeouts are `503 DB_UNAVAILABLE` (`pkg/pgstate`,
+  now on pgcommon v2's structured helpers).
+- **Operator routes** refuse both service identities (`iam-system` and `commercial-system`).
+- **Metrics:** `main`'s `platform_dependency_request_seconds{dependency, result}` disabled
+  platform-events' own series of that name (conflicting label set); AL-5 calls now use the shared
+  registry collector (`operation="write_entry"`, `outcome`). `iam_catalog_admin_event_publish_total`
+  is removed in favour of platform-events' `platform_messages_published_total`; the alert, the
+  Helm `PrometheusRule` (which lacked it) and the dashboard follow.
+- **`PlanCatalogChanged`** gets the same 3 s detached, logged publish, and `cat:plans` the delayed
+  double delete.
+- **Helm:** `iam-delegation` added to `networkPolicy.internalCallers` (CAT-7 caller);
+  `values-prod.yaml` `APP_ENV: production` → `prod` (gincommon v2 refuses `production` at
+  startup); `terminationGracePeriodSeconds` 45 → 50.
+- `metricslint.sh` builds gincommon `/v2`'s `metricslint`; the metric inventory is regenerated.
+
+### Changed
+
+- **Runtime CA bundle (DLA-4845-1)** — distroless static-debian12 (pinned digest already the latest
+  upstream) ships ca-certificates 20250419~deb12u1; deb12u2 removes the distrusted Comodo "AAA
+  Certificate Services" and "emSign ECC Root CA - G3" roots. A new digest-pinned
+  `debian:bookworm-slim` `certs` stage installs deb12u2 and its bundle replaces distroless's
+  `/etc/ssl/certs/ca-certificates.crt` (148 certs, both roots absent; the Alpine builder's bundle
+  still carries emSign). `.trivyignore` gains `DLA-4845-1 exp:2026-11-21`; remove both once
+  distroless ships deb12u2.
+
+- **`platform-gincommon/v2` v2.0.0 → v2.1.0** — additive release (RFC 9457 extension members);
+  no new dependencies and no code change, the new extension API is not adopted.
+
+- **Go toolchain 1.26.9 → 1.26.10** — fixes GO-2026-6809 (CVE-2026-111943, HIGH) in `crypto/x509`,
+  which failed the govulncheck CI step and Trivy's image scan. `go.mod` directive updated to
+  `go 1.26.10`; Dockerfile builder re-pinned to
+  `golang:1.26.10-alpine@sha256:9ce231b2…f7ca`. `govulncheck` reports 0 findings.
+
+- **RFC 9457 Problem Details adoption (complete)** — all HTTP error responses now carry
+  `Content-Type: application/problem+json` and the standard `{type, title, status, detail,
+  errorCode, traceId, timestamp}` envelope, served through `platform-gincommon/v2`'s
+  `gincommon.AbortWithProblem` and the `*problem.Error` type. Domain sentinel errors are
+  mapped by `domainToProblem` (`internal/adapter/inbound/http/errors.go`); the global error
+  boundary is `gincommon.ObservabilityMiddlewares`. The last legacy error path — `GET /asyncapi`'s
+  parse-failure response — was migrated from a custom `{"code":"internal_error","message":"..."}`
+  body to `problem.NewInternalError(err)`, completing end-to-end RFC 9457 coverage. No custom
+  error DTOs, no duplicate serialization logic.
+
+### Added
+
+- **CAT-I1 response wire contract test** (`TestInternalHandler_Departments_CAT_I1_WireContract`, `internal/adapter/inbound/http/internal_handler_test.go`) — decodes the handler's JSON response via a consumer-shaped struct (not `InternalDepartmentsResponse`) to pin all JSON field names (`id`, `code`, `name`, `is_system`, `is_active`, `record_version`) and the RFC 3339 `as_of` top-level field. Any field rename in `DepartmentResponse` now fails this test. Closes GM-GAP-004.
+
+- **TND-Q3: five additional system departments seeded** — `000001_init_schema` extended to seed `TENDER_BD` (Tender / BD), `CONTRACTS` (Contracts), `PLANNING` (Planning), `HSE` (HSE), and `QA_QC` (QA / QC) as `is_system = true` catalog entries, bringing the global system-department count from 5 to 10. All five share the same immutability and retirement-prevention invariants as the original five (D-11, `chk_system_department_active`). Per-tenant activation/deactivation remains a concern for `iam-org-membership`; no per-tenant adjustment is made here (TND-Q3 §2.2, status: resolved at catalog layer).
+
+- **`PlanCatalogChanged` SNS event** — CAT-5 plan patches now publish a `PlanCatalogChanged` event to `iam-catalog-events` after every successful write, so downstream consumers can immediately clear their `om:plans` caches instead of waiting for the 600 s TTL. Closes the `om:plans` cache-invalidation gap (no consumer exists yet for `catalog-orgm-plans-q`; publisher side is complete and infra-gated by `CATALOG_SNS_TOPIC_ARN`).
+  - `port.EventNotifier` interface extended with `NotifyPlanChanged(ctx, code)`.
+  - `SNSEventNotifier` now owns two publishers (one per `EventType` MessageAttribute: `DepartmentCatalogChanged` and `PlanCatalogChanged`) so SQS filter policies can route each to its own queue.
+  - `PlanService.WithEventNotifier` injects the notifier; `notify()` calls it after every successful `Patch` and logs a `Warn` on error.
+  - Schema: `internal/adapter/outbound/events/schemas/plan_catalog_changed.json` (payload: `code`, `change_type: "updated"`); CI drift-gated by `make schema-check`.
+  - `api/asyncapi.yaml` updated with `PlanCatalogChanged` channel, operation, message, and payload schema.
+  - Integration test: `TestNotifier_PlanChanged_PublishesGlueFramedPayload` and `TestNotifier_PlanChanged_ConsumerDecodesPayload` cover the full publish + Glue-decode round-trip against floci.
+
+- **`DepartmentReactivated` change type** — `PATCH /operator/departments/:id` with `{"is_active": true}` now publishes `change_type: "reactivated"` instead of the previously incorrect `"renamed"`. `asyncapi.yaml` and `department_catalog_changed.json` schema updated to include the new enum value.
+
+- **`pkg/pgstate` package** — Shared `IsOperatorOrSystemError(err)` helper (SQLSTATE class 57/58) extracted from both `internal/adapter/outbound/postgres/db.go` and `internal/adapter/inbound/http/middleware.go` into `pkg/pgstate/pgstate.go`. Arch-lint updated to declare `pgstate` as a component both adapter layers may depend on, eliminating the silent-divergence risk.
+
+- **Tier 1 `platform_dependency_request_seconds` metric** — Outbound AL-5 calls are now observed on the platform-shared histogram (`dependency="auditlog"`, `result=success|transient_error|rejected|error`). `ObserveDependencyCall(dependency, result, duration)` helper in the metrics package; wired in `auditlog/client.go`.
+
+- **`iam_catalog_admin_event_publish_total` metric** — Tier 3 counter tracking SNS publish attempts per event type and outcome (`success|error`). `RecordEventPublish(eventType, outcome)` helper; wired in `SNSEventNotifier.NotifyDepartmentChanged` and `NotifyPlanChanged`.
+
+- **AL-5 distributed tracing restored** — `auditlog/client.go` creates a child span (`auditlog.WriteEntry`) via `gincommon.NewTracer` so background drainer calls are visible in Jaeger/Tempo. Span errors are recorded on transport failures, 429/5xx, and permanent rejections. Replaces the previously removed `otelhttp.NewTransport` client span.
+
+- **`notify()` error logging** — Both `DepartmentService.notify()` and `PlanService.notify()` now log a structured `Warn` line when a publish fails (previously silently discarded), using the already-wired `s.logger`. Noop path (unset `CATALOG_SNS_TOPIC_ARN`) remains silent.
+
+### Changed
+
+- **Go toolchain 1.26.6 → 1.26.9** — fixes 12 stdlib vulnerabilities (GO-2026-6613, GO-2026-6612, GO-2026-6611, GO-2026-6610, GO-2026-6609, GO-2026-6608, GO-2026-6607, GO-2026-6605, GO-2026-6603, GO-2026-6600, GO-2026-6599; in `net/http`, `crypto/tls`, `html/template`, `net/textproto`). `go.mod` directive updated to `go 1.26.9`.
+
+- **`platform-pgcommon` v1.3.0 → `/v2` v2.0.1** (CAT-GAP-011 — fleet alignment with `iam-audit-log`'s v2.0.1). All 17 Go source files updated: import paths changed from `platform-pgcommon/…` to `platform-pgcommon/v2/…`. `main.go`: `pgmetrics.InitWithRegisterer(name, version, reg)` replaced by `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), reg)` — the v2 API adopts the platform Observability Standard's `{domain, service, environment}` identity model instead of `{service, version}`.
+
+- **Security and dependency updates** — `golang.org/x/net` v0.59.0 → v0.61.0 (GO-2026-6617: HTTP/2 HPACK encoder race); `prometheus/client_golang` v1.24.1 → v1.25.0; `redis/go-redis/v9` v9.22.0 → v9.23.0; `alicebob/miniredis/v2` v2.39.0 → v2.40.0; `aws-sdk-go-v2` core v1.47.1 → v1.47.3 (+ config v1.33.9, credentials v1.20.9, glue v1.171.0, sns v1.47.5, sqs v1.52.4, and all sub-module patch bumps); `x/crypto` v0.58.0, `x/sys` v0.49.0, `x/text` v0.43.0, `x/sync` v0.24.0. `govulncheck` reports 0 findings after all updates.
+
+- **Swagger regenerated** — `docs/swagger/` now correctly includes `api_rate_limit_rps`, `api_request_budget_monthly`, `llm_token_quota_monthly`, `model_tier` in both `PlanPatchRequest` and `PlanResponse` definitions (fields existed in `dto.go` but were absent from the previously committed swagger artifacts).
+
+- **CAT-I1 SLO published in README** — `### SLOs (published contract)` table added to the Observability section, documenting ≤30 ms p99 for CAT-I1/CAT-I2 with consumer alerting guidance (p99 > 500 ms threshold on `platform_dependency_request_seconds{dependency=catalog}`). Closes GM-GAP-005.
+
+- **iam-group-mapping now an active CAT-I1 consumer** — `catalog-groupmap-q` SQS queue is provisioned and live; removed "(future)" qualifier from all README/ARCHITECTURE references to the Group Mapping Service as a CAT-I1 caller.
+
+- **`platform-events` upgraded v1.4.0 → v2.1.0** — Import paths updated throughout (`/v2/pkg/...`). `events.InitWithRegisterer` replaced with `events.InitMetrics(MetricsIdentity{Domain, Service}, registerer)` in `main.go`. All 13 test packages pass with v2. Glue frame wire format is now identical between this service (publisher) and `iam-org-membership`/`iam-group-mapping` (consumers), closing CAT-GAP-001 and CAT-GAP-007.
+
+- **`platform-gincommon` upgraded v1.3.0 → v1.6.0** — `Config` now requires `Domain` and `Environment` fields; all `gincommon.Config{}` literals in production and test code updated. `gincommon.MetricsHandler()` replaces `promhttp.Handler()` in `main.go`; `gincommon.NewSpanTracer` replaces the deleted `otel_tracer.go`. Gap-11 pin test (`TestIdentityBridgeMiddleware_NilTenantID_Accepted`) added.
+
+- **`NewGlueCodecFromEnv` factory** — AWS region/endpoint resolved through `plateventsconfig.LoadSNS()` (same chain as the SNS publisher) so all AWS event-infrastructure settings share a single source. `main.go` no longer imports raw `aws-sdk-go-v2/config` or `aws-sdk-go-v2/service/glue`.
+
+- **DB CHECK violation translation moved to the repository** — `pgcommon.IsCheckViolation`/`pgcommon.ConstraintName` calls removed from `department_service.go` (core layer, architectural violation). Translation now lives in `deptUpdateFromTx` inside `department_repository.go` (the correct outbound-adapter layer). `platform-pgcommon` import removed from the service layer.
+
+- **`isOperatorOrSystemErrorSQLState` de-duplicated** — Previously private and identical in both `postgres/db.go` and `http/middleware.go`. Replaced by `pgstate.IsOperatorOrSystemError` from the new shared `pkg/pgstate` package.
+
+- **All observability routed through platform libraries** — Direct `otelhttp`, `promhttp`, and `prometheus` imports removed from `main.go` and outbound adapters. Tracing: `gincommon.NewSpanTracer` (pgcommon pool), `gincommon.NewTracer` + `gincommon.InjectTraceContext` (AL-5 client). Metrics: `gincommon.MetricsHandler()`, `gincommon.MetricsRegisterer()`. No direct OTel TracerProvider management outside platform-gincommon.
+
+- **Integration test `registerSchema` covers all produced schemas** — Previously registered only `DepartmentCatalogChanged`. Now iterates `eventsadapter.ProducedSchemas()` and registers every schema (currently `DepartmentCatalogChanged` + `PlanCatalogChanged`) in the same test registry.
+
+- **Dependency updates** (minor/patch within same major): `platform-gincommon` v1.6.0, `platform-events/v2` v2.1.0, `aws-sdk-go-v2/service/glue` v1.168.0, `go.opentelemetry.io/otel` v1.47.0, `redis/go-redis/v9` v9.23.0, and several AWS SDK patch bumps.
+
+### Fixed
+
+- **`DepartmentReactivated` semantic correctness** — Re-activating a retired department (`PATCH` with `is_active: true`) previously published `change_type: "renamed"`. Now correctly publishes `"reactivated"`.
+- **`notify()` observability** — SNS publish failures were silently discarded with `_ =`. Now logged at `Warn` level.
+- **Duplicate SQLSTATE helper** — Two identical private functions were a silent divergence risk; removed in favour of `pkg/pgstate.IsOperatorOrSystemError`.
+- **`plan_catalog_changed.json` tracking** — Schema file was created but not `git add`-ed; added to the index.
+
 ### Added
 
 - **Real-binary e2e tier, run in CI as its own job** (iam-authz-enrichment's pattern). `test/e2ebinary` (`-tags=e2ebinary`, `make test-e2e-binary`) starts the compiled `catalog-admin-config` against the docker-compose stack (Postgres, Valkey, floci SNS/SQS/Glue) and a fake Audit Log, and checks what only `main()` wires: readiness, the metrics port and its identity labels, a CAT-1 write whose `DepartmentCatalogChanged` arrives Glue-framed on `catalog-orgm-q` and whose audit entry reaches Audit Log, the `iam-system` refusal, input validation, startup failure on a missing `VALKEY_URL`, and graceful shutdown honouring `SHUTDOWN_DELAY`. `validate-test.yml` gains a parallel `e2e-binary` job (compose stack → `make build` → `make test-e2e-binary`, dependency logs on failure), which gates `ci.yml` and `release.yml` like the `test` job. Each run creates and drops its own database and uses Valkey DB 9.
@@ -24,7 +139,7 @@ history (§ "Revision history").
 
 ### Changed
 
-- **Environment variables passed to the shared libraries the way `iam-org-membership` passes them; Helm updated** (LLD v1.46 §12).
+- **Environment variables passed to the shared libraries the way `iam-org-membership` passes them; Helm updated** (LLD v1.54 §12).
   - `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` are applied only by platform-pgcommon v2, with `SET LOCAL` on every transaction (PgBouncer-safe). The service's own `DSNFromEnv` / `ApplyStatementTimeout` are removed: they appended a `statement_timeout` startup option as well (double-applying it when the DSN came from `PG_*` parts) and applied it to `MIGRATION_DATABASE_URL`, capping every migration statement at 5 s in prod. `MigrationDSNFromEnv` is now `pgcommon.MigrationDSNFromEnv()`.
   - A lock timeout (SQLSTATE 55P03) answers `503 db_unavailable`, like a statement timeout (57014); it was an unhandled 500.
   - Helm `env`: removed `OTEL_SERVICE_NAME` (no longer read since tracing starts with `InitTracingWithConfig`; it had named traces `catalog-admin-config` while metrics said `iam-catalog-admin`) and `PG_SSLMODE` (ignored, because the `DATABASE_URL` secret is used verbatim; sslmode belongs in that URL). `OTEL_EXPORTER_OTLP_ENDPOINT` points at `otel-collector.observability.svc.cluster.local:4317` (it was `""`, which gincommon treats as `localhost:4317`). Added `PG_LOCK_TIMEOUT` (2s), `OTEL_EXPORTER_OTLP_INSECURE`, `OTEL_TRACES_SAMPLER_RATIO`, `OTEL_PROPAGATOR_BAGGAGE`, `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED`, `LOG_LEVEL`, `LOG_SAMPLING` and `DOCS_ENABLED`, matching `iam-org-membership`.
@@ -33,7 +148,7 @@ history (§ "Revision history").
 - **`iam_catalog_admin_*` collectors are built with gincommon's Tier 3 constructors** (`NewCounterVec` / `NewGaugeVec` / `NewGauge` / `NewHistogramVec`), as in `iam-org-membership`, instead of `prometheus.New*`. gincommon injects the identity and rejects a bad name, suffix or label at startup. The collectors are nil until `Register` (a no-op before `ObservabilityMiddlewares` sets the identity), and call sites record through nil-safe helpers (`IncCacheHit`, `IncWrite`, `ObserveRequest`, `AddAuditDelivery`, ...). `Register` takes only the registerer. `validate_metrics.py` now parses the gincommon calls and fails on any `prometheus.New*`. Test binaries that read metric values set the production identity in `TestMain`; the e2e harness uses `service="iam-catalog-admin"`.
 - The schema-registry alerts pointed at `internal/adapter/outbound/eventbus/schemas/`; the path is `internal/adapter/outbound/events/schemas/`.
 - **`iam_catalog_admin_audit_delivery_total{outcome}` uses the registry's `outcome` values: `success`, `failure`, `error`** (were `delivered`, `rejected`, `retry`; same meaning). `metricslint check` rejected the old values. No alert or dashboard used them. See `docs/observability/migration.md`.
-- **Shared libraries at their latest releases, used the way `iam-org-membership` uses them** (LLD v1.46).
+- **Shared libraries at their latest releases, used the way `iam-org-membership` uses them** (LLD v1.54).
   - `platform-gincommon` v1.4.0 → **v1.6.0** (`platform-pgcommon/v2` v2.0.0 and `platform-events/v2` v2.0.0 were already latest). v1.6.0 adds `OTEL_TRACES_EXPORTER=none` / `OTEL_EXPORTER_OTLP_ENDPOINT=none` to switch trace export off.
   - Tracing starts with `gincommon.InitTracingWithConfig` using the same service/version/domain/environment identity as the metrics. `InitTracingFromEnv` read domain and environment from the environment on its own, so traces could disagree with metrics.
   - `db.query` spans use `gincommon.NewSpanTracer`. The hand-rolled `postgres/otel_tracer.go` (`NewOTelTracer`) is removed, and `go.opentelemetry.io/otel` is no longer a direct dependency.
@@ -43,7 +158,7 @@ history (§ "Revision history").
 ### Fixed
 
 - **CI Trivy gate failed on `DLA-4792-1`** (tzdata 2026b → 2026c, severity UNKNOWN) in the distroless base image. No patched image exists upstream yet: the newest `gcr.io/distroless/static-debian12:nonroot` still ships 2026b. Added `.trivyignore` with a reason and `exp:2026-10-31`, wired into the gate step only (`trivyignores:`; the SARIF upload stays unfiltered), matching iam-audit-log and iam-org-membership; the service never loads a timezone (all timestamps UTC). Re-pinned the base image to the newest digest (`sha256:afa5c872…`, base-files deb12u15). Remove the entry and re-pin once distroless ships tzdata 2026c.
-- **Production-readiness review fixes** (LLD v1.46).
+- **Production-readiness review fixes** (LLD v1.54).
   - **Forged identity headers.** The NetworkPolicy let any pod in the namespace reach the API port, and roles arrive as trusted gateway-injected headers, so any pod could act as `platform_operator`; with `x-user-id: iam-system` its write was audited with no actor. The API port now admits only the gateway and `networkPolicy.internalCallers` (org-membership, group-mapping, audit-log by default), and operator routes reject the `iam-system` service identity with 403 `insufficient_role`.
   - **A hung SNS call held CAT-1/CAT-2 responses up to the 30 s request deadline** after the write had committed, and a client disconnect cancelled the publish. `DepartmentCatalogChanged` now publishes on a context detached from the request's cancellation, bounded at 3 s.
   - **Publish failures were silent:** the error was discarded and the publisher had no logger. Both now log.

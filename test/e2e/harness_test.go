@@ -28,7 +28,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/client_golang/prometheus/promhttp" //nolint:depguard // e2e harness only — main.go uses gincommon.MetricsHandler()
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -40,7 +40,7 @@ import (
 	valkeyadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/test/dbseed"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 )
 
@@ -77,6 +77,10 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 
 	mr := miniredis.RunT(t)
 	cache := valkeyadapter.New("redis://" + mr.Addr())
+	// Close the go-redis client so its maintnotifications.CircuitBreakerManager
+	// goroutine stops. Without this, one goroutine leaks per test and the
+	// suite times out after ~300 s from goroutine accumulation.
+	t.Cleanup(func() { _ = cache.Close() })
 
 	// Repositories — same constructors main.go calls.
 	deptRepo := pgadapter.NewDepartmentRepository(pool)
@@ -200,4 +204,14 @@ func systemHeaders(req *http.Request) {
 	req.Header.Set("x-user-id", "iam-system")
 	req.Header.Set("x-tenant-id", "22222222-2222-2222-2222-222222222222")
 	req.Header.Set("x-tenant-roles", "iam-system")
+}
+
+// commercialSystemHeaders returns identity headers for the commercial-system
+// principal (CD-19 — Entitlements admitted to CAT-I2 only).
+// x-user-id uses the literal principal name "commercial-system";
+// IdentityBridgeMiddleware maps it to UUID 00000000-0000-0000-0000-0000000000c1.
+func commercialSystemHeaders(req *http.Request) {
+	req.Header.Set("x-user-id", "commercial-system")
+	req.Header.Set("x-tenant-id", "22222222-2222-2222-2222-222222222222")
+	req.Header.Set("x-tenant-roles", "commercial-system")
 }

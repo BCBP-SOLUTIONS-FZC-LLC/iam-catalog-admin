@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
 )
 
@@ -57,7 +57,7 @@ func TestStandard_ProductionRegistrationOrder(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"platform_build_info", "platform_library_info", "iam_catalog_admin_requests_total", "iam_catalog_admin_pending_audit_entries"} {
+	for _, want := range []string{"platform_build_info", "platform_library_info", "iam_catalog_admin_requests_total", "iam_catalog_admin_pending_audit_entries", "platform_dependency_request_seconds"} {
 		assert.True(t, names[want], "%s must be exported", want)
 	}
 
@@ -86,4 +86,7 @@ func exerciseEveryCollector() {
 	}
 	AuditEntries.WithLabelValues("pending").Set(0)
 	AuditDeliveryEnabled.Set(1)
+	for _, outcome := range []string{DependencyOutcomeSuccess, DependencyOutcomeFailure, DependencyOutcomeError} {
+		ObserveDependencyCall("auditlog", "write_entry", outcome, 0.02)
+	}
 }

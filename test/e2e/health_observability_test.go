@@ -87,7 +87,7 @@ func TestBusinessLogic_PostgresDown_Returns503(t *testing.T) {
 		operatorHeaders,
 		map[string]any{"code": "pg_down_bl06", "name": "Postgres Down Test"})
 	require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
-	assert.Equal(t, "dependency_unavailable", decodeMap(t, raw)["code"])
+	assert.Equal(t, "DEPENDENCY_UNAVAILABLE", decodeMap(t, raw)["errorCode"])
 }
 
 // Scenario CA-OBS-01: iam_catalog_admin_writes_total increments after dept create

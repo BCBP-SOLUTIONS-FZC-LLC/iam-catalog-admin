@@ -124,7 +124,9 @@ func TestAudit_PlanPatchEnqueuesEntryWithoutOperatorAsIAMSystem(t *testing.T) {
 	pool, raw := setupTestDB(t)
 	repo := pgadapter.NewPlanRepository(pool)
 
-	sso := true
+	// pro is seeded with sso_enabled=true (CD-16c); patch to false so the diff
+	// records an actual change (trigger requires OLD.* IS DISTINCT FROM NEW.*).
+	sso := false
 	updated, err := repo.Update(context.Background(), domain.PlanPro, &domain.PlanPatch{
 		SSOEnabled: &sso, FeatureSet: map[string]any{"beta": true}, RecordVersion: 1,
 	})
@@ -138,7 +140,7 @@ func TestAudit_PlanPatchEnqueuesEntryWithoutOperatorAsIAMSystem(t *testing.T) {
 	assert.Equal(t, map[string]any{"type": "plan", "id": "pro"}, e["target"])
 	assert.Equal(t, map[string]any{"type": "iam_system", "id": domain.SystemActorID}, e["actor"])
 	assert.Equal(t, map[string]any{
-		"sso_enabled":      map[string]any{"from": false, "to": true},
+		"sso_enabled":      map[string]any{"from": true, "to": false},
 		"feature_set.beta": map[string]any{"from": nil, "to": true},
 	}, e["metadata"].(map[string]any)["changes"])
 }

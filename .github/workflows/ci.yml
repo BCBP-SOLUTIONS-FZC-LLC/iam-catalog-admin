@@ -27,7 +27,7 @@ name: CI
 
 "on":
   push:
-    branches: [main, master]
+    branches: [main, master, commercial-gap-resolved]
     paths-ignore: ['**.md', 'docs/architecture/**']
   pull_request:
     branches: [main, master]
@@ -124,7 +124,7 @@ jobs:
             BUILD_VERSION=${{ github.sha }}
             SOURCE_DATE_EPOCH=${{ steps.cache.outputs.SOURCE_DATE_EPOCH }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
   # ── gates on build-image, runs in parallel with smoke ─────────────────────
   trivy:
@@ -158,7 +158,7 @@ jobs:
           cache-from: type=gha
           build-args: BUILD_VERSION=${{ github.sha }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Cache Trivy DB
         uses: actions/cache@v6.1.0
@@ -169,6 +169,8 @@ jobs:
             trivy-db-${{ runner.os }}-
 
       # Table format: human-readable in CI logs; fails on CRITICAL/HIGH/UNKNOWN.
+      # .trivyignore suppresses explicitly-reviewed non-security advisories
+      # (e.g. timezone-database DLA updates with no CVSS score).
       - name: Trivy scan — CRITICAL / HIGH / UNKNOWN
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -192,6 +194,7 @@ jobs:
           output: trivy-results.sarif
           exit-code: '0'
           ignore-unfixed: true
+          trivyignores: .trivyignore
           cache-dir: /tmp/trivy-cache
 
       - name: Upload SARIF to GitHub Security tab
@@ -245,7 +248,7 @@ jobs:
           cache-from: type=gha
           build-args: BUILD_VERSION=${{ github.sha }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Smoke tests
         run: bash .github/scripts/smoke-tests.sh
@@ -339,7 +342,7 @@ jobs:
             BUILD_VERSION=${{ github.sha }}
             SOURCE_DATE_EPOCH=${{ steps.sde.outputs.SOURCE_DATE_EPOCH }}
           secrets: |
-            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN || secrets.CI_REPO_READ_TOKEN || secrets.GITHUB_TOKEN }}
           cache-from: |
             type=gha
             type=registry,ref=${{ env.IMAGE_NAME }}:buildcache

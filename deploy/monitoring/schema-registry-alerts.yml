@@ -14,7 +14,7 @@
 # Labels
 # ──────
 # All metrics carry:
-#   environment — "staging" | "production"
+#   environment — "staging" | "prod"
 #   registry    — GLUE_REGISTRY_NAME
 #
 # glue_schema_version additionally carries:

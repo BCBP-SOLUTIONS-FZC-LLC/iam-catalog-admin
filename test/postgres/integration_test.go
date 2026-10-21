@@ -88,13 +88,14 @@ func TestDepartmentRepository_CreatePatchLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	// Seed rows from the migration must already be present (D-4/OP-5).
+	// 000001_init_schema seeds 10 system departments (5 original + 5 TND-Q3).
 	seeded, err := repo.List(ctx, false)
 	require.NoError(t, err)
-	require.Len(t, seeded, 5)
+	require.Len(t, seeded, 10)
 
 	activeSeeded, err := repo.List(ctx, true)
 	require.NoError(t, err)
-	require.Len(t, activeSeeded, 5, "all 5 seeded system departments start is_active=true")
+	require.Len(t, activeSeeded, 10, "all 10 seeded system departments start is_active=true")
 
 	created, err := repo.Insert(ctx, &domain.Department{Code: "LEGAL_OPS", Name: "Legal Ops", IsSystem: false, IsActive: true})
 	require.NoError(t, err)
@@ -393,7 +394,11 @@ func TestPlanRepository_TouchRowBumpsVersionAndTimestamp(t *testing.T) {
 	require.NoError(t, err)
 
 	time.Sleep(10 * time.Millisecond)
-	sso := true
+	// pro is seeded with sso_enabled=true (CD-16c), so patch to false to
+	// produce an actual row change — the trg_touch_plans trigger only fires
+	// WHEN OLD.* IS DISTINCT FROM NEW.*, so a no-op patch would leave
+	// record_version and updated_at unchanged.
+	sso := false
 	after, err := repo.Update(ctx, domain.PlanPro, &domain.PlanPatch{SSOEnabled: &sso, RecordVersion: before.RecordVersion})
 	require.NoError(t, err)
 	require.True(t, after.UpdatedAt.After(before.UpdatedAt))

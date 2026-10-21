@@ -2,9 +2,11 @@
 # on the whole workflow, so either job failing blocks trivy/smoke/push/release).
 #
 #   test        unit · postgres · integration · e2e (in-process router) with
-#               -race and merged coverage (gate ≥ 98%), event-schema sync
-#               check (api/asyncapi.yaml → embedded JSON Schema), go-arch-lint,
-#               Swagger staleness check.
+#               -race and merged coverage, event-schema sync check
+#               (schema-gov extract --check: the embedded JSON schemas
+#               department_catalog_changed.json and plan_catalog_changed.json
+#               must match api/asyncapi.yaml), go-arch-lint, Swagger
+#               staleness check.
 #   e2e-binary  the real compiled binary against the docker-compose stack
 #               (Postgres, Valkey, floci SNS/SQS/Glue) and a fake Audit Log —
 #               runs in parallel with `test` (iam-authz-enrichment's pattern).

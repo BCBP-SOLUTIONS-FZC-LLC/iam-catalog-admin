@@ -38,6 +38,13 @@ const (
 	// (Audit LLD §10.3). Used as the actor when a write carries no
 	// operator identity, and as this service's x-user-id toward AL-5.
 	SystemActorID = "00000000-0000-0000-0000-0000000000a1"
+
+	// CommercialSystemActorID is the reserved commercial-system principal UUID
+	// (CD-19). IdentityBridgeMiddleware maps the literal "commercial-system"
+	// x-user-id to this UUID — NOT uuid.Nil — so request logs and any future
+	// audit entries record a distinct, identifiable principal rather than the
+	// iam-system sentinel. Admitted only on GET /api/v1/internal/plans (CAT-I2).
+	CommercialSystemActorID = "00000000-0000-0000-0000-0000000000c1"
 )
 
 // auditNamespace roots every AL-5 Idempotency-Key this service mints
@@ -87,17 +94,17 @@ type AuditRequest struct {
 // tenant's), so tenant_id is the platform-scope tenant sentinel, which the
 // delivery client stamps at send time instead of storing it here.
 type AuditEntry struct {
-	EntryType       string         `json:"entry_type"`
-	Action          string         `json:"action"`
-	Actor           AuditActor     `json:"actor"`
-	Target          AuditTarget    `json:"target"`
-	OccurredAt      time.Time      `json:"occurred_at"`
-	SourceService   string         `json:"source_service"`
-	SourceEventType string         `json:"source_event_type"`
-	IPAddress       string         `json:"ip_address,omitempty"`
-	UserAgent       string         `json:"user_agent,omitempty"`
-	TraceID         string         `json:"trace_id,omitempty"`
-	Metadata        map[string]any `json:"metadata,omitempty"`
+	EntryType       string          `json:"entry_type"`
+	Action          string          `json:"action"`
+	Actor           AuditActor      `json:"actor"`
+	Target          *AuditTarget    `json:"target,omitempty"`
+	OccurredAt      time.Time       `json:"occurred_at"`
+	SourceService   string          `json:"source_service"`
+	SourceEventType string          `json:"source_event_type"`
+	IPAddress       string          `json:"ip_address,omitempty"`
+	UserAgent       string          `json:"user_agent,omitempty"`
+	TraceID         string          `json:"trace_id,omitempty"`
+	Metadata        json.RawMessage `json:"metadata,omitempty"`
 }
 
 // PendingAuditEntry is one claimed pending_audit_entries row. ID is the
@@ -124,7 +131,7 @@ func newAuditEntry(entryType, source, action string, target AuditTarget, occurre
 		EntryType:       entryType,
 		Action:          action,
 		Actor:           actor,
-		Target:          target,
+		Target:          &target,
 		OccurredAt:      occurredAt.UTC(),
 		SourceService:   AuditSourceService,
 		SourceEventType: source,
@@ -145,9 +152,10 @@ const maxAuditMetadataBytes = 8 << 10
 // long department name. The before/after values are dropped, and the entry
 // records which fields changed (or, if even that list is too long, how
 // many), so the change itself still reaches the audit trail.
-func capMetadata(m map[string]any) map[string]any {
-	if metadataFits(m) {
-		return m
+func capMetadata(m map[string]any) json.RawMessage {
+	b, err := json.Marshal(m)
+	if err == nil && len(b) <= maxAuditMetadataBytes {
+		return json.RawMessage(b)
 	}
 	out := map[string]any{"truncated": true}
 	if v, ok := m["record_version"]; ok {
@@ -160,12 +168,14 @@ func capMetadata(m map[string]any) map[string]any {
 		}
 		sort.Strings(fields)
 		out["changed_fields"] = fields
-		if !metadataFits(out) {
+		b2, err2 := json.Marshal(out)
+		if err2 != nil || len(b2) > maxAuditMetadataBytes {
 			delete(out, "changed_fields")
 			out["changed_field_count"] = len(fields)
 		}
 	}
-	return out
+	b, _ = json.Marshal(out)
+	return json.RawMessage(b)
 }
 
 func metadataFits(m map[string]any) bool {
@@ -219,10 +229,14 @@ func PlanUpdatedAudit(before, after *Plan, req AuditRequest) *AuditEntry {
 	add("display_name", before.DisplayName, after.DisplayName)
 	add("workflow_template_limit", derefInt(before.WorkflowTemplateLimit), derefInt(after.WorkflowTemplateLimit))
 	add("tender_limit", derefInt(before.TenderLimit), derefInt(after.TenderLimit))
+	add("llm_token_quota_monthly", derefInt64(before.LLMTokenQuotaMonthly), derefInt64(after.LLMTokenQuotaMonthly))
+	add("api_request_budget_monthly", derefInt64(before.APIRequestBudgetMonthly), derefInt64(after.APIRequestBudgetMonthly))
+	add("api_rate_limit_rps", before.APIRateLimitRPS, after.APIRateLimitRPS)
 	add("trial_duration_days", before.TrialDurationDays, after.TrialDurationDays)
 	add("sso_enabled", before.SSOEnabled, after.SSOEnabled)
 	add("custom_branding", string(before.CustomBranding), string(after.CustomBranding))
 	add("audit_query_window_days", before.AuditQueryWindowDays, after.AuditQueryWindowDays)
+	add("model_tier", before.ModelTier, after.ModelTier)
 	for k, v := range after.FeatureSet {
 		add("feature_set."+k, before.FeatureSet[k], v)
 	}
@@ -239,9 +253,16 @@ func PlanUpdatedAudit(before, after *Plan, req AuditRequest) *AuditEntry {
 		map[string]any{"changes": changes, "record_version": after.RecordVersion})
 }
 
-// derefInt maps a nullable limit to its JSON value: nil (unlimited) or the
-// cap.
+// derefInt maps a nullable int limit to its JSON value: nil (unlimited) or the cap.
 func derefInt(p *int) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// derefInt64 maps a nullable int64 limit (bigint columns) to its JSON value.
+func derefInt64(p *int64) any {
 	if p == nil {
 		return nil
 	}

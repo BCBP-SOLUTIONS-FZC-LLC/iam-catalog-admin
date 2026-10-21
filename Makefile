@@ -83,7 +83,8 @@ help:
 	@echo "  make validate-metrics - validate metric names/suffixes against the observability standard"
 	@echo "  make metrics-lint    - platform-gincommon metricslint: scrape, references, inventory drift"
 	@echo "  make metrics-inventory - regenerate docs/observability/metric-registry.md"
-	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + metrics-lint + test-ci + build"
+	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + metrics-lint + helm-check + test-ci + build"
+	@echo "  make helm-check      - lint chart + template all env values files (requires helm >= 3.17)"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"
@@ -208,7 +209,12 @@ _test-integration: | .coverage
 
 .PHONY: _test-e2e
 _test-e2e: | .coverage
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 420s \
+	# 600 s: the race detector adds 5–10× overhead; on a 4-CPU GitHub Actions
+	# runner the suite takes ~250 s with -race (vs ~50 s locally on 10 CPUs).
+	# 300 s was too tight once OTEL_EXPORTER_OTLP_ENDPOINT-induced shutdown
+	# blocking was also factored in (TestMain now unsets it, but keeping 600 s
+	# for headroom on resource-constrained CI runners).
+	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 600s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/e2e.out
 
 # Merge the four per-suite profiles into a single coverage.out (max-count
@@ -294,6 +300,13 @@ swag:
 swag-check:
 	bash .github/scripts/check-swagger-stale.sh
 
+# helm-check: lint the Helm chart and template all environment values files.
+# Mirrors the CI validate-helm.yml job — run locally before pushing Helm changes.
+# Requires helm >= 3.17 on PATH.
+.PHONY: helm-check
+helm-check:
+	bash .github/scripts/helm-check.sh
+
 # -----------------------------
 # CI
 # -----------------------------
@@ -317,7 +330,7 @@ metrics-inventory:
 	METRICS_INVENTORY_WRITE=1 bash .github/scripts/metricslint.sh
 
 .PHONY: ci
-ci: tidy fmt-check vet lint arch-lint validate-metrics metrics-lint test-ci build
+ci: tidy fmt-check vet lint arch-lint validate-metrics metrics-lint helm-check test-ci build
 
 # -----------------------------
 # COVERAGE

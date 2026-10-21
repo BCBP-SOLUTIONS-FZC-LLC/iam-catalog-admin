@@ -1,0 +1,50 @@
+{{- if and .Values.commercialCallers.enabled .Values.commercialCallers.istio.enabled }}
+{{- /*
+  CD-19 Istio AuthorizationPolicy — ALLOW rules for the /api/v1/internal/*
+  surface. Created only when commercialCallers.enabled AND istio.enabled.
+
+  Rule 1: existing IAM callers (Core, Group Mapping, Audit Log, gateway) in
+          the namespaces listed under existingCallerNamespaces — all paths
+          allowed so they retain their current access without change.
+
+  Rule 2: commercial-system (Entitlements SA) →
+          GET /api/v1/internal/plans (CAT-I2) only.
+          Principal is <trustDomain>/ns/commercial/sa/commercial-entitlements
+          matching the "commercial" namespace ServiceAccount.
+
+  The application layer (RequireInternalRole / requireInternalCaller) enforces
+  the same constraints; this policy adds the mTLS identity layer on top.
+*/ -}}
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "iam-catalog-admin.fullname" . }}-commercial-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "iam-catalog-admin.labels" . | nindent 4 }}
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    # CD-19: admits commercial-system (Entitlements) to CAT-I2 only via mTLS.
+    catalog-admin/cd: "CD-19"
+spec:
+  selector:
+    matchLabels:
+      {{- include "iam-catalog-admin.selectorLabels" . | nindent 6 }}
+  action: ALLOW
+  rules:
+    {{- if .Values.commercialCallers.istio.existingCallerNamespaces }}
+    # Rule 1: existing IAM callers — admitted to all paths they currently use.
+    - from:
+        - source:
+            namespaces: {{ toJson .Values.commercialCallers.istio.existingCallerNamespaces }}
+    {{- end }}
+    # Rule 2: Entitlements (commercial-system) → CAT-I2 only.
+    - from:
+        - source:
+            principals:
+              - "{{ .Values.commercialCallers.istio.trustDomain }}/ns/commercial/sa/commercial-entitlements"
+      to:
+        - operation:
+            methods: ["GET"]
+            paths: ["/api/v1/internal/plans"]
+{{- end }}

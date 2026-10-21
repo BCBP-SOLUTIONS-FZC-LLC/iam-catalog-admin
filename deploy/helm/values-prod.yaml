@@ -1,0 +1,22 @@
+# Production environment overrides for iam-catalog-admin.
+# Merges with values.yaml; only differences are listed here.
+
+env:
+  APP_ENV: prod
+  PG_SSLMODE: require
+
+# CD-19: Entitlements admitted to CAT-I2 with full Istio mTLS enforcement in prod.
+commercialCallers:
+  enabled: true
+  istio:
+    enabled: true
+    trustDomain: cluster.local
+    # All namespaces whose pods currently reach the /api/v1/internal/* surface.
+    # Listed explicitly so the AuthorizationPolicy rule 1 covers them without
+    # requiring individual SA principal enumeration.
+    existingCallerNamespaces:
+      - iam                   # Core (CAT-I1/CAT-I2), Group Mapping (CAT-I1), Audit Log (CAT-I2)
+      - envoy-gateway-system  # Operator UI requests via Envoy Gateway data-plane
+      - monitoring            # Prometheus (scrapes /metrics on the separate metrics port;
+                              # listed here as belt-and-suspenders; the metrics port has its
+                              # own NetworkPolicy rule on the dedicated metricsPort)

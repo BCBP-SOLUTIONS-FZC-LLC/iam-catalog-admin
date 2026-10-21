@@ -68,6 +68,23 @@ spec:
           protocol: TCP
     {{- end }}
 
+    {{- if .Values.commercialCallers.enabled }}
+    # CD-19 — Entitlements (commercial-system) admitted to CAT-I2 only.
+    # NetworkPolicy cannot enforce route-level restrictions (HTTP method + path);
+    # the application layer (RequireInternalRole / requireInternalCaller) enforces
+    # that commercial-system reaches only GET /api/v1/internal/plans.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: commercial
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: commercial-entitlements
+      ports:
+        - port: {{ .Values.service.port }}
+          protocol: TCP
+    {{- end }}
+
     {{- with .Values.networkPolicy.additionalIngressRules }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

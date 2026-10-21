@@ -9,16 +9,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 )
 
-// TestHandleError_RequestDeadline_LeavesResponseToTimeoutMiddleware: an
+// TestAbortWithError_RequestDeadline_LeavesResponseToTimeoutMiddleware: an
 // expired request deadline must not be written as a 500 internal_error —
-// HandleError aborts without writing so gincommon's TimeoutMiddleware
+// abortWithError aborts without writing so gincommon's TimeoutMiddleware
 // writes (and counts) its 503.
-func TestHandleError_RequestDeadline_LeavesResponseToTimeoutMiddleware(t *testing.T) {
+func TestAbortWithError_RequestDeadline_LeavesResponseToTimeoutMiddleware(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -26,16 +26,16 @@ func TestHandleError_RequestDeadline_LeavesResponseToTimeoutMiddleware(t *testin
 	defer cancel()
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
 
-	HandleError(c, fmt.Errorf("list departments: %w", context.DeadlineExceeded))
+	abortWithError(c, fmt.Errorf("list departments: %w", context.DeadlineExceeded))
 
 	assert.True(t, c.IsAborted())
 	assert.False(t, c.Writer.Written(), "deadline must be left to gincommon's timeout middleware")
 	assert.Equal(t, http.StatusOK, c.Writer.Status(), "no status may be set, or the timeout middleware skips its 503")
 }
 
-// TestHandleError_ClientCanceled_Records499: a client that went away is
+// TestAbortWithError_ClientCanceled_Records499: a client that went away is
 // recorded as 499, not a misleading 5xx.
-func TestHandleError_ClientCanceled_Records499(t *testing.T) {
+func TestAbortWithError_ClientCanceled_Records499(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -43,23 +43,23 @@ func TestHandleError_ClientCanceled_Records499(t *testing.T) {
 	cancel()
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
 
-	HandleError(c, context.Canceled)
+	abortWithError(c, context.Canceled)
 
 	assert.True(t, c.IsAborted())
 	assert.Equal(t, clientClosedRequest, c.Writer.Status())
 	assert.Zero(t, w.Body.Len())
 }
 
-// TestHandleError_ContextErrorWithLiveRequest_StillHandled: a context error
+// TestAbortWithError_ContextErrorWithLiveRequest_StillHandled: a context error
 // that does not belong to the request (its context is still live), or a
 // request context ending for an unrelated error, keeps the normal path.
-func TestHandleError_ContextErrorWithLiveRequest_StillHandled(t *testing.T) {
+func TestAbortWithError_ContextErrorWithLiveRequest_StillHandled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
-	HandleError(c, context.DeadlineExceeded)
+	abortWithError(c, context.DeadlineExceeded)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 
 	w = httptest.NewRecorder()
@@ -67,7 +67,7 @@ func TestHandleError_ContextErrorWithLiveRequest_StillHandled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
-	HandleError(c, errors.New("boom"))
+	abortWithError(c, errors.New("boom"))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 
 	w = httptest.NewRecorder()
@@ -77,7 +77,7 @@ func TestHandleError_ContextErrorWithLiveRequest_StillHandled(t *testing.T) {
 
 // TestNewRouter_RequestTimeout_Returns503: end to end through NewRouter, a
 // handler that overruns GinConfig.RequestTimeout and reports the deadline
-// via HandleError produces gincommon's 503, not a 500.
+// via abortWithError produces gincommon's 503, not a 500.
 func TestNewRouter_RequestTimeout_Returns503(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	deptSvc := newTestDepartmentService()
@@ -98,12 +98,13 @@ func TestNewRouter_RequestTimeout_Returns503(t *testing.T) {
 	})
 	router.engine.GET("/slow", func(c *gin.Context) {
 		<-c.Request.Context().Done()
-		HandleError(c, c.Request.Context().Err())
+		abortWithError(c, c.Request.Context().Err())
 	})
 
 	w := httptest.NewRecorder()
 	router.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/slow", nil))
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
-	assert.NotContains(t, w.Body.String(), "internal_error")
+	assert.NotContains(t, w.Body.String(), "internal-error")
+	assert.Contains(t, w.Body.String(), "REQUEST_TIMEOUT")
 }
