@@ -7,7 +7,7 @@ lowest-risk cut of that decomposition, since neither table ever carried a `tenan
 RLS-protected, or participated in Core's I-8 hot-path SQL join.
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`
-**Module:** Go 1.26.9 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
+**Module:** Go 1.26.10 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
 **Design:** Refines ADR-0007's decomposition rationale; LLD **v1.52** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
 
 ---
@@ -216,7 +216,7 @@ cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two publi
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon/v2` | v2.0.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics, RFC 9457 Problem Details (`pkg/problem`), `gincommon.AbortWithProblem`, `gincommon.MetricsHandler`, `gincommon.NewSpanTracer` |
+| `platform-gincommon/v2` | v2.1.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics, RFC 9457 Problem Details (`pkg/problem`), `gincommon.AbortWithProblem`, `gincommon.MetricsHandler`, `gincommon.NewSpanTracer` |
 | `platform-pgcommon/v2` | v2.0.2 | pgx/v5 pool, migrations, structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
 | `platform-events/v2` | v2.1.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently |
 
@@ -283,7 +283,7 @@ P-6.
 
 ### Prerequisites
 
-- Go 1.26.9+ (must match `go.mod`)
+- Go 1.26.10+ (must match `go.mod`)
 - Docker (for Postgres + Valkey — `make docker-up`, and for the testcontainers-backed
   `test-postgres`/`test-e2e` tiers)
 - `GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/*` for the private `platform-*` modules
@@ -548,9 +548,11 @@ that same process, one per pod (replicas never double-claim, `FOR UPDATE SKIP LO
 make build   # bin/catalog-admin-config
 ```
 
-Two-stage `Dockerfile`: `golang:1.26.9-alpine` builder (base image pinned to a SHA digest), runtime
-is `gcr.io/distroless/static-debian12:nonroot` (no shell, non-root UID 65532) — only the one
-compiled binary is copied in. `EXPOSE 8081 9090`.
+Three-stage `Dockerfile`, every base image pinned to a SHA digest: a `golang:1.26.10-alpine`
+builder; a `debian:bookworm-slim` `certs` stage, whose patched CA bundle (ca-certificates
+deb12u2, DLA-4845-1) replaces distroless's until distroless ships it; and the
+`gcr.io/distroless/static-debian12:nonroot` runtime (no shell, non-root UID 65532), into which
+only the one compiled binary and that CA bundle are copied. `EXPOSE 8081 9090`.
 
 ### Helm chart
 

@@ -15,6 +15,22 @@ history (§ "Revision history").
 
 ### Changed
 
+- **Runtime CA bundle (DLA-4845-1)** — distroless static-debian12 (pinned digest already the latest
+  upstream) ships ca-certificates 20250419~deb12u1; deb12u2 removes the distrusted Comodo "AAA
+  Certificate Services" and "emSign ECC Root CA - G3" roots. A new digest-pinned
+  `debian:bookworm-slim` `certs` stage installs deb12u2 and its bundle replaces distroless's
+  `/etc/ssl/certs/ca-certificates.crt` (148 certs, both roots absent; the Alpine builder's bundle
+  still carries emSign). `.trivyignore` gains `DLA-4845-1 exp:2026-11-21`; remove both once
+  distroless ships deb12u2.
+
+- **`platform-gincommon/v2` v2.0.0 → v2.1.0** — additive release (RFC 9457 extension members);
+  no new dependencies and no code change, the new extension API is not adopted.
+
+- **Go toolchain 1.26.9 → 1.26.10** — fixes GO-2026-6809 (CVE-2026-111943, HIGH) in `crypto/x509`,
+  which failed the govulncheck CI step and Trivy's image scan. `go.mod` directive updated to
+  `go 1.26.10`; Dockerfile builder re-pinned to
+  `golang:1.26.10-alpine@sha256:9ce231b2…f7ca`. `govulncheck` reports 0 findings.
+
 - **RFC 9457 Problem Details adoption (complete)** — all HTTP error responses now carry
   `Content-Type: application/problem+json` and the standard `{type, title, status, detail,
   errorCode, traceId, timestamp}` envelope, served through `platform-gincommon/v2`'s

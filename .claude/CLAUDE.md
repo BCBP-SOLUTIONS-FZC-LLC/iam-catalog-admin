@@ -6,7 +6,7 @@ Service** (`iam-catalog-admin`), a Go microservice in the IAM subsystem.
 ## What This Repo Is
 
 `iam-catalog-admin` is a **private Go service** (module:
-`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.9) that is the authoritative system
+`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.10) that is the authoritative system
 of record for the platform's two **global, non-tenant-scoped** reference catalogs:
 
 - **`departments`** — the operator-managed list of departments a tenant may activate (10 seeded
@@ -288,13 +288,13 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.0.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.1.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.1.0
 )
 ```
 
-- `platform-gincommon/v2` v2.0.0 — HTTP middleware, logging, tracing (OTel OTLP),
+- `platform-gincommon/v2` v2.1.0 — HTTP middleware, logging, tracing (OTel OTLP),
   `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `InitTracingFromEnv`,
   `MetricsRegisterer`, `MetricsHandler`, `NewSpanTracer` (pgcommon pool tracer),
   `InjectTraceContext` (outbound HTTP). Owns RFC 9457 Problem Details (`pkg/problem`):
