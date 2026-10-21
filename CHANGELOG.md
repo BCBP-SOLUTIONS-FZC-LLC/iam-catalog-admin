@@ -13,6 +13,10 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — deploy: platform namespace names gateway / observability
+
+- Helm NetworkPolicy ingress selector `envoy-gateway-system` → `gateway` (Envoy Gateway data plane) and metrics-ingress selector `monitoring` → `observability` (Prometheus), matching the platform namespace list (AWS dev environment HLD). Staging/prod `commercialCallers.istio.existingCallerNamespaces` renamed the same way.
+
 ### Fixed — Helm SecurityPolicy merges with the Gateway policy (2026-10-22)
 
 - **Helm: the route SecurityPolicy now merges with the Gateway-level policy**

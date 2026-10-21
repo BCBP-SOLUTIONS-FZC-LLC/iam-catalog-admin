@@ -217,12 +217,12 @@ readinessProbe:
 networkPolicy:
   enabled: true
   ingressControllerNamespaceSelector:
-    kubernetes.io/metadata.name: envoy-gateway-system
+    kubernetes.io/metadata.name: gateway
   ingressControllerPodSelector: {}
   metricsIngress:
     enabled: true
     namespaceSelector:
-      kubernetes.io/metadata.name: monitoring
+      kubernetes.io/metadata.name: observability
     podSelector:
       app.kubernetes.io/name: prometheus
   # Pods allowed to call the API port from inside the cluster: the
@@ -286,7 +286,7 @@ commercialCallers:
     # so they retain their current access while the commercial rule is rule 2.
     # Populate from the NetworkPolicy's existing ingress namespaces:
     #   iam              — Core, Group Mapping, Audit Log (same namespace)
-    #   envoy-gateway-system — operator UI requests routed through the gateway
+    #   gateway          — operator UI requests routed through the gateway
     existingCallerNamespaces: []
 
 serviceMonitor:

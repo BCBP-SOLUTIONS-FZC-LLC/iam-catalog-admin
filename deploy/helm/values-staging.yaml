@@ -15,5 +15,5 @@ commercialCallers:
     # under Istio without requiring per-SA principal enumeration.
     existingCallerNamespaces:
       - iam                   # Core (CAT-I1/CAT-I2), Group Mapping (CAT-I1), Audit Log (CAT-I2)
-      - envoy-gateway-system  # Operator UI requests routed through the gateway
-      - monitoring            # Prometheus scrape (metrics port — belt-and-suspenders alongside the metrics NetworkPolicy rule)
+      - gateway               # Operator UI requests routed through the gateway
+      - observability         # Prometheus scrape (metrics port — belt-and-suspenders alongside the metrics NetworkPolicy rule)
