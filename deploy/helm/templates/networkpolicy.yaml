@@ -85,6 +85,22 @@ spec:
           protocol: TCP
     {{- end }}
 
+    {{- range .Values.planReaders }}
+    # Plan reader {{ .name }} — CAT-I2 only (values.yaml planReaders). As
+    # with commercial-system, the route restriction is enforced above L4:
+    # by the Istio AuthorizationPolicy where it is rendered.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .podSelector | nindent 14 }}
+      ports:
+        - port: {{ $.Values.service.port }}
+          protocol: TCP
+    {{- end }}
+
     {{- with .Values.networkPolicy.additionalIngressRules }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

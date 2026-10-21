@@ -11,6 +11,9 @@
           GET /api/v1/internal/plans (CAT-I2) only.
           Principal is <trustDomain>/ns/commercial/sa/commercial-entitlements
           matching the "commercial" namespace ServiceAccount.
+  Rule 3+: one per planReaders entry (callers outside IAM, e.g. the Workflow
+          Definition Service) → GET /api/v1/internal/plans (CAT-I2) only.
+          Principal is <trustDomain>/ns/<namespace>/sa/<serviceAccount>.
 
   The application layer (RequireInternalRole / requireInternalCaller) enforces
   the same constraints; this policy adds the mTLS identity layer on top.
@@ -47,4 +50,14 @@ spec:
         - operation:
             methods: ["GET"]
             paths: ["/api/v1/internal/plans"]
+    {{- range .Values.planReaders }}
+    - from:
+        - source:
+            principals:
+              - "{{ $.Values.commercialCallers.istio.trustDomain }}/ns/{{ .namespace }}/sa/{{ .serviceAccount }}"
+      to:
+        - operation:
+            methods: ["GET"]
+            paths: ["/api/v1/internal/plans"]
+    {{- end }}
 {{- end }}

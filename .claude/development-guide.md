@@ -121,7 +121,11 @@ highlights most relevant to day-to-day work:
   `docs/observability/runbooks.md` and run `.github/scripts/check-alert-runbooks.py --write`.
 - **New consumer of CAT-I1/CAT-I2:** add its pod labels to `networkPolicy.internalCallers` in
   `deploy/helm/values.yaml` (the API port is closed to every other pod), and have it call as
-  `x-user-id: iam-system` with the `iam-system` role.
+  `x-user-id: iam-system` with the `iam-system` role. A caller **outside IAM** that needs only
+  CAT-I2 goes in `planReaders` instead (namespace, pod labels, ServiceAccount): it gets a
+  NetworkPolicy rule plus, when the Istio AuthorizationPolicy renders, a rule limited to
+  `GET /api/v1/internal/plans` — the mesh is what confines it, since `iam-system` is admitted on
+  every internal route.
 - **Changing `DepartmentCatalogChanged` or adding an event:** edit `api/asyncapi.yaml` first.
   - Run `make extract-schemas` and commit the regenerated `internal/adapter/outbound/events/schemas/*.json`; CI's `extract --check` fails on drift.
   - For a new event, also add it to `schemaFiles` in `events/schemas.go` and `name_for` in `.github/scripts/stage-produced-event-schemas.sh`, and give it an HLD §9.4 catalogue entry (CAT-EVT-5).

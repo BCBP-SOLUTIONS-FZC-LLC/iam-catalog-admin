@@ -252,6 +252,25 @@ networkPolicy:
     namespaceSelector: {}
     podSelector: {}
 
+# Callers outside IAM admitted to the plan catalog read (CAT-I2) only.
+# Each entry adds a NetworkPolicy ingress rule on the API port (its
+# namespace + pod labels) and, when the Istio AuthorizationPolicy below is
+# rendered, a rule for its ServiceAccount limited to GET /api/v1/internal/plans.
+# They call as iam-system, which the application admits on every internal
+# route; NetworkPolicy cannot filter by route, so it is the mesh rule that
+# confines them to CAT-I2.
+planReaders:
+  # Workflow open question I3: the Definition Service reads the plan table
+  # (workflow_template_limit). Pod label and ServiceAccount are its chart's
+  # name (workflow-definition-service/deploy/helm). Namespace workflow-app:
+  # the platform namespace list (docs/HLD/aws-dev-environment-ap-south-1.md)
+  # and the Definition Service LLD §11.1.
+  - name: workflow-definition-service
+    namespace: workflow-app
+    podSelector:
+      app.kubernetes.io/name: workflow-definition-service
+    serviceAccount: workflow-definition-service
+
 # CD-19 — commercial-system (Entitlements) admitted to CAT-I2 only.
 # Set enabled: true in every environment once the commercial namespace exists.
 # Istio AuthorizationPolicy is created only when both enabled AND istio.enabled.

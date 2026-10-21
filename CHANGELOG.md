@@ -13,6 +13,15 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — CAT-I2 plan readers outside IAM (LLD v1.56)
+
+- Helm `planReaders`: callers outside IAM admitted to the plan catalog read (CAT-I2) only. Each
+  entry adds a NetworkPolicy rule (namespace + pod labels, API port) and, when the Istio
+  AuthorizationPolicy renders, a rule for its ServiceAccount limited to
+  `GET /api/v1/internal/plans`. Default entry: the Workflow Definition Service
+  (`workflow-app/workflow-definition-service`, per the platform namespace list), answering
+  Workflow open question I3 — the v1.53 NetworkPolicy lockdown had closed the API port to it.
+
 ### Merged — closed PR #16 revived onto `main` (LLD v1.55)
 
 The observability-standard / production-readiness branch (its LLD rows 1.45/1.46 renumbered
