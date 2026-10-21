@@ -16,7 +16,7 @@ commercialCallers:
     # requiring individual SA principal enumeration.
     existingCallerNamespaces:
       - iam                   # Core (CAT-I1/CAT-I2), Group Mapping (CAT-I1), Audit Log (CAT-I2)
-      - envoy-gateway-system  # Operator UI requests via Envoy Gateway data-plane
-      - monitoring            # Prometheus (scrapes /metrics on the separate metrics port;
+      - gateway               # Operator UI requests via Envoy Gateway data-plane
+      - observability         # Prometheus (scrapes /metrics on the separate metrics port;
                               # listed here as belt-and-suspenders; the metrics port has its
                               # own NetworkPolicy rule on the dedicated metricsPort)

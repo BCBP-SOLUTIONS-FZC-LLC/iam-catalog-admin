@@ -719,7 +719,7 @@ the 30s API and 10s metrics drains, + 5s buffer; no outbox to drain, unlike `iam
 writable temp dir would otherwise fail at the syscall. NetworkPolicy admits the API port from the ingress
 controller's namespace and the named callers in `networkPolicy.internalCallers` (org-membership,
 group-mapping, audit-log, delegation by `app.kubernetes.io/name` — not the whole namespace, since roles are
-trusted gateway headers), plus a `monitoring`-namespace `prometheus` scrape on the metrics port.
+trusted gateway headers), plus an `observability`-namespace `prometheus` scrape on the metrics port.
 Egress to another IAM service exists only for Audit Log (`networkPolicy.auditLogEgress`, port
 8080), rendered only when `env.AUDIT_LOG_BASE_URL` is set (the chart default, `http://iam-audit-log.iam.svc.cluster.local:8080`);
 Audit Log shares this namespace, so the peer has no `namespaceSelector` (same namespace only) and an empty `podSelector` until Audit Log's pod labels are published.
