@@ -19,7 +19,7 @@ history (§ "Revision history").
   entry adds a NetworkPolicy rule (namespace + pod labels, API port) and, when the Istio
   AuthorizationPolicy renders, a rule for its ServiceAccount limited to
   `GET /api/v1/internal/plans`. Default entry: the Workflow Definition Service
-  (`workflow/workflow-definition-service`; namespace to be confirmed by Workflow), answering
+  (`workflow-app/workflow-definition-service`, per the platform namespace list), answering
   Workflow open question I3 — the v1.53 NetworkPolicy lockdown had closed the API port to it.
 
 ### Merged — closed PR #16 revived onto `main` (LLD v1.55)

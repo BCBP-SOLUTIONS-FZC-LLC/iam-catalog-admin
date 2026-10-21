@@ -262,11 +262,11 @@ networkPolicy:
 planReaders:
   # Workflow open question I3: the Definition Service reads the plan table
   # (workflow_template_limit). Pod label and ServiceAccount are its chart's
-  # name (workflow-definition-service/deploy/helm); the namespace is
-  # wherever Workflow installs it — "workflow" per the Workflow team's
-  # convention, to be confirmed by them.
+  # name (workflow-definition-service/deploy/helm). Namespace workflow-app:
+  # the platform namespace list (docs/HLD/aws-dev-environment-ap-south-1.md)
+  # and the Definition Service LLD §11.1.
   - name: workflow-definition-service
-    namespace: workflow
+    namespace: workflow-app
     podSelector:
       app.kubernetes.io/name: workflow-definition-service
     serviceAccount: workflow-definition-service
