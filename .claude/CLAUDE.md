@@ -71,12 +71,15 @@ make vet             # go vet ./...
 make lint            # Alias for vet — no golangci-lint config yet
 make arch-lint       # go-arch-lint against .go-arch-lint.yml (same script CI runs)
 make validate-metrics # scripts/validate_metrics.py — metric names vs the observability standard
+make metrics-lint    # metricslint (real scrape, rule/dashboard refs, inventory drift) + alert runbook links
+make metrics-inventory # regenerate docs/observability/metric-registry.md
 make mod-verify      # go mod verify
 make vuln-check      # govulncheck ./internal/... ./pkg/...
 make test            # Unit tests only (no Docker required)
 make test-unit       # Unit tests only (no Docker required)
 make test-postgres   # Postgres-backed repository/migration tests (requires Docker, -tags=integration)
 make test-e2e        # Full-stack HTTP tests against real Postgres+Valkey (requires Docker, -tags=e2e)
+make test-e2e-binary # Real compiled binary vs the compose stack (make build + make docker-up, -tags=e2ebinary)
 make test-integration # Glue + SNS + SQS event tests against floci (requires Docker, -tags=integration)
 make test-ci         # unit + postgres + integration + e2e with merged coverage (used in CI; gate 98%)
 make schema-check    # schema-gov extract --check: embedded schema vs api/asyncapi.yaml (CI gate)
@@ -88,7 +91,7 @@ make run             # Run the server locally (go run; kills APP_PORT first)
 make build           # Compile to bin/catalog-admin-config
 make cover           # Merged coverage HTML report across unit+postgres+integration+e2e (requires Docker)
 make cover-func      # Merged coverage summary by function (terminal)
-make ci              # tidy + fmt-check + vet + lint + arch-lint + validate-metrics + test-ci + build
+make ci              # tidy + fmt-check + vet + lint + arch-lint + validate-metrics + metrics-lint + test-ci + build
 make swag            # Regenerate docs/swagger/ from handler annotations
 make swag-check      # Fail if Swagger regeneration would change docs/swagger/ (CI drift gate)
 make docker-up       # Start local Postgres (port 5535) + Valkey (port 6381) + Floci (port 4568)
@@ -102,6 +105,7 @@ To run a single test:
 go test ./test/unit/... -run TestDepartmentService_Patch -v
 go test ./test/postgres/... -tags=integration -run TestRoles_AppRoleHasNoBYPASSRLS -v
 go test ./test/e2e/... -tags=e2e -run TestDepartmentCreate -v
+go test ./test/e2ebinary/... -tags=e2ebinary -run TestBinary_GracefulShutdown -v   # after make build + make docker-up
 ```
 
 **Test package groups** (mirrors `iam-org-membership`'s tiered layout). `test/integration` is the
@@ -124,6 +128,9 @@ own `_test.go` files must be in the Makefile's `TEST_INTERNAL_PKGS`** (`cmd/...`
   `-tags=integration`.
 - `test/e2e/` — full-stack HTTP tests against real Postgres+Valkey, `-tags=e2e`. Same `test/dbseed`
   wrapper for direct-SQL assertions.
+- `test/e2ebinary/` — the real compiled binary (`make build`) over HTTP against the docker-compose stack (Postgres, Valkey, floci SNS/SQS/Glue) and a fake Audit Log, `-tags=e2ebinary` — the one tier that runs `main()`: readiness, metrics port and identity, a department write end to end (Glue-framed event on `catalog-orgm-q`, audit entry delivered), the `iam-system` refusal, startup failure on missing env, graceful shutdown. Not in `test-ci`'s coverage; CI runs it as the parallel `e2e-binary` job (iam-authz-enrichment's pattern). Each run creates and drops its own database and uses
+  Valkey DB 9; `E2E_PG_ADMIN_URL`/`E2E_VALKEY_URL`/`E2E_AWS_ENDPOINT_URL`/`E2E_BINARY_PATH`
+  override the compose defaults.
 
 Audit coverage: `test/unit/audit_delivery_service_test.go` (DrainOnce outcomes),
 `test/postgres/audit_test.go` (same-transaction enqueue and rollback, drain lifecycle, claim lease then retry backoff),
@@ -137,10 +144,10 @@ into separate `.coverage/{unit,postgres,integration,e2e}.out` profiles, then `sc
 them (max-count strategy) into `coverage.out` — a Postgres-only file only shows real coverage once
 `test/postgres`'s profile is merged with `test/unit`'s. CI's coverage gate is **≥ 98%** (this
 service's own established baseline — a much smaller surface than `iam-user-profile`'s 95%, with no
-outbox/RLS machinery to leave deliberately uncovered). Currently at **98.5%** (`make ci`,
-2026-09-25, LLD v1.52). The audit-delivery code is fully covered; the remainder is in the Glue/SNS
-event adapters and a few service `With*` setters — see CHANGELOG.md's `[Unreleased]` section for
-what's landed since the gate was set.
+outbox/RLS machinery to leave deliberately uncovered). Currently at **99.1%** (`make test-ci`,
+2026-10-22, LLD v1.55). `cmd/` is outside the gate; its helpers are tested (`main_test.go`,
+`main_codec_test.go` drives `buildEventCodec` against a fake Glue endpoint), only `main()` itself
+is not. On a loaded machine the e2e tier can approach its 10-minute timeout; run it alone if so.
 
 **Testcontainers note:** Postgres integration tests spin up a real container via
 `testcontainers-go`; set `TESTCONTAINERS_RYUK_DISABLED=true` in CI to skip the reaper sidecar.
@@ -168,11 +175,13 @@ iam-catalog-admin/
 │       ├── audit_delivery.go          # startAuditDelivery/runAuditDelivery — the AL-5 drainer goroutine
 │       ├── audit_delivery_test.go     # drain loop, re-drain, backlog-when-disabled, env parsing
 │       ├── main_test.go               # TestValidatePostgresConfig_*, TestValidateRequiredEnv_*
+│       ├── main_codec_test.go         # buildEventCodec vs a fake Glue endpoint, envOr, pingerFunc
+│       ├── main_metrics_test.go       # TestMain: production metrics identity + catmetrics.Register
 │       └── swagger_info.go            # swaggo @title/@version metadata
 ├── internal/
 │   ├── core/
 │   │   ├── domain/                    # entities, value objects, domain errors (no external deps)
-│   │   │   ├── department.go          # Department — global operator catalog row (LLD §5.1)
+│   │   │   ├── department.go          # Department (LLD §5.1); ValidateDepartmentCode, NormalizeDisplayName
 │   │   │   ├── plan.go                # TenantPlan/BrandingLevel enums, Plan, PlanPatch (LLD §5.2)
 │   │   │   ├── audit.go               # AL-5 AuditEntry, AuditKey (uuidv5), before/after diff builders
 │   │   │   └── errors.go              # sentinel errors, DomainError, NewError, WithDetails
@@ -186,6 +195,7 @@ iam-catalog-admin/
 │   │   └── service/                   # use cases
 │   │       ├── department_service.go  # CAT-1/2/3/6/7 + CAT-I1's listing half; cat:departments cache
 │   │       ├── plan_service.go        # CAT-4/5 + CAT-I2's listing half; cat:plans cache
+│   │       ├── cache_invalidation.go  # invalidateCatalogKey — delayed double delete of cat:* keys
 │   │       └── audit_delivery_service.go # DrainOnce/Backlog — pending_audit_entries → AL-5
 │   └── adapter/
 │       ├── inbound/
@@ -206,7 +216,7 @@ iam-catalog-admin/
 │           ├── postgres/              # repository impls + migrations/
 │           │   ├── department_repository.go
 │           │   ├── plan_repository.go
-│           │   ├── db.go              # DSNFromEnv, ApplyStatementTimeout, MigrationDSNFromEnv, withPool, wrapConnErr
+│           │   ├── db.go              # MigrationDSNFromEnv, withPool, wrapConnErr
 │           │   ├── logger.go          # NewDomainLogger — bridges pgcommon's slow-query logger
 │           │   ├── migrate.go         # RunMigrations (embed.FS, bypasses PgBouncer)
 │           │   ├── pending_audit_entry_repository.go # enqueueAuditFromTx + drain side (ClaimDue/Mark*)
@@ -214,8 +224,8 @@ iam-catalog-admin/
 │           │                          #   000003_plans_audit_query_window_days
 │           ├── valkey/                # cache impl (go-redis/v9)
 │           │   └── cache.go           # DepartmentsKey/PlansKey constants, hit/miss metrics
-│           ├── metrics/               # custom Prometheus counters/histogram/gauges (iam_catalog_admin_*;
-│           │                          #   deprecated catalog_admin_* twins emitted in parallel)
+│           ├── metrics/               # iam_catalog_admin_* counters/histogram/gauges via gincommon's
+│           │                          #   Tier 3 constructors; nil-safe helpers; standard_test.go = scrape
 │           │   └── metrics.go
 │           ├── auditlog/              # AL-5 client — Audit Log direct-write ingest (CAT-D14)
 │           │   └── client.go          # 201/200 ok; 429/5xx transient; other 4xx ErrAuditEntryRejected
@@ -243,12 +253,15 @@ iam-catalog-admin/
 │                                       #   (middleware.go); neither can import the other directly
 ├── docs/
 │   ├── swagger/                       # generated by `make swag` — checked in to repo
+│   ├── observability/                 # Observability Standard: README (identity/tiers/CI/SLOs),
+│   │                                  #   metric-registry.md (generated, CI drift-checked),
+│   │                                  #   migration.md (renamed metrics), runbooks.md (every alert)
 │   ├── architecture/
 │   │   ├── README.md                  # index of mermaid diagrams
 │   │   └── mermaid/                   # layer-model, package-dependencies, request-flow, write-flow,
 │   │                                  #   cache-strategy (.mmd; inlined in ARCHITECTURE.md)
 │   └── lld/
-│       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.52)
+│       └── iam-lld-catalog-admin-config-service.md  # the authoritative LLD (currently v1.55)
 ├── api/
 │   ├── asyncapi.yaml                  # DepartmentCatalogChanged + PlanCatalogChanged event contracts
 │   └── embed.go                       # embeds asyncapi.yaml; served at GET /asyncapi.yaml (raw YAML)
@@ -258,7 +271,9 @@ iam-catalog-admin/
 │   │                                  #   catalog-orgm-q / catalog-groupmap-q SQS queues + DLQs
 │   ├── merge_coverage.py              # merges per-suite coverage profiles for the CI gate
 │   ├── patch-swagger-extensions.py    # post-processes docs/swagger during `make swag`
-│   └── validate_metrics.py            # `make validate-metrics` — metric naming check
+│   └── validate_metrics.py            # `make validate-metrics` — metric naming + gincommon-constructor check
+│                                      #   (.github/scripts/ adds metricslint.sh, metrics-inventory.py,
+│                                      #   check-alert-runbooks.py — `make metrics-lint`)
 ├── deploy/
 │   ├── helm/                          # Helm chart + values.yaml (2 replicas, no reconciler CronJob)
 │   ├── messaging/                     # SNS/SQS infra reference (Gap-12)
@@ -295,9 +310,9 @@ require (
 ```
 
 - `platform-gincommon/v2` v2.1.0 — HTTP middleware, logging, tracing (OTel OTLP),
-  `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `InitTracingFromEnv`,
+  `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `InitTracingWithConfig`,
   `MetricsRegisterer`, `MetricsHandler`, `NewSpanTracer` (pgcommon pool tracer),
-  `InjectTraceContext` (outbound HTTP). Owns RFC 9457 Problem Details (`pkg/problem`):
+  `InjectTraceContext` (outbound HTTP), `NewSharedHistogramVec` (registry-owned Tier 1 collectors), `Config.RequestTimeout`. Owns RFC 9457 Problem Details (`pkg/problem`):
   `gincommon.AbortWithProblem`, `ClassifyError`, `ShouldBindJSON`, `BindingError`.
   `Config.Domain` and `Config.Environment` are required fields.
 - `platform-pgcommon/v2` v2.0.2 — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`, migrations
@@ -351,39 +366,58 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   60s rather than silently discarding the error (fixed — see CHANGELOG `[Unreleased]`). Metrics
   served on a **separate port** (`METRICS_PORT`, default 9090) from the API port (`APP_PORT`,
   default 8081) so NetworkPolicy can grant scrape access without also granting API access.
-  Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingFromEnv()`
-  always, `ObservabilityMiddlewares` primed before `catmetrics.Register` /
-  `pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), gincommon.MetricsRegisterer())`, `pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)`.
-  EventNotifier wiring: `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set — two publishers,
-  one per `EventType` attribute (`DepartmentCatalogChanged` / `PlanCatalogChanged`), both backed by
-  `platform-events/v2 NewSNSPublisher` via `eventsadapter.NewGlueCodecFromEnv` (AWS region/endpoint
-  from `plateventsconfig.LoadSNS()`); else `NoopEventNotifier`; init failures fall back to noop.
-  `events.InitMetrics(MetricsIdentity{Domain, Service}, registerer)` replaces the removed
-  `InitWithRegisterer`. Shutdown order: HTTP `Shutdown` (30 s) → metrics server `Shutdown` (10 s) →
-  `cancelBackground` (stops the audit drainer) → `shutdownTracing` → `gincommon.Shutdown`.
+  Observability matches `iam-org-membership`/`iam-realm-provisioner`: `gincommon.InitTracingWithConfig`
+  always (same identity as metrics), `ObservabilityMiddlewares` (with `Domain: "iam"`, else `OBSERVABILITY_DOMAIN`) primed
+  before `catmetrics.Register` / `pgmetrics.InitWithIdentity` / `events.InitMetrics` (all
+  before `pgcommon.NewPool`, identity from `gincommon.MetricsConstLabels()`), `pgCfg.Tracer = gincommon.NewSpanTracer`, `/metrics` via `gincommon.MetricsHandler()`,
+  `Config.RequestTimeout` = `httpadapter.DefaultRequestTimeout` (30 s). EventNotifier wiring:
+  `SNSEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is set — two publishers, one per `EventType`
+  attribute (`DepartmentCatalogChanged` / `PlanCatalogChanged`), both `platform-events/v2
+  NewSNSPublisher` with the service logger, codec from `eventsadapter.NewGlueCodecFromEnv` (AWS
+  region/endpoint from `plateventsconfig.LoadSNS()` — `AWS_ENDPOINT_URL` routes to Floci in local dev);
+  else `NoopEventNotifier`; init failures fall back to noop with a warning log. Shutdown order: `SHUTDOWN_DELAY` (5 s, keep serving while the endpoint removal propagates) → HTTP `Shutdown` (30 s) → metrics server `Shutdown` (10 s) →
+  `cancelBackground` (stops the audit drainer; an interrupted delivery is retried later under the
+  same idempotency key) → `shutdownTracing` → `gincommon.Shutdown` — no outbox/SQS-consumer drain
+  step (no event outbox, no in-process SQS consumer; SNS publish completes inside the HTTP request).
+- **`deploy/helm/templates/networkpolicy.yaml`** — the API port admits only the gateway namespace,
+  `networkPolicy.internalCallers` (org-membership, group-mapping, audit-log, delegation by
+  `app.kubernetes.io/name`) and, when `commercialCallers.enabled`, Entitlements; roles are trusted
+  gateway headers, so a namespace-wide rule would let any pod act as `platform_operator`. A new
+  in-cluster caller must be added there.
 - **`internal/adapter/inbound/http/router.go`** — single source of truth for every route,
   method, and middleware (`NewRouter`); both `main.go` and `test/e2e`'s harness call this same
   function, so route drift between them is structurally impossible. Disables
   `RedirectTrailingSlash` (an empty `:code`/`:id` path segment must 404, not silently redirect to
   the parent list route). Overrides Gin's default empty-body 405 with the standard JSON error
   envelope. 1 MB body cap enforced twice: `Content-Length` pre-check (immediate 413) +
-  `http.MaxBytesReader` (catches chunked requests with no declared length).
+  `http.MaxBytesReader` (catches chunked requests with no declared length). The 30 s request
+  deadline is `GinConfig.RequestTimeout` (defaulted to `DefaultRequestTimeout`), so gincommon runs
+  `TimeoutMiddleware` innermost in `ObservabilityMiddlewares` and metrics/logs/spans record the
+  same 503 the client gets (it used to be an outer `r.Use`, which recorded 200).
 - **`internal/core/domain/errors.go`** — sentinel errors (`ErrValidation`, `ErrDepartmentNotFound`,
   `ErrOptimisticLockConflict`, `ErrFieldImmutable`, `ErrSystemNameImmutable`,
   `ErrSystemDepartmentCannotBeRetired`, `ErrMethodNotAllowed`, `ErrNoMutableField`,
   `ErrInvalidFeatureValue`, `ErrDBUnavailable`, `ErrDependencyUnavailable`, …), `DomainError`,
   `NewError`, `WithDetails` — mirrors `iam-org-membership`'s pattern, trimmed to this service's
   two-aggregate error catalogue.
+- **`internal/core/service/cache_invalidation.go`** — `invalidateCatalogKey`: deletes a `cat:*` key
+  right after a write and again `cacheRedeleteDelay` (2 s) later, on a context detached from the
+  request, logging failures — so a read racing the write cannot re-cache the old catalog for the TTL.
 - **`internal/core/service/department_service.go`** — `List` serves both CAT-6 (public,
   `active_only` filtering applied **in-memory after** the cache read) and CAT-I1 (internal bulk,
-  `activeOnly=false`) off the **same** `cat:departments` cache entry. `Patch` validates
+  `activeOnly=false`) off the **same** `cat:departments` cache entry. `Create`/`Patch` validate `code` (`domain.ValidateDepartmentCode`,
+  `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) and trim/limit `name` (`domain.NormalizeDisplayName`, ≤ 200
+  chars, no control characters). `Patch` validates
   `record_version >= 1` (zero → `400 validation_error`). CHECK violation translation
   (`chk_system_department_active` → `system_department_cannot_be_retired`,
   `chk_system_department_name_immutable` → `system_name_immutable`) now lives in
   `department_repository.go`'s `deptUpdateFromTx` (not the service layer — `pgcommon` must not be
   imported in `core/`). `notify()` publishes `DepartmentCatalogChanged` with the correct
   `change_type`: `created` (CAT-1), `renamed` (CAT-2 name-only), `retired` (CAT-2 `is_active=false`),
-  `reactivated` (CAT-2 `is_active=true`). Publish errors are logged via `s.logger`.
+  `reactivated` (CAT-2 `is_active=true`) — detached from request cancellation, bounded by
+  `eventPublishTimeout` (3 s) and logged on failure (`PlanService.notify` does the same for
+  `PlanCatalogChanged`). `cat:*` invalidation is `invalidateCatalogKey` (`cache_invalidation.go`):
+  delete now and again 2 s later (delayed double delete), each failure logged.
   `DeleteBlocked` unconditionally returns `405 method_not_allowed` (CAT-3). `WithLogger(port.Logger)`
   injects the service-layer logger for WARN-level cache `Set` and notify-failure surfacing.
 - **`internal/core/service/plan_service.go`** — `Patch` validates `record_version >= 1` (zero →
@@ -409,13 +443,19 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   identity parsing — no RLS GUC to bridge, unlike `iam-org-membership`'s `GUCBridgeMiddleware`);
   `RequireOperatorRole`/`RequireSystemRole`/`RequireInternalRole` (route-group gates, each
   re-checked in-handler too via `requireOperator`/`requireSystem`/`requireInternalCaller` —
-  defense-in-depth). All middleware errors use `gincommon.AbortWithProblem` with typed
+  defense-in-depth; both operator gates also reject the `iam-system` and `commercial-system`
+  service identities, which are for CAT-I1/CAT-I2 only, so no write is audited without a human
+  actor). All middleware errors use `gincommon.AbortWithProblem` with typed
   `*problem.Error` values. `NormalizeAuthErrors` was removed — `ObservabilityMiddlewares`' global
   error handler renders 401s natively as `application/problem+json`.
 - **`internal/adapter/inbound/http/errors.go`** — `domainToProblem` maps every `*domain.DomainError`
   sentinel and infrastructure error (raw `*pgconn.PgError`, `*http.MaxBytesError`) to a typed
-  `*problem.Error` from `platform-gincommon/v2/pkg/problem`. Domain-specific problem types are
-  registered once at startup via `problem.MustType`. All trace IDs come only through `gincommon`.
+  `*problem.Error` from `platform-gincommon/v2/pkg/problem`; a field-level `VALIDATION_ERROR` names
+  its field in `validationErrors`. Domain-specific problem types are
+  registered once at startup via `problem.MustType`. Handlers fail through `abortWithError`, which
+  first calls `leaveToRequestContext`: an expired request deadline aborts without writing so
+  gincommon writes its `503 REQUEST_TIMEOUT` (and counts `platform_http_request_timeouts_total`);
+  a client disconnect records 499. All trace IDs come only through `gincommon`.
   Direct OTel usage is limited to `go.opentelemetry.io/otel/codes` (span status enum) in
   `internal/adapter/outbound/auditlog/client.go`; the Tracer is created via
   `gincommon.NewTracer("iam-catalog-admin/auditlog")` (a package-level var) to record one client
@@ -426,17 +466,14 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   seam here (unlike `iam-user-profile`). Each write changes one business row; the CAT-1/2/5 writes
   also `FOR UPDATE`-lock the pre-image and `enqueueAuditFromTx` their AL-5 entry, all inside that
   same repository call's transaction (CAT-FAIL-3 as amended by CAT-D14). `wrapConnErr` remaps SQLSTATE class
-  `08`/`53`/`57`/`58` to `ErrDBUnavailable` via `pgcommon.IsConnectionException`/
-  `IsInsufficientResources`/`IsPgError` (plus `pgstate.IsOperatorOrSystemError` for 57/58);
+  `08`/`53`/`57`/`58` and `55P03` (lock timeout) to `ErrDBUnavailable` via
+  `pgstate.IsUnavailable` (pgcommon v2's structured SQLSTATE helpers, shared with `errors.go`);
   other PgErrors, `DomainError`, `pgx.ErrNoRows`, and context cancellations pass through.
-  Generic transport errors become `ErrDependencyUnavailable`. `DSNFromEnv` is `main.go`'s
-  single call site for resolving the app DSN — it skips `ApplyStatementTimeout`'s append when
-  `DATABASE_URL` is set, since `pgcommon.ConfigFromEnv` returns that value verbatim and it may
-  have no `?` query string to safely append onto (fixed — a real bug where the append was
-  previously unconditional; see CHANGELOG `[Unreleased]`), matching the identically-named
-  helper in `iam-org-membership`/`iam-realm-provisioner`. `MigrationDSNFromEnv()` takes no
-  `appDSN` argument: timeout is applied to `MIGRATION_DATABASE_URL` itself, otherwise it
-  falls back to `DSNFromEnv()`.
+  Generic transport errors become `ErrDependencyUnavailable`. The app DSN is
+  `pgcommon.ConfigFromEnv`'s own; `PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT` are applied by pgcommon
+  with `SET LOCAL` per transaction, never put in a DSN (the old `DSNFromEnv`/`ApplyStatementTimeout`
+  helpers were removed, as in `iam-org-membership`). `MigrationDSNFromEnv()` is
+  `pgcommon.MigrationDSNFromEnv()`: `MIGRATION_DATABASE_URL` verbatim, else the app DSN.
 - **`internal/adapter/outbound/postgres/migrate.go`** — `RunMigrations` uses the **direct**
   (non-PgBouncer) DSN via `MigrationDSNFromEnv`, because `pg_advisory_lock` is session-scoped and
   breaks under transaction pooling.
@@ -446,13 +483,20 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   down. Tight default timeouts (50 ms read/write, 100 ms dial) so a slow Valkey degrades to a fast
   miss rather than stalling the request.
 - **`internal/adapter/outbound/metrics/metrics.go`** — `iam_catalog_admin_*` business metrics,
-  registered onto `gincommon.MetricsRegisterer()` with `MetricsConstLabels()` + `{domain,
-  environment}`; deprecated `catalog_admin_*` twins (original `{service, version}` labels) are
-  emitted in parallel for the sunset window. Includes the audit metrics
-  `iam_catalog_admin_audit_delivery_total{outcome}`, `iam_catalog_admin_pending_audit_entries{status}`
-  and `iam_catalog_admin_audit_delivery_enabled` (no deprecated twins). `Register` is idempotent via
-  `sync.Once` — needed because `test/e2e` builds a fresh `RouterConfig` per test via the same
-  composition-root call path.
+  built with gincommon's Tier 3 constructors (`NewCounterVec`/`NewGaugeVec`/`NewGauge`/
+  `NewHistogramVec`, as in `iam-org-membership`), which inject `MetricsConstLabels()` (`{domain,
+  service, environment}`) and reject a bad name/suffix/label at startup; any `prometheus.New*` fails
+  `validate_metrics.py`. The collectors are nil until `Register`, which is a no-op until
+  `ObservabilityMiddlewares` has set the identity; call sites use nil-safe helpers (`IncCacheHit`,
+  `IncWrite`, `IncOptimisticLockConflict`, `ObserveRequest`, `AddAuditDelivery`,
+  `SetPendingAuditEntries`, `SetAuditDeliveryEnabled`). Test binaries that read metric values set
+  the production identity (`service="iam-catalog-admin"`) in `TestMain` first. Includes the audit
+  metrics `iam_catalog_admin_audit_delivery_total{outcome}` (`success`/`failure`/`error`),
+  `iam_catalog_admin_pending_audit_entries{status}` and `iam_catalog_admin_audit_delivery_enabled`.
+  `Register` is idempotent (first successful call wins) — needed because `test/e2e` builds a fresh
+  `RouterConfig` per test via the same composition-root call path. Every alert's `runbook`
+  annotation points at its entry in `docs/observability/runbooks.md`
+  (`.github/scripts/check-alert-runbooks.py`, in `make metrics-lint`).
 - **`internal/adapter/outbound/events/sns_notifier.go`** — `SNSEventNotifier` publishes a
   `DepartmentCatalogChanged` platform-events envelope to `iam-catalog-events` after every
   successful CAT-1/CAT-2 write. Uses `platform-events.Publisher` (`events.NewSNSPublisher`
@@ -483,7 +527,7 @@ dependency, which is how Clean Architecture is *supposed* to work there — impo
   dependency exists at runtime; writes succeed and consumers propagate via TTL only.
 - **`pkg/requestctx/context.go`** — `RequestContext{UserID, TenantID, Roles, ClientIP, UserAgent}`,
   `HasRole`, `IsOperator()` (`platform_operator` role), `IsSystem()` (`iam-system` role).
-- **`docs/lld/iam-lld-catalog-admin-config-service.md`** — the authoritative LLD (currently v1.52).
+- **`docs/lld/iam-lld-catalog-admin-config-service.md`** — the authoritative LLD (currently v1.55).
   Read this before making any contract-level change; it carries a decision register (CAT-D1
   through CAT-D15, §16) and a full error taxonomy (§17) that must stay in sync with the code.
 

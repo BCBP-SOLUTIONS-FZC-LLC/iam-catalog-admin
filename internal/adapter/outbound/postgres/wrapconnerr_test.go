@@ -25,7 +25,7 @@ func TestWrapConnErr_DomainErrorPassesThroughUnchanged(t *testing.T) {
 // to domain.ErrDBUnavailable. Other PgErrors (e.g. 23505 unique_violation)
 // still pass through so the service layer can classify them.
 func TestWrapConnErr_AvailabilitySQLStateMapsToDBUnavailable(t *testing.T) {
-	for _, code := range []string{"08006", "53300", "57P01", "58030"} {
+	for _, code := range []string{"08006", "53300", "57014", "57P01", "58030", "55P03"} {
 		t.Run(code, func(t *testing.T) {
 			pgErr := &pgconn.PgError{Code: code}
 			got := wrapConnErr(pgErr)
@@ -59,4 +59,16 @@ func TestWrapConnErr_GenericErrorBecomesDependencyUnavailable(t *testing.T) {
 	err := wrapConnErr(errors.New("connection refused"))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, domain.ErrDependencyUnavailable)
+}
+
+// A data exception (SQLSTATE class 22, e.g. 22021 a NUL byte in text, 22001
+// value too long) is bad input, mapped to a validation error (400), not an
+// unhandled PgError (500).
+func TestWrapConnErr_DataExceptionMapsToValidation(t *testing.T) {
+	for _, code := range []string{"22021", "22001", "22003", "22P02"} {
+		t.Run(code, func(t *testing.T) {
+			got := wrapConnErr(&pgconn.PgError{Code: code})
+			assert.ErrorIs(t, got, domain.ErrValidation)
+		})
+	}
 }

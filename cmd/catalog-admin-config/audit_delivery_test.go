@@ -126,13 +126,13 @@ func TestRunAuditDelivery_FullBatchDrainsAgainAndMetricsRecorded(t *testing.T) {
 		errs:    []error{nil, nil},
 		cancel:  cancel,
 	}
-	before := testutil.ToFloat64(catmetrics.AuditDeliveryTotal.WithLabelValues("delivered"))
+	before := testutil.ToFloat64(catmetrics.AuditDeliveryTotal.WithLabelValues(catmetrics.AuditOutcomeDelivered))
 	runAuditDelivery(ctx, d, time.Millisecond, 2, &recLogger{})
 
 	if d.calls < 3 {
 		t.Fatalf("expected the loop to run until the script was exhausted, got %d calls", d.calls)
 	}
-	if got := testutil.ToFloat64(catmetrics.AuditDeliveryTotal.WithLabelValues("delivered")) - before; got != 1 {
+	if got := testutil.ToFloat64(catmetrics.AuditDeliveryTotal.WithLabelValues(catmetrics.AuditOutcomeDelivered)) - before; got != 1 {
 		t.Fatalf("delivered counter rose by %v, want 1", got)
 	}
 	if d.backlogs == 0 {

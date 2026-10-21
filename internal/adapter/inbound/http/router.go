@@ -40,7 +40,7 @@ type Pinger interface {
 }
 
 // DocsConfig controls whether — and how — the interactive Swagger UI is
-// exposed. Outside production it's always on; in production it's opt-in
+// exposed. Outside prod (APP_ENV=prod) it's always on; in prod it's opt-in
 // via Enabled and, if AuthToken is set, gated behind a bearer token so the
 // API surface isn't exposed to the open internet by default. Mirrors
 // iam-org-membership's DocsConfig exactly (minus the AsyncAPI surface,
@@ -52,7 +52,7 @@ type DocsConfig struct {
 }
 
 func (d DocsConfig) active() bool {
-	return d.Environment != "production" || d.Enabled
+	return d.Environment != "prod" || d.Enabled
 }
 
 // RouterConfig bundles every dependency NewRouter needs: the already-built
@@ -72,6 +72,10 @@ type RouterConfig struct {
 	Cache        Pinger
 	AsyncAPISpec []byte
 }
+
+// DefaultRequestTimeout is the per-request deadline when RouterConfig's
+// GinConfig leaves RequestTimeout unset.
+const DefaultRequestTimeout = 30 * time.Second
 
 // Router owns the Gin engine for this service.
 type Router struct {
@@ -119,14 +123,20 @@ func NewRouter(cfg RouterConfig) *Router {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		c.Next()
 	})
-	// Panic recovery, request-ID, tracing, correlation, metrics, logging.
-	// The 30 s request timeout is applied by ObservabilityMiddlewares as its
-	// innermost handler (via Config.RequestTimeout) so metrics and the access
-	// log record the same 503 the client gets on a timeout.
+	// Panic recovery, request-ID, tracing, correlation, metrics, logging —
+	// and, innermost, the request deadline (GinConfig.RequestTimeout,
+	// defaulted to DefaultRequestTimeout). Inside observability, a timeout is
+	// recorded as the 503 the client gets; registered outside it (the old
+	// r.Use(TimeoutMiddleware) first), metrics and logs recorded 200.
 	// ObservabilityMiddlewares' global error handler renders *problem.Error
 	// values (written via gincommon.AbortWithProblem or c.Error) as
 	// application/problem+json — no NormalizeAuthErrors adapter needed.
-	r.Use(gincommon.ObservabilityMiddlewares(cfg.GinConfig)...)
+	// Matches iam-org-membership's router.
+	ginCfg := cfg.GinConfig
+	if ginCfg.RequestTimeout <= 0 {
+		ginCfg.RequestTimeout = DefaultRequestTimeout
+	}
+	r.Use(gincommon.ObservabilityMiddlewares(ginCfg)...)
 
 	registerInfraRoutes(r, cfg)
 	registerAPIRoutes(r, cfg)
@@ -206,7 +216,7 @@ func registerDocsRoutes(r *gin.Engine, cfg RouterConfig) {
 	}
 
 	var authMiddleware gin.HandlerFunc = func(c *gin.Context) { c.Next() }
-	if cfg.Docs.Environment == "production" {
+	if cfg.Docs.Environment == "prod" {
 		if cfg.Docs.AuthToken != "" {
 			wantAuth := []byte("Bearer " + cfg.Docs.AuthToken)
 			authMiddleware = func(c *gin.Context) {
@@ -247,8 +257,9 @@ func registerDocsRoutes(r *gin.Engine, cfg RouterConfig) {
 // iam_catalog_admin_requests_total{route,status} and
 // iam_catalog_admin_request_duration_seconds{route} (a Histogram, CAT-D13) for every request
 // through the /api/v1 group — this service's own business-level rollup,
-// distinct from (and in addition to) gincommon's generic http_requests_total/
-// http_request_duration_seconds (method/status_class/error_class labels,
+// distinct from (and in addition to) gincommon's generic Tier 1
+// platform_http_requests_total/platform_http_request_duration_seconds
+// (method/status_class/error_class labels,
 // le buckets, shared across the fleet). c.FullPath() is the matched route
 // template (e.g. "/api/v1/departments/:id"), not the raw request path, so
 // cardinality stays bounded regardless of how many distinct UUIDs are requested.
@@ -261,10 +272,7 @@ func requestMetricsMiddleware() gin.HandlerFunc {
 			route = c.Request.URL.Path
 		}
 		status := strconv.Itoa(c.Writer.Status())
-		catmetrics.RequestsTotal.WithLabelValues(route, status).Inc()
-		catmetrics.RequestDuration.WithLabelValues(route).Observe(time.Since(start).Seconds())
-		catmetrics.DeprecatedRequestsTotal.WithLabelValues(route, status).Inc()
-		catmetrics.DeprecatedRequestDuration.WithLabelValues(route).Observe(time.Since(start).Seconds())
+		catmetrics.ObserveRequest(route, status, time.Since(start).Seconds())
 	}
 }
 

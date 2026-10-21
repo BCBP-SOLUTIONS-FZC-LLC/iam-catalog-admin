@@ -43,13 +43,13 @@ func TestValidateRequiredEnv_MissingValkeyURL(t *testing.T) {
 func TestValidateRequiredEnv_ProdRequiresRedissURL(t *testing.T) {
 	t.Setenv("VALKEY_URL", "redis://localhost:6379")
 	t.Setenv("DATABASE_URL", "postgres://localhost/catalog_admin")
-	mustPanic(t, func() { validateRequiredEnv("production") })
+	mustPanic(t, func() { validateRequiredEnv("prod") })
 }
 
 func TestValidateRequiredEnv_ProdAcceptsRedissURL(t *testing.T) {
 	t.Setenv("VALKEY_URL", "rediss://localhost:6379")
 	t.Setenv("DATABASE_URL", "postgres://localhost/catalog_admin?sslmode=require")
-	mustNotPanic(t, func() { validateRequiredEnv("production") })
+	mustNotPanic(t, func() { validateRequiredEnv("prod") })
 }
 
 func TestValidateRequiredEnv_BouncerModeRequiresMigrationDSN(t *testing.T) {
@@ -86,7 +86,7 @@ func TestValidatePostgresConfig_DevIgnoresInsecureSSLModeWarning(t *testing.T) {
 // that warning to a hard failure in production/staging.
 func TestValidatePostgresConfig_ProdRejectsInsecureSSLModeWarning(t *testing.T) {
 	warnings := []pgcommon.ConfigWarning{{Key: "PG_SSLMODE", Reason: "sslmode=disable can negotiate plaintext connections"}}
-	mustPanic(t, func() { validatePostgresConfig("production", "postgres://x", warnings) })
+	mustPanic(t, func() { validatePostgresConfig("prod", "postgres://x", warnings) })
 }
 
 func TestValidatePostgresConfig_ProdRejectsInsecureDatabaseURLWarning(t *testing.T) {
@@ -95,12 +95,12 @@ func TestValidatePostgresConfig_ProdRejectsInsecureDatabaseURLWarning(t *testing
 }
 
 func TestValidatePostgresConfig_ProdAcceptsNoWarnings(t *testing.T) {
-	mustNotPanic(t, func() { validatePostgresConfig("production", "postgres://x?sslmode=require", nil) })
+	mustNotPanic(t, func() { validatePostgresConfig("prod", "postgres://x?sslmode=require", nil) })
 }
 
 func TestValidatePostgresConfig_ProdIgnoresUnrelatedWarnings(t *testing.T) {
 	warnings := []pgcommon.ConfigWarning{{Key: "PG_MAX_CONNS", Reason: "invalid integer \"abc\", using default 10"}}
-	mustNotPanic(t, func() { validatePostgresConfig("production", "postgres://x", warnings) })
+	mustNotPanic(t, func() { validatePostgresConfig("prod", "postgres://x", warnings) })
 }
 
 // Outside dev, an enabled notifier without a Glue registry would publish
@@ -109,26 +109,26 @@ func TestValidateRequiredEnv_TopicWithoutGlueRegistry(t *testing.T) {
 	t.Setenv("VALKEY_URL", "rediss://localhost:6379")
 	t.Setenv("CATALOG_SNS_TOPIC_ARN", "arn:aws:sns:ap-south-1:000000000000:iam-catalog-events")
 	t.Setenv("GLUE_REGISTRY_NAME", "")
-	for _, env := range []string{"prod", "production", "staging"} {
+	for _, env := range []string{"prod", "staging"} {
 		mustPanic(t, func() { validateRequiredEnv(env) })
 	}
 	mustNotPanic(t, func() { validateRequiredEnv("dev") })
 
 	t.Setenv("GLUE_REGISTRY_NAME", "iam-catalog-events")
-	mustNotPanic(t, func() { validateRequiredEnv("production") })
+	mustNotPanic(t, func() { validateRequiredEnv("prod") })
 
 	t.Setenv("CATALOG_SNS_TOPIC_ARN", "")
 	t.Setenv("GLUE_REGISTRY_NAME", "")
-	mustNotPanic(t, func() { validateRequiredEnv("production") })
+	mustNotPanic(t, func() { validateRequiredEnv("prod") })
 }
 
 func TestIsDevEnv(t *testing.T) {
-	for _, env := range []string{"dev", "development", "local", "test"} {
+	for _, env := range []string{"dev", "local", "test"} {
 		if !isDevEnv(env) {
 			t.Errorf("isDevEnv(%q) = false", env)
 		}
 	}
-	for _, env := range []string{"prod", "production", "staging", ""} {
+	for _, env := range []string{"prod", "staging", "production", "development", ""} {
 		if isDevEnv(env) {
 			t.Errorf("isDevEnv(%q) = true", env)
 		}

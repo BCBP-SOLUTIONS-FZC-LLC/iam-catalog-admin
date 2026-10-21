@@ -14,9 +14,14 @@ the single biggest structural difference from every RLS-scoped sibling service.
   No JWT parsing in this service.
 - `x-tenant-id` is required and 401-enforced on every route even though it's never read again
   after parsing (CAT-D12) — platform-wide header-contract uniformity, not a functional need here.
-- Internal routes (`/api/v1/internal/*`) are additionally gated by Kubernetes NetworkPolicy —
+- Because the headers are trusted, the network is the boundary: the Helm NetworkPolicy admits the
+  API port only from the gateway namespace and `networkPolicy.internalCallers` (org-membership,
+  `group-mapping`, audit-log, delegation by `app.kubernetes.io/name`), not every pod in the namespace. A new
+  in-cluster caller must be added there.
+- Internal routes (`/api/v1/internal/*`) are gated by that NetworkPolicy —
   `RequireSystemRole` (the `iam-system` role check) is defense-in-depth on top of that, not the
-  primary boundary.
+  primary boundary. Operator routes refuse the `iam-system` service identity (403), so it can
+  only read, and no write is audited without an actor.
 - **Outbound, the one edge is Audit Log AL-5** (background drainer only, never a request path).
   The client calls it as the `iam-system` principal (`x-user-id: …0000a1`,
   `x-tenant-roles: iam-system`, `x-tenant-id: <AUDIT_PLATFORM_TENANT_ID>`) over the same mesh mTLS.
@@ -71,13 +76,12 @@ than a fully agreed contract.
 
 ## Metrics
 
-All `iam_catalog_admin_*` collectors are registered onto `gincommon.MetricsRegisterer()` with
-`gincommon.MetricsConstLabels()` plus `{domain: "iam", environment}` (same registry as
-`http_requests_total`), via `metrics.Register` (`internal/adapter/outbound/metrics/metrics.go`) —
-idempotent via `sync.Once`. **Deprecated `catalog_admin_*` twins** of the six request/cache/write/
-conflict series below are still emitted in parallel, with their original `{service, version}`
-labels only, for external consumers during the sunset window; `deploy/monitoring/` already uses the
-`iam_catalog_admin_*` names.
+All `iam_catalog_admin_*` collectors are built with gincommon's Tier 3 constructors on
+`gincommon.MetricsRegisterer()`, carrying `gincommon.MetricsConstLabels()` — `{domain, service,
+environment}`, the same identity as `platform_http_requests_total` — via `metrics.Register`
+(`internal/adapter/outbound/metrics/metrics.go`, idempotent; a no-op until the identity is set).
+See `docs/observability/` for tiers, the generated inventory and the alert runbooks. The pre-standard `catalog_admin_*` twins were removed with no
+compatibility period (never deployed), like the platform libraries' own legacy names.
 
 - `iam_catalog_admin_requests_total{route, status}` — every CAT-1 through CAT-I2 call's terminal
   outcome, recorded by `requestMetricsMiddleware` (`router.go`) scoped to the `/api/v1` group.
@@ -106,27 +110,31 @@ labels only, for external consumers during the sunset window; `deploy/monitoring
 - `iam_catalog_admin_optimistic_lock_conflicts_total{table}` — CAT-2/CAT-5's `409` rate. A sustained
   nonzero rate is itself diagnostic of a caller retry-storm or tooling bug — writes are rare
   enough in steady state that any sustained rate is unexpected.
-- Generic HTTP metrics from `gincommon.ObservabilityMiddlewares` (`http_requests_total`,
-  `http_request_duration_seconds`) — shared shape across the whole IAM fleet, distinct from (and
+- Tier 1 HTTP metrics from `gincommon.ObservabilityMiddlewares` (`platform_http_requests_total`,
+  `platform_http_request_duration_seconds`, `platform_build_info{version}`, ...) — shared shape
+  across the whole platform, `{domain, service, environment}` labelled, distinct from (and
   in addition to) the `iam_catalog_admin_*` metrics above.
-- `iam_catalog_admin_audit_delivery_total{outcome}` — AL-5 delivery attempts: `delivered`,
-  `rejected` (row parked `failed`), `retry`. Recorded by the drainer loop in
+- `iam_catalog_admin_audit_delivery_total{outcome}` — AL-5 delivery attempts: `success`
+  (delivered), `failure` (rejected, row parked `failed`), `error` (transient, retried) — the
+  registry's fixed `outcome` vocabulary. Recorded by the drainer loop in
   `cmd/catalog-admin-config/audit_delivery.go` (the service layer may not import metrics).
 - `iam_catalog_admin_pending_audit_entries{status}` — gauge of `pending_audit_entries` rows by
   `status` (`pending`/`failed`), refreshed each drainer tick — also when delivery is disabled
   (`runAuditBacklog`), so a forgotten `AUDIT_LOG_BASE_URL` still shows a growing backlog. Every
   replica reports the same count, so alerts use `max()`, not `sum()`.
 - `iam_catalog_admin_audit_delivery_enabled` — gauge, `1` when `AUDIT_LOG_BASE_URL` is set and the
-  drainer runs, `0` when entries only accumulate. None of the three audit metrics has a deprecated
-  `catalog_admin_*` twin.
-- `iam_catalog_admin_event_publish_total{event_type, outcome}` — Tier 3 counter tracking SNS
-  publish attempts for `DepartmentCatalogChanged` and `PlanCatalogChanged` by outcome
-  (`success`|`error`). Wired in `SNSEventNotifier.Notify*` methods.
-- `platform_dependency_request_seconds{dependency, result}` — Tier 1 platform-shared histogram
-  for outbound HTTP call duration (`dependency="auditlog"`,
-  `result=success|transient_error|rejected|error`). Wired in `auditlog/client.go`.
-- `pgcommon_*` pool/query/retry instruments from `pgmetrics.InitWithRegisterer` — same
-  `gincommon.MetricsRegisterer()` as HTTP and `iam_catalog_admin_*` collectors.
+  drainer runs, `0` when entries only accumulate.
+- `platform_db_*` pool/query/retry instruments from `pgmetrics.InitWithIdentity` (called before
+  `pgcommon.NewPool`, so the pool gauges `platform_db_pool_connections{state}` /
+  `platform_db_pool_max_connections` are registered), and platform-events' `platform_*` metrics
+  from `events.InitMetrics` — both with the identity taken from `gincommon.MetricsConstLabels()`,
+  on the same `gincommon.MetricsRegisterer()` as HTTP and `iam_catalog_admin_*` collectors.
+- `platform_dependency_request_seconds{dependency, operation, outcome}` — the registry's shared
+  histogram, owned by platform-events (SNS publish, Glue codec); AL-5 deliveries are added on the
+  same collector as `dependency="auditlog"`, `operation="write_entry"`,
+  `outcome=success|failure|error` (`metrics.ObserveDependencyCall` in `auditlog/client.go`).
+  SNS publish outcomes are platform-events' `platform_messages_published_total{topic, event_type,
+  outcome}` — there is no service-side publish counter.
 
 **Not emitted by this service, but relevant to full observability:** `om:departments`/`om:plans`/
 `gm:departments` cache-miss rate and stale-if-error activation count are Core's and Group Mapping
@@ -138,7 +146,7 @@ scrape access without also granting API access.
 
 ## Tracing and logging
 
-OTel Go SDK, W3C Trace Context (`gincommon.InitTracingFromEnv()`, always installed —
+OTel Go SDK, W3C Trace Context (`gincommon.InitTracingWithConfig`, always installed with the metrics identity —
 in-process spans get valid trace IDs even without a collector; OTLP export is a no-op until
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set). `pgcommon.Config.Tracer` is wired via
 `gincommon.NewSpanTracer(cfg.ServiceName)` so every query emits a `db.query` span on the same
@@ -169,6 +177,12 @@ A "Catalog / Admin Config" Grafana folder:
 
 ## Alerts (`deploy/monitoring/app-alerts.yml` / `prometheusrule.yaml`)
 
+Every alert (these, the SLO burn-rate alerts and the schema-registry alerts) carries a `runbook`
+annotation pointing at its entry in `docs/observability/runbooks.md`;
+`.github/scripts/check-alert-runbooks.py` (in `make metrics-lint`) fails CI otherwise. That
+directory also holds the Observability Standard implementation notes, the generated metric
+inventory (`make metrics-inventory`) and the renamed metric names.
+
 | Condition | Severity | Alert name |
 |---|---|---|
 | `/readyz` failing (via scrape-absence, `absent(up==1)` for 2m) | critical (SEV-2) | `IAMCatalogAdminDown` |
@@ -179,7 +193,7 @@ A "Catalog / Admin Config" Grafana folder:
 | Fewer than 2 pods reporting `up` for 5 min | warning | `IAMCatalogAdminReplicasMissing` |
 | Any `pending_audit_entries` row parked `failed` for 5 min (a CAT-1/2/5 change missing from the audit trail) | warning (SEV-3) | `IAMCatalogAdminAuditEntriesRejected` |
 | `pending_audit_entries` rows still pending for 15 min (Audit Log unreachable, or delivery not configured — `iam_catalog_admin_audit_delivery_enabled == 0`; nothing lost) | warning (SEV-3) | `IAMCatalogAdminAuditDeliveryStalled` |
-| `iam_catalog_admin_event_publish_total{outcome="error"}` rate > 0 sustained for 10 min (SNS publish failures; cache consumers self-heal on TTL) | warning (SEV-3) | `IAMCatalogAdminEventPublishErrors` |
+| `platform_messages_published_total{outcome="error"}` (platform-events) rate > 0 sustained for 10 min (SNS publish failures; cache consumers self-heal on TTL) | warning (SEV-3) | `IAMCatalogAdminEventPublishErrors` |
 
 `IAMCatalogAdminDown` uses scrape-absence, not a literal `/readyz` HTTP check — the same proxy
 every sibling service in this platform uses (no blackbox-exporter probe anywhere in this stack). A
@@ -196,26 +210,30 @@ growth is a manual "add replicas" decision, not an automated scale target.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `APP_ENV` | `dev` | `dev`/`staging`/`production` — non-`dev` sets `gin.ReleaseMode` and escalates certain config warnings to startup panics |
-| `APP_NAME` | `catalog-admin-config` | Service name, used in logs |
+| `APP_ENV` | `dev` | `local`/`dev`/`test`/`staging`/`prod` only (the platform libraries reject `production`) — non-`dev` sets `gin.ReleaseMode`; `prod`/`staging` escalate certain config warnings to startup panics |
+| `APP_NAME` | `iam-catalog-admin` | Service name: logs and the `service` metric label (must match the `iam_catalog_admin_` prefix) |
+| `OBSERVABILITY_DOMAIN` | `iam` | `domain` metric label |
 | `APP_PORT` | `8081` | API HTTP listen port |
 | `METRICS_PORT` | `9090` | **Separate** listener for `/metrics` — never shares a port with the API |
 | `BUILD_VERSION` | `dev` | Injected via `-ldflags` at build time |
 | `DOCS_ENABLED` | `false` | Gates Swagger UI in production (always on outside production) |
 | `DOCS_AUTH_TOKEN` | — | If set alongside `DOCS_ENABLED=true` in production, gates `/swagger/*` behind `Authorization: Bearer <token>` |
+| `SHUTDOWN_DELAY` | `5s` (Helm) / `1s` (local) | Keep serving this long after SIGTERM before draining (endpoint-removal lag); plus the 30 s API and 10 s metrics drains must fit `terminationGracePeriodSeconds` (50) |
+| `GOMEMLIMIT` | `230MiB` (Helm) | Go GC soft limit, ~90% of the memory limit; change it with `resources.limits.memory` |
 | `CATALOG_TTL_SECONDS` | `60` | `cat:departments`/`cat:plans` cache TTL. Malformed value logs a warning and falls back to 60s (not silently discarded — see CHANGELOG) |
 | `DATABASE_URL` | — | Full DSN; takes precedence over `PG_*` vars |
-| `PG_HOST` / `PG_PORT` / `PG_USER` / `PG_PASSWORD` / `PG_DBNAME` | — | Used if `DATABASE_URL` unset |
-| `PG_SSLMODE` | `require` (prod) / `disable` (local) | Escalated to a startup panic in prod/staging if insecure |
+| `PG_HOST` / `PG_PORT` / `PG_USER` / `PG_PASSWORD` / `PG_DBNAME` / `PG_SSLMODE` | — | DSN parts, used only if `DATABASE_URL` is unset (local dev). Helm uses the `DATABASE_URL` secret, so sslmode goes in that URL; an insecure one panics at startup in prod/staging |
 | `PG_MAX_CONNS` | `10` | Sized for read-heavy, write-rare workload |
-| `PG_MIN_CONNS` | *(unset — pgcommon default 2)* | Do not set to `0`; `pgcommon.ConfigFromEnv` rejects it and warns |
+| `PG_MIN_CONNS` | *(unset)* | pgcommon default: 2, or 0 with `PG_BOUNCER_MODE=true` |
 | `PG_BOUNCER_MODE` | `true` (prod) / `false` (local) | If `true`, `MIGRATION_DATABASE_URL` (or `DATABASE_URL`) is **required** — checked at startup |
 | `MIGRATION_DATABASE_URL` | — | Direct (non-PgBouncer) DSN for migrations — `pg_advisory_lock` is session-scoped |
-| `PG_STATEMENT_TIMEOUT` | — | e.g. `5s`; appended to the DSN via `ApplyStatementTimeout`, called from `DSNFromEnv` — skipped when `DATABASE_URL` is set (may lack a `?` query string to append onto) |
+| `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | `5s` / `2s` (Helm) | Applied by pgcommon with `SET LOCAL` on every transaction (PgBouncer-safe), never to the migration connection; a statement or lock timeout answers `503 db_unavailable` |
 | `PG_SLOW_QUERY_THRESHOLD` | `200ms` | Slow-query log threshold |
 | `VALKEY_URL` | `localhost:6381` (local) | Redis connection string; **must** use `rediss://` in production/staging (checked at startup) |
-| `OTEL_SERVICE_NAME` | — | Service name for OTel |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP collector — provider always installed; export no-op until set |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | collector (Helm) | OTLP gRPC collector; unset means `localhost:4317`. Trace `service.name` is `APP_NAME` (`InitTracingWithConfig`), not `OTEL_SERVICE_NAME` |
+| `OTEL_TRACES_EXPORTER` | — | `none` turns export off (local dev without a collector) |
+| `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_TRACES_SAMPLER_RATIO` / `OTEL_PROPAGATOR_BAGGAGE` / `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED` | `false` / `0.1` / `false` / `false` (Helm) | platform-gincommon tracing options; insecure and ratio 1.0 are the defaults in dev/local |
+| `LOG_LEVEL` / `LOG_SAMPLING` | `info` / `false` (Helm) | platform-gincommon logger; default `debug` in dev/local |
 
 No RLS/GUC vars exist — no tenant context (LLD §9).
 
@@ -259,11 +277,13 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
 - **IRSA role required when `CATALOG_SNS_TOPIC_ARN` is set** — the service uses AWS SDK v2 for
   SNS publishing (Gap-12); in Kubernetes, IRSA provides the pod identity for `sns:Publish`. For
   local dev, Floci (`AWS_ENDPOINT_URL=http://localhost:4568`) is used instead.
-- **Termination:** `terminationGracePeriodSeconds: 45` — 30 s API drain + 10 s metrics drain
-  (sequential in `main.go`) + 5 s buffer = 45 s. The metrics server `ReadHeaderTimeout` is 5 s so
-  it drains in seconds; only the API server may use its full 30 s. No outbox/SQS-consumer drain
-  step — there is no outbox and no in-process SQS consumer; SNS publishing completes inside the
-  HTTP request.
+- **Termination:** `terminationGracePeriodSeconds: 50` — 5 s `SHUTDOWN_DELAY` (keep serving while
+  the endpoint removal propagates; the distroless image has no `sleep` for a `preStop` hook) + 30 s
+  API drain + 10 s metrics drain (sequential in `main.go`) + 5 s buffer. The metrics server
+  `ReadHeaderTimeout` is 5 s so it drains in seconds. `GOMEMLIMIT: 230MiB` (~90% of the 256Mi
+  limit; change both together). No outbox/SQS-consumer drain step — there is no outbox and no
+  in-process SQS consumer; SNS publishing is fire-and-forget (capped at 3 s) and completes inside
+  the HTTP request lifetime.
   The audit drainer stops on `cancelBackground`; a row mid-delivery stays durable and is retried
   once its claim lease lapses (idempotency key makes the redelivery harmless).
 - **Scaling triggers** (LLD §16.3): CPU > 70% or memory > 75% (the shipped HPA targets); a
@@ -286,17 +306,24 @@ aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `valid
 
 1. **`ci.yml`** (push/PR) — parallel: `validate-test` + `validate-quality` + `build-image`
    (Hadolint + `.dockerignore` check as its first steps, fail-fast before the expensive build) →
-   `trivy` (CVE scan) + `smoke` (image smoke tests) → `pr-summary` (PR only) / `push` (push to
+   `trivy` (CVE scan; fails on CRITICAL/HIGH/UNKNOWN fixed findings, minus `.trivyignore`'s
+   reasoned, expiring entries — the SARIF upload stays unfiltered) + `smoke` (image smoke tests) → `pr-summary` (PR only) / `push` (push to
    `main`/`master` only, builds + pushes to GHCR, Cosign keyless-signs and self-verifies).
    `paths-ignore: ['**.md', 'docs/architecture/**']` skips the whole pipeline for docs-only
    commits.
 2. **`validate-test.yml`** (reusable) — `make test-ci` (race + coverage across unit/postgres/
    integration/e2e,
-   `TESTCONTAINERS_RYUK_DISABLED=true`) → coverage gate **≥ 98%**
+   `TESTCONTAINERS_RYUK_DISABLED=true`; e2e Go timeout 7 min) → coverage gate **≥ 98%** (last
+   measured 99.9%)
    (`.github/scripts/coverage-gate.sh`) → `go-arch-lint` architecture check
-   (`.github/scripts/arch-lint.sh`, enforcing `.go-arch-lint.yml`'s hexagonal rules).
+   (`.github/scripts/arch-lint.sh`, enforcing `.go-arch-lint.yml`'s hexagonal rules). A parallel
+   **`e2e-binary`** job (iam-authz-enrichment's pattern) brings up the docker-compose stack, builds the
+   binary and runs `make test-e2e-binary` against it — the only CI step that runs `main()`. Both jobs
+   gate `ci.yml`'s and `release.yml`'s downstream jobs.
 3. **`validate-quality.yml`** (reusable) — `gofmt` check, `go mod tidy` drift check, `go vet`,
    `make lint` (currently just an alias for `vet` — no golangci-lint config yet), `govulncheck`,
+   metric naming (`validate_metrics.py`, incl. "gincommon constructors only"), `metricslint`
+   (production scrape, rule/dashboard references, inventory drift), alert runbook links,
    Dockerfile base-image digest-pin check (rejects a floating `FROM golang:...` tag without
    `@sha256:...`).
 4. **`release.yml`** (tag push `v*`) — validate → build (cross-compiles all target platforms,

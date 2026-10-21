@@ -306,3 +306,10 @@ func TestRenderSchemaRef_UnknownSchema(t *testing.T) {
 	asyncRenderSchemaRef(&buf, "NonExistent", map[string]asyncCatalogSchema{})
 	assert.Empty(t, buf.String())
 }
+
+// A schema with no properties renders no table at all (not an empty one).
+func TestAsyncRenderPropTable_NoPropertiesRendersNothing(t *testing.T) {
+	var w bytes.Buffer
+	asyncRenderPropTable(&w, asyncCatalogSchema{})
+	assert.Zero(t, w.Len())
+}

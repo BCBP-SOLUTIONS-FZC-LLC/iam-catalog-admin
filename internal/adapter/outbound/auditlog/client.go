@@ -28,6 +28,10 @@ import (
 // maxErrorBody bounds how much of a rejection body is read into the error.
 const maxErrorBody = 512
 
+// maxDrainBody bounds how much of a response body is discarded so the
+// connection can be reused; a larger body just closes the connection.
+const maxDrainBody = 64 << 10
+
 // Client implements port.AuditLogClient.
 type Client struct {
 	baseURL        string
@@ -92,23 +96,28 @@ func (c *Client) WriteEntry(ctx context.Context, idempotencyKey string, entry do
 	start := time.Now()
 	resp, err := c.http.Do(req)
 	if err != nil {
-		metrics.ObserveDependencyCall("auditlog", "error", time.Since(start).Seconds())
+		metrics.ObserveDependencyCall("auditlog", "write_entry", metrics.DependencyOutcomeError, time.Since(start).Seconds())
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "transport error")
 		return fmt.Errorf("auditlog: AL-5 request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		// Drain (bounded) before closing so the keep-alive connection is
+		// reused; an unread body makes net/http drop the connection.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBody))
+		_ = resp.Body.Close()
+	}()
 
 	switch {
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
-		metrics.ObserveDependencyCall("auditlog", "success", time.Since(start).Seconds())
+		metrics.ObserveDependencyCall("auditlog", "write_entry", metrics.DependencyOutcomeSuccess, time.Since(start).Seconds())
 		return nil
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-		metrics.ObserveDependencyCall("auditlog", "transient_error", time.Since(start).Seconds())
+		metrics.ObserveDependencyCall("auditlog", "write_entry", metrics.DependencyOutcomeError, time.Since(start).Seconds())
 		span.SetStatus(codes.Error, fmt.Sprintf("AL-5 status %d", resp.StatusCode))
 		return fmt.Errorf("auditlog: AL-5 unavailable (status %d)", resp.StatusCode)
 	default:
-		metrics.ObserveDependencyCall("auditlog", "rejected", time.Since(start).Seconds())
+		metrics.ObserveDependencyCall("auditlog", "write_entry", metrics.DependencyOutcomeFailure, time.Since(start).Seconds())
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 		wrappedErr := fmt.Errorf("%w: AL-5 status %d: %s", port.ErrAuditEntryRejected, resp.StatusCode, bytes.TrimSpace(snippet))
 		span.RecordError(wrappedErr)

@@ -9,9 +9,11 @@ mesh-only by *auth*, not by URL namespace; the original v1.0/v1.1 LLD spec of a 
 - **Public routes** (`GET /api/v1/departments[/:id]`) — any authenticated caller, no
   `platform_operator` requirement (CAT-6/CAT-7).
 - **Operator routes** (`/api/v1/operator/...`) — `platform_operator` role required (CAT-1
-  through CAT-5).
+  through CAT-5), with a real user identity: the `iam-system` service identity is refused (403).
+  CAT-1/CAT-2 validate department `code` (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) and `name`, CAT-5
+  `display_name` (trimmed, ≤ 200 characters, no control characters).
 - **Internal routes** (`/api/v1/internal/...`) — `iam-system` role required, mesh-only
-  (CAT-I1/CAT-I2). `iam-org-membership`'s already-built `CatalogAdminClient` calls these paths
+  (CAT-I1/CAT-I2): the NetworkPolicy admits only `networkPolicy.internalCallers`. `iam-org-membership`'s already-built `CatalogAdminClient` calls these paths
   verbatim — changing the route now would be a breaking cross-repo contract change.
 
 **Identity model:**
@@ -199,6 +201,8 @@ failures are logged (via `s.logger`) but never fail the HTTP response.
 | Publisher | `SNSEventNotifier.deptPublisher` (`internal/adapter/outbound/events/`) |
 | SNS topic | `iam-catalog-events` |
 | Triggered by | Every successful CAT-1 (create) and CAT-2 (rename / retire / **reactivate**) write |
+| Delivery | Best-effort, fire-and-forget, after the commit — detached from the request's cancellation and capped at 3 s; a publish failure is logged (service and publisher) but never fails the HTTP response |
+| Fallback | `NoopEventNotifier` when `CATALOG_SNS_TOPIC_ARN` is unset (local dev, pre-infra envs) — cache TTL self-heals within 60s |
 | Schema | `internal/adapter/outbound/events/schemas/department_catalog_changed.json` |
 
 **Downstream consumers:**

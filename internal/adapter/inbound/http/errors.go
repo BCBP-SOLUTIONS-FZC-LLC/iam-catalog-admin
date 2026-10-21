@@ -1,14 +1,16 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/pgstate"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/gin-gonic/gin"
 	"net/http"
 )
 
@@ -33,7 +35,7 @@ var (
 // Mapping:
 //   - *http.MaxBytesError                → 413 PAYLOAD_TOO_LARGE
 //   - *domain.DomainError                → per-code mapping (see switch)
-//   - PgError SQLSTATE 08/53/57/58       → 503 DB_UNAVAILABLE
+//   - PgError SQLSTATE 08/53/57/58/55P03 → 503 DB_UNAVAILABLE
 //   - anything else                      → 500 internal-error (detail redacted)
 func domainToProblem(err error) *problem.Error {
 	// Chunked-request body oversize (MaxBytesReader path).
@@ -46,7 +48,13 @@ func domainToProblem(err error) *problem.Error {
 	if errors.As(err, &de) {
 		switch {
 		case errors.Is(de.Cause, domain.ErrValidation):
-			return problem.NewBadRequestError(de.Message).WithCode("VALIDATION_ERROR")
+			pe := problem.NewBadRequestError(de.Message).WithCode("VALIDATION_ERROR")
+			// Field-level validation (department code/name, plan display_name)
+			// names the offending field as a validationErrors entry.
+			if field, ok := de.Details["field"].(string); ok && field != "" {
+				pe = pe.WithFields(problem.FieldError{Field: field, Message: de.Message})
+			}
+			return pe
 		case errors.Is(de.Cause, domain.ErrNoMutableField):
 			return problem.NewBadRequestError(de.Message).WithCode("NO_MUTABLE_FIELD")
 		case errors.Is(de.Cause, domain.ErrInvalidFeatureValue):
@@ -87,11 +95,56 @@ func domainToProblem(err error) *problem.Error {
 	}
 
 	// Raw PgError that leaked past wrapConnErr (e.g. in tests or a missed
-	// translation). Map SQLSTATE classes 08/53/57/58 to 503 without importing
-	// pgconn — same fallback logic as the old HandleError.
-	if pgcommon.IsConnectionException(err) || pgcommon.IsInsufficientResources(err) || pgstate.IsOperatorOrSystemError(err) {
+	// translation). Map SQLSTATE classes 08/53/57/58 and 55P03
+	// lock_not_available to 503 without importing pgconn — same fallback
+	// logic as wrapConnErr.
+	if pgstate.IsUnavailable(err) {
 		return problem.NewServiceUnavailableError("The database is unavailable.").WithCode("DB_UNAVAILABLE")
 	}
 
 	return problem.NewInternalError(err)
+}
+
+// abortWithError is the one way a handler fails a request: it renders err as
+// RFC 9457 Problem Details via gincommon.AbortWithProblem(domainToProblem(err)),
+// except when the error is the request's own context ending
+// (leaveToRequestContext).
+func abortWithError(c *gin.Context, err error) {
+	if leaveToRequestContext(c, err) {
+		return
+	}
+	gincommon.AbortWithProblem(c, domainToProblem(err))
+}
+
+// clientClosedRequest is the de-facto status (nginx's 499) recorded when the
+// client went away before a response; nothing reads the body.
+const clientClosedRequest = 499
+
+// leaveToRequestContext handles errors caused by the request's own context
+// ending, which this handler must not report as its own failure:
+//
+//   - The request deadline expired (gincommon's Config.RequestTimeout): abort
+//     without writing, so gincommon's timeout middleware writes its 503
+//     problem and counts it on platform_http_request_timeouts_total. Writing
+//     a response here (a 500 internal-error) would mark it started and the
+//     library would skip both.
+//   - The client disconnected: record 499 instead of a misleading 5xx.
+//
+// It only applies when the request context itself is done. Ported from
+// iam-org-membership's middleware.go.
+func leaveToRequestContext(c *gin.Context, err error) bool {
+	if c.Request == nil {
+		return false
+	}
+	switch ctxErr := c.Request.Context().Err(); {
+	case ctxErr == nil:
+		return false
+	case errors.Is(ctxErr, context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded):
+		c.Abort()
+		return true
+	case errors.Is(ctxErr, context.Canceled) && errors.Is(err, context.Canceled):
+		c.AbortWithStatus(clientClosedRequest)
+		return true
+	}
+	return false
 }

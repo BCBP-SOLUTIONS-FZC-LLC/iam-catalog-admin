@@ -12,7 +12,6 @@ GUC to inject, no `GUCProvider` on `pgcommon.NewPool` in `main.go`.
 **Pool configuration:**
 ```go
 pgCfg, pgWarnings := pgcommon.ConfigFromEnv()   // validates and warns instead of silently defaulting
-pgCfg.DSN = pgadapter.DSNFromEnv()              // ApplyStatementTimeout, skipped when DATABASE_URL is set
 pgCfg.Logger = pgadapter.NewDomainLogger(log)   // routes pgcommon's slow-query WARN logs through this service's own structured logger
 ```
 `pgcommon.ConfigFromEnv()` is used instead of a hand-rolled `PG_*` env parse — the hand-rolled
@@ -21,22 +20,21 @@ version had a real bug where a typo'd `PG_MAX_CONNS` silently became `0` connect
 every warning is logged unconditionally, and `validatePostgresConfig` escalates `PG_SSLMODE`/
 `DATABASE_URL` insecure-config warnings to a startup panic only in `production`/`staging`.
 
-`DSNFromEnv` (not a bare `ApplyStatementTimeout(pgCfg.DSN)`) — `DATABASE_URL` is returned verbatim
-by `pgcommon.ConfigFromEnv` and may carry no `?` query string of its own, so appending
-`PG_STATEMENT_TIMEOUT`'s `&options=...` directly onto it (the previous behavior) could produce a
-malformed DSN when both were set. `DSNFromEnv` skips the append in that case — the same guard
-`iam-org-membership`/`iam-user-profile`'s identically-named helper applies.
+The DSN is `pgcommon.ConfigFromEnv`'s own (`DATABASE_URL` verbatim, else assembled from `PG_*`).
+`PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` are **not** put in the DSN: pgcommon carries them as
+`Config.StatementTimeout` / `LockTimeout` and applies them with `SET LOCAL` on every transaction,
+which works behind PgBouncer transaction pooling. A statement (57014) or lock (55P03) timeout is
+remapped to `503 db_unavailable` by `wrapConnErr`. The service's own `ApplyStatementTimeout` /
+`DSNFromEnv` helpers were removed (they double-applied the timeout and capped migrations at it),
+matching `iam-org-membership`.
 
 `PG_MAX_CONNS` is sized for a "read-heavy, write-rare workload" (LLD §15) — production default
-`10`. `PG_MIN_CONNS` is intentionally **omitted** from both `.env-example` and
-`deploy/helm/values.yaml`: `pgcommon.ConfigFromEnv` rejects `"0"` as an invalid, non-positive value
-and falls back to its own default (2) with a startup warning — leave it unset rather than fighting
-that validation.
+`10`. `PG_MIN_CONNS` is left unset: pgcommon defaults it to 2, or 0 with `PG_BOUNCER_MODE=true`.
 
 **Migration DSN routing:** migrations **must bypass PgBouncer** because the migration runner uses
 `pg_advisory_lock`, session-scoped and broken under transaction pooling. `MigrationDSNFromEnv()`
-prefers `MIGRATION_DATABASE_URL` (applying `ApplyStatementTimeout` to it); falls back to
-`DSNFromEnv()` if unset. `main.go`
+is `pgcommon.MigrationDSNFromEnv()`: `MIGRATION_DATABASE_URL` verbatim (no statement timeout, so a
+long DDL step is not cut off), else the application DSN. `main.go`
 panics at startup if `PG_BOUNCER_MODE=true` and neither `MIGRATION_DATABASE_URL` nor
 `DATABASE_URL` is set.
 

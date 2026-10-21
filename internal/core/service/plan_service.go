@@ -142,8 +142,12 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 		return nil, domain.NewError(domain.ErrNoMutableField, "at least one field must be provided").
 			WithDetails(map[string]any{"code": "no_mutable_field"})
 	}
-	if patch.DisplayName != nil && strings.TrimSpace(*patch.DisplayName) == "" {
-		return nil, domain.NewError(domain.ErrValidation, "display_name must not be empty")
+	if patch.DisplayName != nil {
+		n, err := domain.NormalizeDisplayName("display_name", *patch.DisplayName)
+		if err != nil {
+			return nil, err
+		}
+		patch.DisplayName = &n
 	}
 	if patch.WorkflowTemplateLimit != nil && *patch.WorkflowTemplateLimit != nil && **patch.WorkflowTemplateLimit < 0 {
 		return nil, domain.NewError(domain.ErrValidation, "workflow_template_limit must be >= 0")
@@ -222,9 +226,7 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 	if err != nil {
 		return nil, err
 	}
-	if s.cache != nil {
-		_ = s.cache.Delete(ctx, "cat:plans")
-	}
+	invalidateCatalogKey(ctx, s.cache, "cat:plans", s.logger)
 	// Notify downstream consumers so they can clear om:plans immediately
 	// instead of waiting for the 600s TTL to expire. Pass the updated plan's
 	// feature_set so Core can recompute tenants' effective feature_flags on
@@ -239,12 +241,16 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 // recompute affected tenants' effective feature_flags without a round-trip
 // to CAT-I2 (CD-28). Always best-effort — never propagates errors to the
 // caller, but logs a Warn so operators can detect a non-noop publish failure
-// without waiting for the cache-miss rate.
+// without waiting for the cache-miss rate. Like DepartmentService.notify it is
+// detached from the request's cancellation (a client that disconnects after
+// the commit does not drop the event) and bounded by eventPublishTimeout.
 func (s *PlanService) notify(ctx context.Context, code string, featureSet map[string]any) {
 	if s.notifier == nil {
 		return
 	}
-	if err := s.notifier.NotifyPlanChanged(ctx, code, featureSet); err != nil && s.logger != nil {
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventPublishTimeout)
+	defer cancel()
+	if err := s.notifier.NotifyPlanChanged(pubCtx, code, featureSet); err != nil && s.logger != nil {
 		s.logger.Warn("PlanCatalogChanged publish failed — cache consumers will self-heal on TTL",
 			map[string]any{"plan_code": code, "error": err.Error()})
 	}

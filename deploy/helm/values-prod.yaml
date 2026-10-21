@@ -2,7 +2,7 @@
 # Merges with values.yaml; only differences are listed here.
 
 env:
-  APP_ENV: production
+  APP_ENV: prod
   PG_SSLMODE: require
 
 # CD-19: Entitlements admitted to CAT-I2 with full Istio mTLS enforcement in prod.

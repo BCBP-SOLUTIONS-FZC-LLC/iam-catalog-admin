@@ -356,17 +356,17 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\"}[5m])) by (le))",
+          "expr": "histogram_quantile(0.50, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\", operation=\"write_entry\"}[5m])) by (le))",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\"}[5m])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\", operation=\"write_entry\"}[5m])) by (le))",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\"}[5m])) by (le))",
+          "expr": "histogram_quantile(0.99, sum(rate(platform_dependency_request_seconds_bucket{job=\"iam-catalog-admin\", dependency=\"auditlog\", operation=\"write_entry\"}[5m])) by (le))",
           "legendFormat": "p99",
           "refId": "C"
         }
@@ -396,12 +396,12 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(iam_catalog_admin_event_publish_total{job=\"iam-catalog-admin\", outcome=\"success\"}[5m])) by (event_type)",
+          "expr": "sum(rate(platform_messages_published_total{job=\"iam-catalog-admin\", outcome=\"success\"}[5m])) by (event_type)",
           "legendFormat": "success \u2014 {{event_type}}",
           "refId": "A"
         },
         {
-          "expr": "sum(rate(iam_catalog_admin_event_publish_total{job=\"iam-catalog-admin\", outcome=\"error\"}[5m])) by (event_type)",
+          "expr": "sum(rate(platform_messages_published_total{job=\"iam-catalog-admin\", outcome=\"error\"}[5m])) by (event_type)",
           "legendFormat": "error \u2014 {{event_type}}",
           "refId": "B"
         }

@@ -160,6 +160,6 @@ func TestSNSEventNotifier_ImplementsInterface(t *testing.T) {
 }
 
 func TestNewSNSEventNotifier_RequiresCodec(t *testing.T) {
-	_, err := NewSNSEventNotifier("arn:aws:sns:ap-south-1:000000000000:iam-catalog-events", nil)
+	_, err := NewSNSEventNotifier("arn:aws:sns:ap-south-1:000000000000:iam-catalog-events", nil, nil)
 	require.ErrorContains(t, err, "codec is required")
 }

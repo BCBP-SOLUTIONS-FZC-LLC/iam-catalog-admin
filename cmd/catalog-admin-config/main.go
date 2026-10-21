@@ -42,8 +42,18 @@ import (
 // buildVersion is injected by -ldflags at build time (see Dockerfile / Makefile).
 var buildVersion = "dev"
 
+// defaultShutdownDelay is how long the server keeps serving after SIGTERM
+// before draining (SHUTDOWN_DELAY). It plus the 30 s HTTP and 10 s metrics drains must stay
+// under the pod's terminationGracePeriodSeconds (50).
+const defaultShutdownDelay = 5 * time.Second
+
 func main() {
-	appEnv := envOr("APP_ENV", "dev")
+	// Trimmed and lowercased exactly as platform-gincommon / -pgcommon /
+	// -events normalise it, so this service's own environment checks agree
+	// with the environment label the libraries emit. The vocabulary is
+	// local|dev|test|staging|prod (no aliases: "production" panics in
+	// gincommon.ObservabilityMiddlewares).
+	appEnv := strings.ToLower(strings.TrimSpace(envOr("APP_ENV", "dev")))
 	if appEnv != "dev" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -58,11 +68,29 @@ func main() {
 
 	valkeyadapter.SetLogger(log)
 
+	cfg := gincommon.Config{
+		Logger:       log,
+		ServiceName:  envOr("APP_NAME", "iam-catalog-admin"),
+		BuildVersion: envOr("BUILD_VERSION", buildVersion),
+		// Enterprise Platform Observability Standard identity: required by
+		// gincommon (startup panics without a domain). OBSERVABILITY_DOMAIN
+		// is also set in the Helm values / compose / .env-example.
+		Domain:      envOr("OBSERVABILITY_DOMAIN", "iam"),
+		Environment: appEnv,
+		// RequestTimeout appends gincommon's TimeoutMiddleware as the
+		// innermost observability handler, so metrics, the access log and
+		// the server span record the same 503 the client receives (NewRouter
+		// also defaults it). Matches iam-org-membership.
+		RequestTimeout: httpadapter.DefaultRequestTimeout,
+	}
+
 	// ── 2. Tracing — always install gincommon's TracerProvider so in-process
 	// spans get valid trace IDs even when OTEL_EXPORTER_OTLP_ENDPOINT is unset
-	// (dev). ObservabilityMiddlewares' EnsureInitTelemetry is then a no-op.
-	// Matches iam-org-membership / iam-realm-provisioner: export is a no-op
-	// until a collector is configured; the provider itself is never gated.
+	// (dev), with the SAME identity as metrics (service, version, domain,
+	// environment) — InitTracingFromEnv read domain/environment from the
+	// environment on its own, so traces could disagree with metrics.
+	// ObservabilityMiddlewares' EnsureInitTelemetry is then a no-op. Matches
+	// iam-org-membership's cmd/server/main.go.
 	//
 	// Gap-13 verified CLOSED: iam-org-membership's catalogadmin HTTP client
 	// uses httpx.NewClient which wraps otelhttp.NewTransport — the W3C
@@ -70,69 +98,49 @@ func main() {
 	// This service receives it here via gincommon.ObservabilityMiddlewares
 	// (which includes the OTel server-side trace extraction middleware),
 	// so the full org_membership → catalog-admin trace chain is intact.
-	// No code change was required; this comment confirms the verification.
-	shutdownTracing := gincommon.InitTracingFromEnv()
-
-	cfg := gincommon.Config{
+	shutdownTracing, err := gincommon.InitTracingWithConfig(gincommon.TracingConfig{
+		ServiceName:  cfg.ServiceName,
+		BuildVersion: cfg.BuildVersion,
+		Domain:       cfg.Domain,
+		Environment:  cfg.Environment,
 		Logger:       log,
-		ServiceName:  envOr("APP_NAME", "catalog-admin-config"),
-		BuildVersion: envOr("BUILD_VERSION", buildVersion),
-		// Domain and Environment are required by platform-gincommon v2's
-		// metrics registry. They match the constLabels set on the Prometheus
-		// metrics below — both sources must agree (gincommon v2 validates
-		// Environment against its vocabulary: local/dev/test/staging/prod).
-		Domain:      "iam",
-		Environment: appEnv,
-		// RequestTimeout appends a 30 s timeout as ObservabilityMiddlewares'
-		// innermost handler so metrics and the access log record the same 503
-		// the client gets on a timeout (previously TimeoutMiddleware was called
-		// before ObservabilityMiddlewares which caused a metric/response mismatch).
-		RequestTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		panic("init tracing: " + err.Error())
 	}
+
 	// ObservabilityMiddlewares is gincommon's public metrics-init API. Call
-	// it here (before any collector registration) so catalog_admin_* /
-	// pgcommon metrics land on gincommon.MetricsRegisterer with matching
-	// {service, version} const labels. NewRouter applies the same middleware
-	// slice to the Gin engine; gincommon's metrics.Init is sync.Once.
+	// it here (before any collector registration) so iam_catalog_admin_* /
+	// platform_db_* / platform-events metrics land on
+	// gincommon.MetricsRegisterer with matching {domain, service,
+	// environment} const labels. NewRouter applies the same middleware slice
+	// to the Gin engine; gincommon's metrics init is first-call-wins.
 	_ = gincommon.ObservabilityMiddlewares(cfg)
 
-	// Merge domain + environment into constLabels alongside gincommon's {service, version}
-	// so all iam_catalog_admin_* metrics carry the required labels mandated by the
-	// Enterprise Platform Observability Standard (Tier 3: domain, service, environment).
-	// Build merged const-labels as plain map[string]string — assignable to
-	// prometheus.Labels (same underlying type) without importing prometheus here.
-	// All Prometheus interactions are centralised in the metrics adapter
-	// (internal/adapter/outbound/metrics) and platform-gincommon.
-	constLabels := make(map[string]string, len(gincommon.MetricsConstLabels())+2)
-	for k, v := range gincommon.MetricsConstLabels() {
-		constLabels[k] = v
+	// Built with gincommon's Tier 3 constructors, which carry
+	// gincommon.MetricsConstLabels() ({domain, service, environment}) — exactly
+	// the identity gincommon's platform_http_* series do — and reject a name
+	// or label that breaks the standard at startup.
+	catmetrics.Register(gincommon.MetricsRegisterer())
+	constLabels := gincommon.MetricsConstLabels()
+
+	// pgcommon and platform-events inject the same identity themselves, so
+	// they get the plain MetricsRegisterer (never gincommon.LabeledRegisterer).
+	// pgmetrics must be initialised before pgcommon.NewPool below: NewPool
+	// registers the platform_db_pool_* gauges only after InitWithIdentity.
+	pgWarn, err := pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(constLabels), gincommon.MetricsRegisterer())
+	if err != nil {
+		panic("init pgcommon metrics: " + err.Error())
 	}
-	constLabels["domain"] = "iam"
-	constLabels["environment"] = appEnv
-	catmetrics.Register(gincommon.MetricsRegisterer(), constLabels)
-	if pgWarns, pgErr := pgmetrics.InitWithIdentity(
-		pgmetrics.IdentityFromLabels(constLabels),
-		gincommon.MetricsRegisterer(),
-	); pgErr != nil {
-		log.Warn("pgmetrics init failed", map[string]interface{}{"error": pgErr.Error()})
-	} else {
-		for _, w := range pgWarns {
-			log.Warn("pgmetrics registration warning", map[string]interface{}{"metric": w.Metric, "error": w.Err.Error()})
-		}
+	for _, w := range pgWarn {
+		log.Warn("pgcommon metric registration warning", map[string]interface{}{"warning": w.Error()})
 	}
-	// platform-events v2: InitWithRegisterer was removed; use InitMetrics with the
-	// mandatory {domain, service, environment} identity instead (CHANGELOG v2.0.0).
-	// Warnings are logged but never fatal — a metric already registered with a
-	// different label set is disabled for this service (fail-soft, per platform-events v2).
-	if evtWarnings, evtErr := events.InitMetrics(
-		events.MetricsIdentity{Domain: "iam", Service: cfg.ServiceName},
-		gincommon.MetricsRegisterer(),
-	); evtErr != nil {
-		log.Warn("events metrics init failed", map[string]interface{}{"error": evtErr.Error()})
-	} else {
-		for _, w := range evtWarnings {
-			log.Warn("events metrics registration warning", map[string]interface{}{"metric": w.Metric, "error": w.Err.Error()})
-		}
+	evWarn, err := events.InitMetrics(events.MetricsIdentityFromLabels(constLabels), gincommon.MetricsRegisterer())
+	if err != nil {
+		panic("init platform-events metrics: " + err.Error())
+	}
+	for _, w := range evWarn {
+		log.Warn("platform-events metric registration warning", map[string]interface{}{"warning": w.Error()})
 	}
 
 	// ── 3. Database ───────────────────────────────────────────────────────
@@ -153,11 +161,9 @@ func main() {
 	for _, w := range pgWarnings {
 		log.Warn("postgres config warning", map[string]interface{}{"key": w.Key, "reason": w.Reason})
 	}
-	// DSNFromEnv (not a bare ApplyStatementTimeout(pgCfg.DSN)) so
-	// PG_STATEMENT_TIMEOUT is skipped when DATABASE_URL is set verbatim —
-	// it may have no `?` query string for ApplyStatementTimeout to safely
-	// append onto.
-	pgCfg.DSN = pgadapter.DSNFromEnv()
+	// pgCfg carries PG_STATEMENT_TIMEOUT / PG_LOCK_TIMEOUT as
+	// StatementTimeout / LockTimeout: pgcommon applies them with SET LOCAL on
+	// every transaction (PgBouncer-safe), so nothing is appended to the DSN.
 	validatePostgresConfig(appEnv, pgCfg.DSN, pgWarnings)
 
 	// pgcommon.Config.Logger (pgcommon v1.2.0+, pkg/domain.Logger) routes the
@@ -167,12 +173,8 @@ func main() {
 	// could not be implemented from outside the module at all.
 	pgCfg.Logger = pgadapter.NewDomainLogger(log)
 	// db.query spans export through the TracerProvider
-	// gincommon.InitTracingFromEnv installed above — same OTLP pipeline as
-	// HTTP spans from ObservabilityMiddlewares. Matches
-	// iam-org-membership / iam-realm-provisioner.
-	// Traces routed through gincommon — NewSpanTracer wraps the TracerProvider
-	// installed by InitTracingFromEnv so db.query spans join the same OTLP
-	// pipeline as HTTP spans without direct OTel imports.
+	// gincommon.InitTracingWithConfig installed above — same OTLP pipeline as
+	// HTTP spans from ObservabilityMiddlewares. Matches iam-org-membership.
 	pgCfg.Tracer = gincommon.NewSpanTracer(cfg.ServiceName)
 
 	migrationDSN := pgadapter.MigrationDSNFromEnv()
@@ -243,7 +245,7 @@ func main() {
 		if codecErr != nil {
 			panic(fmt.Sprintf("event codec: %v", codecErr))
 		}
-		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(topicARN, codec)
+		snsNotifier, snsErr := eventsadapter.NewSNSEventNotifier(topicARN, codec, log)
 		if snsErr != nil {
 			log.Warn("SNS event notifier init failed, falling back to noop", map[string]interface{}{
 				"error":     snsErr.Error(),
@@ -317,6 +319,9 @@ func main() {
 	// gincommon's own HTTP metrics plus catmetrics, pgmetrics, and events metrics —
 	// with ContinueOnError so a broken collector never blanks the scrape page.
 	metricsMux := http.NewServeMux()
+	// gincommon.MetricsHandler serves exactly MetricsRegisterer's registry
+	// (HTTP + iam_catalog_admin_* + platform_db_* + platform-events), and a
+	// collector failing mid-scrape does not blank the page.
 	metricsMux.Handle("/metrics", gincommon.MetricsHandler())
 	metricsServer := &http.Server{
 		Addr:              ":" + envOr("METRICS_PORT", "9090"),
@@ -362,7 +367,15 @@ func main() {
 	}()
 
 	<-quit
-	log.Info("shutdown signal received — draining", nil)
+	// Keep serving for SHUTDOWN_DELAY (default 5s) before closing the
+	// listener: Kubernetes removes a terminating pod from its Endpoints at
+	// the same time as it sends SIGTERM, and kube-proxy / the gateway take a
+	// moment to stop routing to it. Closing at once would reset requests
+	// still arriving in that window. Done here rather than as a preStop
+	// sleep because the distroless image has no sleep binary.
+	delay := envDuration(log, "SHUTDOWN_DELAY", defaultShutdownDelay)
+	log.Info("shutdown signal received — waiting for endpoint removal, then draining", map[string]interface{}{"delay": delay.String()})
+	time.Sleep(delay)
 
 	// Order: (1) HTTP Shutdown — stop accepting new requests, drain
 	// in-flight; (2) metrics server Shutdown; (3) cancelBackground;
@@ -371,10 +384,11 @@ func main() {
 	// stops the audit-entry drainer; an in-flight delivery it interrupts is
 	// retried on the next start (the row is still pending, the key stable).
 	//
-	// Each server gets its own independent 30s budget rather than sharing
-	// one context sequentially — a slow API drain (in-flight requests
-	// finishing) would otherwise eat into, or exhaust, the time left for
-	// the metrics server's own shutdown.
+	// Each server gets its own independent budget (API 30s, metrics 10s)
+	// rather than sharing one context sequentially — a slow API drain
+	// (in-flight requests finishing) would otherwise eat into, or exhaust,
+	// the time left for the metrics server's own shutdown. SHUTDOWN_DELAY +
+	// 30s + 10s must stay under terminationGracePeriodSeconds (50).
 	apiShutdownCtx, cancelAPI := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelAPI()
 	if err := srv.Shutdown(apiShutdownCtx); err != nil {
@@ -447,7 +461,7 @@ func validateRequiredEnv(appEnv string) {
 		os.Getenv("DATABASE_URL") == "" {
 		missing = append(missing, "MIGRATION_DATABASE_URL: required when PG_BOUNCER_MODE=true — migrations must bypass PgBouncer")
 	}
-	isProd := appEnv == "production" || appEnv == "staging"
+	isProd := appEnv == "prod" || appEnv == "staging"
 	if isProd {
 		if v := os.Getenv("VALKEY_URL"); v != "" && !strings.HasPrefix(v, "rediss://") {
 			missing = append(missing, "VALKEY_URL: must use rediss:// in production/staging")
@@ -455,7 +469,7 @@ func validateRequiredEnv(appEnv string) {
 	}
 	// Every IAM producer Glue-frames its events outside dev; without a
 	// registry the notifier would silently publish plain JSON. Keyed on "not
-	// dev" rather than isProd so the chart's APP_ENV=prod is covered too.
+	// dev" rather than isProd, so every non-dev environment is covered.
 	if !isDevEnv(appEnv) && os.Getenv("CATALOG_SNS_TOPIC_ARN") != "" && os.Getenv("GLUE_REGISTRY_NAME") == "" {
 		missing = append(missing, "GLUE_REGISTRY_NAME: required with CATALOG_SNS_TOPIC_ARN outside dev (Glue registry iam-catalog-events)")
 	}
@@ -480,7 +494,7 @@ func validateRequiredEnv(appEnv string) {
 // plain-JSON events (no Glue registry) are allowed.
 func isDevEnv(appEnv string) bool {
 	switch appEnv {
-	case "dev", "development", "local", "test":
+	case "dev", "local", "test":
 		return true
 	}
 	return false
@@ -498,7 +512,7 @@ func validatePostgresConfig(appEnv, dsn string, warnings []pgcommon.ConfigWarnin
 	if dsn == "" {
 		missing = append(missing, "DATABASE_URL (or PG_USER + PG_DBNAME): PostgreSQL connection required — no DSN could be built")
 	}
-	isProd := appEnv == "production" || appEnv == "staging"
+	isProd := appEnv == "prod" || appEnv == "staging"
 	if isProd {
 		for _, w := range warnings {
 			if w.Key == "PG_SSLMODE" || w.Key == "DATABASE_URL" {

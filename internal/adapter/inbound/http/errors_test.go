@@ -112,7 +112,7 @@ func TestDomainToProblem_MaxBytesError(t *testing.T) {
 }
 
 func TestDomainToProblem_PgErrorUnavailableSQLState(t *testing.T) {
-	for _, code := range []string{"08006", "53300", "57014", "57P01", "58030"} {
+	for _, code := range []string{"08006", "53300", "57014", "57P01", "58030", "55P03"} {
 		t.Run(code, func(t *testing.T) {
 			pe := domainToProblem(&pgconn.PgError{Code: code, Message: "unavailable"})
 			assert.Equal(t, http.StatusServiceUnavailable, pe.Status())
@@ -129,4 +129,13 @@ func TestDomainToProblem_PgErrorNonUnavailableSQLState(t *testing.T) {
 func TestDomainToProblem_UnknownError_Returns500(t *testing.T) {
 	pe := domainToProblem(domain.NewError(domain.ErrConflict, "conflict"))
 	assert.Equal(t, http.StatusConflict, pe.Status())
+}
+
+func TestDomainToProblem_ValidationError_WithFieldName(t *testing.T) {
+	pe := domainToProblem(domain.NewError(domain.ErrValidation, "code must be 1-64 characters").
+		WithDetails(map[string]any{"field": "code"}))
+	require.Equal(t, http.StatusBadRequest, pe.Status())
+	assert.Equal(t, "VALIDATION_ERROR", pe.ErrorCode())
+	require.Len(t, pe.ValidationErrors, 1)
+	assert.Equal(t, "code", pe.ValidationErrors[0].Field)
 }

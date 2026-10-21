@@ -3,11 +3,13 @@
 # -----------------------------
 -include .env
 
-APP_NAME      ?= catalog-admin-config
+# APP_NAME is the service identity (gincommon ServiceName → the `service`
+# label and the iam_catalog_admin_ Tier 3 metric prefix), not the binary name.
+APP_NAME      ?= iam-catalog-admin
 APP_ENV       ?= dev
 GO            ?= go
 BUILD_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-BINARY        := bin/$(APP_NAME)
+BINARY        := bin/catalog-admin-config
 
 # Private modules — resolved via SSH (git@github.com:) using the global URL
 # rewrite. No tokens needed for local dev; an SSH key registered with the
@@ -25,6 +27,7 @@ TEST_UNIT_PKGS := ./test/unit/...
 TEST_PG_PKGS   := ./test/postgres/...
 TEST_INT_PKGS  := ./test/integration/...
 TEST_E2E_PKGS  := ./test/e2e/...
+TEST_E2E_BINARY_PKGS := ./test/e2ebinary/...
 
 # White-box (package-internal) tests run alongside test/unit — these
 # exercise package-private helpers (isOperatorOrSystemErrorSQLState, requireOperator,
@@ -47,7 +50,7 @@ COVER_PKG_LIST := $(shell $(GO) list ./internal/... ./pkg/... 2>/dev/null | tr '
 # Every build tag a test file here declares (integration and e2e test suites). vet and lint run a
 # second pass with all of them — CI's quality gate calls `make vet` /
 # `make lint`, so without it the tagged test files were never checked.
-ALL_TEST_TAGS := integration,e2e
+ALL_TEST_TAGS := integration,e2e,e2ebinary
 
 SCHEMA_GOV_IMAGE ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
 GLUE_REGISTRY_NAME ?= iam-catalog-events
@@ -69,6 +72,7 @@ help:
 	@echo "  make test-unit       - unit tests only (no Docker required)"
 	@echo "  make test-postgres   - Postgres-backed repository/migration tests (requires Docker)"
 	@echo "  make test-integration - Glue + SNS + SQS event tests against floci (requires Docker)"
+	@echo "  make test-e2e-binary - real compiled binary against the docker-compose stack (make build + make docker-up)"
 	@echo "  make test-e2e        - full-stack HTTP tests against real Postgres+Valkey (requires Docker)"
 	@echo "  make test-ci         - unit + postgres + integration + e2e with merged coverage (used in CI)"
 	@echo "  make race            - unit tests with -race"
@@ -77,7 +81,9 @@ help:
 	@echo "  make cover           - merged coverage HTML report across unit+postgres+integration+e2e (requires Docker)"
 	@echo "  make cover-func      - merged coverage summary by function across unit+postgres+integration+e2e (requires Docker)"
 	@echo "  make validate-metrics - validate metric names/suffixes against the observability standard"
-	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + helm-check + test-ci + build"
+	@echo "  make metrics-lint    - platform-gincommon metricslint: scrape, references, inventory drift"
+	@echo "  make metrics-inventory - regenerate docs/observability/metric-registry.md"
+	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + metrics-lint + helm-check + test-ci + build"
 	@echo "  make helm-check      - lint chart + template all env values files (requires helm >= 3.17)"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
@@ -162,7 +168,16 @@ test-postgres:
 
 .PHONY: test-e2e
 test-e2e:
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 300s -v
+	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 420s -v
+
+# test-e2e-binary drives the real compiled binary (run `make build` first)
+# over HTTP against the docker-compose stack (`make docker-up`: Postgres,
+# Valkey, floci with the SNS topic, queues and Glue schema) and a fake Audit
+# Log — the one tier that runs main() itself (test/e2ebinary's package doc).
+# Not part of test-ci's coverage: CI runs it as its own e2e-binary job.
+.PHONY: test-e2e-binary
+test-e2e-binary:
+	$(GO) test $(TEST_E2E_BINARY_PKGS) -tags=e2ebinary -count=1 -timeout 300s -v
 
 .PHONY: test-integration
 test-integration:
@@ -300,8 +315,22 @@ helm-check:
 validate-metrics:
 	python3 scripts/validate_metrics.py
 
+# metrics-lint: platform-gincommon's metricslint over a real /metrics scrape
+# (registry compliance, label vocabulary), rule/dashboard/doc references,
+# docs/observability/metric-registry.md drift, and every alert's runbook link.
+.PHONY: metrics-lint
+metrics-lint:
+	bash .github/scripts/metricslint.sh
+	python3 .github/scripts/check-alert-runbooks.py
+
+# metrics-inventory: regenerate docs/observability/metric-registry.md from the
+# pinned registry and a real scrape (metrics-lint fails when it is stale).
+.PHONY: metrics-inventory
+metrics-inventory:
+	METRICS_INVENTORY_WRITE=1 bash .github/scripts/metricslint.sh
+
 .PHONY: ci
-ci: tidy fmt-check vet lint arch-lint validate-metrics helm-check test-ci build
+ci: tidy fmt-check vet lint arch-lint validate-metrics metrics-lint helm-check test-ci build
 
 # -----------------------------
 # COVERAGE

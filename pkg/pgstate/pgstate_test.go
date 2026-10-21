@@ -20,3 +20,13 @@ func TestIsOperatorOrSystemError(t *testing.T) {
 	assert.False(t, pgstate.IsOperatorOrSystemError(&pgconn.PgError{Code: "23505"}), "unique violation — unrelated")
 	assert.False(t, pgstate.IsOperatorOrSystemError(nil), "nil is never a PgError")
 }
+
+func TestIsUnavailable(t *testing.T) {
+	for _, code := range []string{"08006", "53300", "57014", "57P01", "58030", "55P03"} {
+		assert.True(t, pgstate.IsUnavailable(&pgconn.PgError{Code: code}), code)
+	}
+	for _, code := range []string{"23505", "22021", "40P01"} {
+		assert.False(t, pgstate.IsUnavailable(&pgconn.PgError{Code: code}), code)
+	}
+	assert.False(t, pgstate.IsUnavailable(nil))
+}

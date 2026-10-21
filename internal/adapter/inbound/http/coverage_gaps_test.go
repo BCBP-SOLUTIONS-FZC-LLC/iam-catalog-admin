@@ -95,7 +95,7 @@ func newTestRouterWithSpec(spec []byte) *Router {
 	deptSvc := newTestDepartmentService()
 	planSvc := newTestPlanService()
 	return NewRouter(RouterConfig{
-		GinConfig:         gincommon.Config{ServiceName: "test", Domain: "iam", Environment: "test"},
+		GinConfig:         gincommon.Config{ServiceName: "iam-catalog-admin", Domain: "iam", Environment: "test"},
 		Docs:              DocsConfig{Environment: "dev"},
 		DepartmentHandler: NewDepartmentHandler(deptSvc),
 		PlanHandler:       NewPlanHandler(planSvc),

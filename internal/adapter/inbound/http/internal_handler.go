@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 )
 
@@ -33,7 +32,7 @@ func NewInternalHandler(depts *service.DepartmentService, plans *service.PlanSer
 // @Router       /internal/departments [get]
 func (h *InternalHandler) Departments(c *gin.Context) {
 	if err := requireSystem(c); err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	// Record query start time before hitting the service so as_of reflects
@@ -41,7 +40,7 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 	fetchedAt := time.Now().UTC()
 	depts, err := h.depts.List(c.Request.Context(), false)
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	items := make([]DepartmentResponse, len(depts))
@@ -67,12 +66,12 @@ func (h *InternalHandler) Departments(c *gin.Context) {
 // @Router       /internal/plans [get]
 func (h *InternalHandler) Plans(c *gin.Context) {
 	if err := requireInternalCaller(c); err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	plans, err := h.plans.List(c.Request.Context())
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	items := make([]PlanResponse, len(plans))

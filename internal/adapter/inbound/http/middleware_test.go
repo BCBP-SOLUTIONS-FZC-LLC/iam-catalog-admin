@@ -9,6 +9,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/requestctx"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,13 +25,43 @@ func runMiddleware(mw gin.HandlerFunc, req *http.Request) *httptest.ResponseReco
 
 func TestRequireOperatorRole(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqWithRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{Roles: []string{"platform_operator"}}))
+	reqWithRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{UserID: uuid.New(), Roles: []string{"platform_operator"}}))
 	w := runMiddleware(RequireOperatorRole(), reqWithRole)
 	assert.NotEqual(t, http.StatusForbidden, w.Code)
 
-	reqNoRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{Roles: []string{"tenant_admin"}}))
+	reqNoRole := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{UserID: uuid.New(), Roles: []string{"tenant_admin"}}))
 	w = runMiddleware(RequireOperatorRole(), reqNoRole)
 	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+// TestRequireOperator_RejectsServiceIdentity: the mesh service identities
+// (x-user-id: iam-system → uuid.Nil; commercial-system → its fixed UUID) are
+// refused on operator routes even with the platform_operator role, at both
+// the route gate and the in-handler re-check, so no write can be made — or
+// audited — without a real actor.
+func TestRequireOperator_RejectsServiceIdentity(t *testing.T) {
+	for name, id := range map[string]uuid.UUID{
+		"iam-system":        uuid.Nil,
+		"commercial-system": uuid.MustParse(domain.CommercialSystemActorID),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			sys := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{
+				UserID: id, Roles: []string{"platform_operator", name},
+			}))
+			w := runMiddleware(RequireOperatorRole(), sys)
+			assert.Equal(t, http.StatusForbidden, w.Code)
+			assert.Contains(t, w.Body.String(), "service identities are for internal reads only")
+			assert.Contains(t, w.Body.String(), "INSUFFICIENT_ROLE")
+
+			gin.SetMode(gin.TestMode)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = sys
+			err := requireOperator(c)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, domain.ErrInsufficientRole)
+		})
+	}
 }
 
 func TestRequireSystemRole(t *testing.T) {

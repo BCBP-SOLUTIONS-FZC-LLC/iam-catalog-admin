@@ -39,7 +39,7 @@ func IdentityBridgeMiddleware() gin.HandlerFunc {
 			// commercial-system maps to its own fixed UUID — NOT uuid.Nil — so
 			// request logs and any future audit entries show a distinct principal
 			// rather than the iam-system sentinel (CD-19, LLD §10).
-			userID = uuid.MustParse(domain.CommercialSystemActorID)
+			userID = commercialSystemUserID
 		default:
 			id, err := uuid.Parse(platformRc.UserID)
 			if err != nil {
@@ -161,6 +161,10 @@ func RequireOperatorRole() gin.HandlerFunc {
 			gincommon.AbortWithProblem(c, problem.NewForbiddenError("operator route requires platform_operator role").WithCode("INSUFFICIENT_ROLE"))
 			return
 		}
+		if isServiceIdentity(rc) {
+			gincommon.AbortWithProblem(c, problem.NewForbiddenError(serviceIdentityOnOperatorRoute).WithCode("INSUFFICIENT_ROLE"))
+			return
+		}
 		c.Next()
 	}
 }
@@ -192,7 +196,29 @@ func requireOperator(c *gin.Context) error {
 	if !rc.IsOperator() {
 		return domain.NewError(domain.ErrInsufficientRole, "platform_operator required")
 	}
+	if isServiceIdentity(rc) {
+		return domain.NewError(domain.ErrInsufficientRole, serviceIdentityOnOperatorRoute)
+	}
 	return nil
+}
+
+// serviceIdentityOnOperatorRoute rejects the mesh service identities on
+// operator routes: iam-system (x-user-id: iam-system, mapped to uuid.Nil by
+// IdentityBridgeMiddleware) and commercial-system (mapped to
+// domain.CommercialSystemActorID). They exist for the mesh-internal
+// CAT-I1/CAT-I2 reads only; on a write they would also leave an audit entry
+// with no attributable human actor.
+const serviceIdentityOnOperatorRoute = "operator routes require a user identity; service identities are for internal reads only"
+
+// commercialSystemUserID is the fixed UUID IdentityBridgeMiddleware maps
+// x-user-id: commercial-system to (CD-19).
+var commercialSystemUserID = uuid.MustParse(domain.CommercialSystemActorID)
+
+// isServiceIdentity reports whether the caller's user ID is one of the
+// mesh service identities rather than a human operator, whatever roles the
+// gateway forwarded with it.
+func isServiceIdentity(rc *requestctx.RequestContext) bool {
+	return rc.UserID == uuid.Nil || rc.UserID == commercialSystemUserID
 }
 
 // requireSystem is the defense-in-depth gate re-checked inside CAT-I1.

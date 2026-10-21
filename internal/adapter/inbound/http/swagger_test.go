@@ -35,16 +35,16 @@ func TestSwaggerThemeHandler(t *testing.T) {
 
 // Scenario CA-DOCS-03: production mode + wrong/missing DOCS_AUTH_TOKEN → 401 unauthorized.
 // NewRouter's docs auth gate (registerDocsRoutes) checks Authorization: Bearer <token>
-// when Environment="production" and AuthToken is set. A wrong or absent token must
+// when Environment="prod" and AuthToken is set. A wrong or absent token must
 // return 401 — not 404 or a pass-through — before the Swagger handler fires.
 func TestSwagger_ProductionWrongToken_Returns401(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	const secret = "prod-secret"
 	router := NewRouter(RouterConfig{
-		GinConfig: gincommon.Config{ServiceName: "test", Domain: "iam", Environment: "test"},
+		GinConfig: gincommon.Config{ServiceName: "iam-catalog-admin", Domain: "iam", Environment: "test"},
 		Docs: DocsConfig{
-			Environment: "production",
+			Environment: "prod",
 			Enabled:     true,
 			AuthToken:   secret,
 		},

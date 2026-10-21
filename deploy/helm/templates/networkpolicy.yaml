@@ -31,13 +31,26 @@ spec:
         - port: {{ .Values.service.port }}
           protocol: TCP
 
-    # Allow internal service-to-service traffic within the same namespace
-    # (CAT-I1/CAT-I2, mesh-only — LLD §5, §10).
+    # Allow internal service-to-service traffic (CAT-I1/CAT-I2, mesh-only —
+    # LLD §5, §10) from the named callers only. Roles arrive as
+    # gateway-injected headers that this service trusts, so an open
+    # namespace-wide rule would let any pod in it act as platform_operator.
+    {{- with .Values.networkPolicy.internalCallers }}
     - from:
-        - podSelector: {}
+        {{- range . }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml .podSelector | nindent 14 }}
+          {{- with .namespaceSelector }}
+          namespaceSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+        {{- end }}
       ports:
-        - port: {{ .Values.service.port }}
+        - port: {{ $.Values.service.port }}
           protocol: TCP
+    {{- end }}
 
     # Allow Prometheus to scrape :9090/metrics — restricted to the
     # monitoring namespace. Metrics live on a SEPARATE port from the API,

@@ -318,11 +318,10 @@ func asyncRenderPropTable(w *bytes.Buffer, schema asyncCatalogSchema) {
 	w.WriteString(`</tbody></table>`)
 }
 
+// asyncRefName returns the last path segment of a $ref (strings.Split
+// always returns at least one element, so the index is safe).
 func asyncRefName(ref string) string {
 	parts := strings.Split(ref, "/")
-	if len(parts) == 0 {
-		return ""
-	}
 	return parts[len(parts)-1]
 }
 

@@ -57,12 +57,12 @@ func TestReadyz_CacheDown(t *testing.T) {
 }
 
 // TestDocsRoutes_Inactive_Returns404 verifies that when docs are not active
-// (production + disabled), the /swagger/* routes are never registered.
+// (prod + disabled), the /swagger/* routes are never registered.
 func TestDocsRoutes_Inactive_Returns404(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	registerDocsRoutes(r, RouterConfig{
-		Docs: DocsConfig{Environment: "production", Enabled: false},
+		Docs: DocsConfig{Environment: "prod", Enabled: false},
 	})
 
 	w := httptest.NewRecorder()
@@ -100,7 +100,7 @@ func TestRegisterDocsRoutes_ProdNoAuthToken_WithLogger(t *testing.T) {
 	r := gin.New()
 	l := &warnCaptureLogger{}
 	registerDocsRoutes(r, RouterConfig{
-		Docs:      DocsConfig{Environment: "production", Enabled: true, AuthToken: ""},
+		Docs:      DocsConfig{Environment: "prod", Enabled: true, AuthToken: ""},
 		GinConfig: gincommon.Config{Logger: l},
 	})
 	assert.True(t, l.warned, "expected Warn to be called for unauthenticated production docs")
@@ -112,7 +112,7 @@ func newTestRouter() *Router {
 	deptSvc := newTestDepartmentService()
 	planSvc := newTestPlanService()
 	return NewRouter(RouterConfig{
-		GinConfig:         gincommon.Config{ServiceName: "test", Domain: "iam", Environment: "test"},
+		GinConfig:         gincommon.Config{ServiceName: "iam-catalog-admin", Domain: "iam", Environment: "test"},
 		Docs:              DocsConfig{Environment: "dev"},
 		DepartmentHandler: NewDepartmentHandler(deptSvc),
 		PlanHandler:       NewPlanHandler(planSvc),

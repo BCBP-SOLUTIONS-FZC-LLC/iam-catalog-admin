@@ -14,7 +14,7 @@
 # Labels
 # ──────
 # All metrics carry:
-#   environment — "staging" | "production"
+#   environment — "staging" | "prod"
 #   registry    — GLUE_REGISTRY_NAME
 #
 # glue_schema_version additionally carries:
@@ -48,6 +48,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#schemabreakingchangeblocked"
           summary: >-
             Breaking schema change blocked in {{ $labels.registry }} ({{ $labels.environment }})
           description: >-
@@ -59,7 +60,7 @@ groups:
 
       # ── Orphan accumulation ──────────────────────────────────────────────────
       # Orphaned schemas are registered in Glue but have no corresponding file in
-      # internal/adapter/outbound/eventbus/schemas/. They accumulate when schemas
+      # internal/adapter/outbound/events/schemas/. They accumulate when schemas
       # are renamed or retired without being removed from the registry.
       # Default threshold: 5.
       - alert: SchemaOrphanCountHigh
@@ -70,12 +71,13 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#schemaorphancounthigh"
           summary: >-
             High orphaned schema count in {{ $labels.registry }} ({{ $labels.environment }})
           description: >-
             {{ $value | humanize }} schemas are registered in Glue registry
             {{ $labels.registry }} ({{ $labels.environment }}) but have no
-            corresponding file in internal/adapter/outbound/eventbus/schemas/.
+            corresponding file in internal/adapter/outbound/events/schemas/.
             Run `schema-gov prune --registry {{ $labels.registry }} --env {{ $labels.environment }}`
             for a dry-run list, or trigger the schema-prune workflow with dry_run=false to
             archive and remove them (archives to docs/schema-archive/ before deleting).
@@ -92,6 +94,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#schemaregistrationspike"
           summary: >-
             Unusually high schema registration count in {{ $labels.registry }} ({{ $labels.environment }})
           description: >-
@@ -115,6 +118,7 @@ groups:
           severity: warning
           team: platform
         annotations:
+          runbook: "docs/observability/runbooks.md#schemaversionchurn"
           summary: >-
             Schema {{ $labels.schema }} in {{ $labels.registry }} has churned {{ $value | humanize }} versions in 7d
           description: >-

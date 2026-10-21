@@ -111,10 +111,17 @@ highlights most relevant to day-to-day work:
   `DepartmentsKey`/`PlansKey`), read-through in the relevant service method, invalidate
   post-commit in the write path, and add a row to `CACHE_DESIGN.md`'s table and
   [api-and-events.md](api-and-events.md#caching).
-- **New business metric:** Add to `internal/adapter/outbound/metrics/metrics.go`'s `build()`
-  function (both the `var` declaration and the `prometheus.New*Vec` construction), pre-initialize
-  known label values in `registerOnto` so dashboards show `0` rather than "no data" before the
-  first event, and document it in [operations.md](operations.md#metrics).
+- **New business metric:** Add to `internal/adapter/outbound/metrics/metrics.go`: the `var`, its
+  construction in `build()` with gincommon's constructor wrapped in `must(...)`
+  (`gincommon.NewCounterVec`/`NewGaugeVec`/`NewGauge`/`NewHistogramVec` — never `prometheus.New*`,
+  which `validate_metrics.py` rejects), a nil-safe recording helper, and pre-initialized label
+  values in `registerOnto`. Record a sample in `exerciseEveryCollector` (`standard_test.go`), run
+  `make metrics-inventory` and commit `docs/observability/metric-registry.md`, and document it in
+  [operations.md](operations.md#metrics). If it backs a new alert, add a heading to
+  `docs/observability/runbooks.md` and run `.github/scripts/check-alert-runbooks.py --write`.
+- **New consumer of CAT-I1/CAT-I2:** add its pod labels to `networkPolicy.internalCallers` in
+  `deploy/helm/values.yaml` (the API port is closed to every other pod), and have it call as
+  `x-user-id: iam-system` with the `iam-system` role.
 - **Changing `DepartmentCatalogChanged` or adding an event:** edit `api/asyncapi.yaml` first.
   - Run `make extract-schemas` and commit the regenerated `internal/adapter/outbound/events/schemas/*.json`; CI's `extract --check` fails on drift.
   - For a new event, also add it to `schemaFiles` in `events/schemas.go` and `name_for` in `.github/scripts/stage-produced-event-schemas.sh`, and give it an HLD §9.4 catalogue entry (CAT-EVT-5).
@@ -127,7 +134,8 @@ highlights most relevant to day-to-day work:
    package it exercises, e.g. `internal/core/service/*_extended_test.go`) → implement in the
    service → wire in the handler → update swaggo annotations → `make swag` → `make test-postgres`
    if the change touches a migration or a DB-trigger interaction → `make test-e2e` for a
-   full-stack check.
+   full-stack check, and `make build && make test-e2e-binary` (with `make docker-up`) when the
+   change touches `main.go`, env handling or wiring.
 2. **DB schema/trigger change:** Write the migration SQL (`.up.sql` + `.down.sql`) → run
    `make test-postgres` → verify constraint/trigger tests in `test/postgres/constraints_test.go`.
 3. **Cache invalidation change:** Update both the cache-writer (service method, post-write) and
@@ -142,11 +150,19 @@ highlights most relevant to day-to-day work:
    drifted from each other more than once; each time, a dedicated audit pass found and fixed it.
    Treat the LLD as living documentation that must track the code, not a one-time artifact.
 6. **Before opening a PR:** `make ci` (tidy + fmt-check + vet + lint + arch-lint +
-   validate-metrics + test-ci + build) locally
+   validate-metrics + metrics-lint + test-ci + build) locally. On a machine where other suites
+   are loading Docker the e2e tier can exceed its 7-minute timeout; run it alone with a longer
+   `-timeout` to confirm, rather than raising the Makefile limit
    mirrors what `validate-quality.yml`/`validate-test.yml` run in CI, including the ≥98% coverage
    gate and the `go-arch-lint` architecture check.
 
 # Troubleshooting
+
+**`make docker-up` Postgres exits: "data directory was initialized by PostgreSQL version 16, which
+is not compatible with this version 17":** the `catalog_admin_pg` volume predates the compose
+file's move to `postgres:17-alpine`. `docker compose down -v` (or `docker volume rm
+iam-catalog-admin_catalog_admin_pg`) recreates it — this deletes local dev data. `make
+test-e2e-binary` can instead be pointed at any Postgres 17 via `E2E_PG_ADMIN_URL`.
 
 **Optimistic lock conflict (409) on CAT-2/CAT-5:** Concurrent edit detected — the client must
 re-read the current `record_version` (returned in the `409` body) and retry.
@@ -168,7 +184,7 @@ than crashing, since cache TTL misconfiguration is low-stakes. Fix the env var a
 startup log — `"audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset"` means the drainer never
 started (entries are safe; they accumulate until the URL is set, and
 `iam_catalog_admin_audit_delivery_enabled` reads `0`). Otherwise Audit Log is
-unreachable or erroring (`iam_catalog_admin_audit_delivery_total{outcome="retry"}`, `last_error` on
+unreachable or erroring (`iam_catalog_admin_audit_delivery_total{outcome="error"}`, `last_error` on
 the rows); check the NetworkPolicy egress (`networkPolicy.auditLogEgress`). If the pod panics at
 startup with `AUDIT_PLATFORM_TENANT_ID: required with AUDIT_LOG_BASE_URL`, set the sentinel UUID
 Audit Log publishes. For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
@@ -218,13 +234,13 @@ See [api-and-events.md](api-and-events.md) for the full response shape.
 
 | `errorCode` | HTTP | Extra field(s) | Meaning |
 |---|---|---|---|
-| `VALIDATION_ERROR` | 400 | — | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), whitespace-only name, negative limit/trial-days, `audit_query_window_days` < 1, unrecognized `custom_branding`, or `record_version=0` on a PATCH. |
+| `VALIDATION_ERROR` | 400 | `validationErrors[].field` when one field is at fault | A request body fails a field-level check — malformed JSON, missing `code`/`name` (CAT-1), a `code` outside `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, a whitespace-only `name`/`display_name` or one over 200 characters or with control characters, a Postgres data exception (SQLSTATE class `22`, e.g. a NUL byte), negative limit/trial-days, `audit_query_window_days` < 1, unrecognized `custom_branding`, or `record_version=0` on a PATCH. |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | — | A POST/PUT/PATCH `Content-Type` isn't `application/json` (`RequireJSONContentType`). |
 | `PAYLOAD_TOO_LARGE` | 413 | — | Request body exceeds the 1 MB cap (`Content-Length` pre-check or `http.MaxBytesReader`). |
 | `NO_MUTABLE_FIELD` | 400 | — | CAT-2 body has neither `name` nor `is_active`; or CAT-5 body has no mutable field set at all. |
 | `INVALID_FEATURE_VALUE` | 400 | — | CAT-5's `feature_set` contains a non-scalar value (nested object/array barred). |
 | `MISSING_IDENTITY_HEADERS` | 401 | — | `x-user-id`/`x-tenant-id` absent or not a valid UUID (`IdentityBridgeMiddleware`), or a defense-in-depth re-check finds no identity context at all. |
-| `INSUFFICIENT_ROLE` | 403 | — | Caller lacks the role a route requires — `platform_operator` for CAT-1–5, `iam-system` for CAT-I1/CAT-I2 (iam-system only), or `iam-system`/`commercial-system` for CAT-I2. |
+| `INSUFFICIENT_ROLE` | 403 | — | Caller lacks the role a route requires — `platform_operator` for CAT-1–5, `iam-system` for CAT-I1/CAT-I2 (iam-system only), or `iam-system`/`commercial-system` for CAT-I2 — or calls an operator route as a service identity (`iam-system`/`commercial-system`), which is for the internal reads only. |
 | `DEPARTMENT_NOT_FOUND` | 404 | — | No `departments` row for the given ID (CAT-2, CAT-7). |
 | `PLAN_NOT_FOUND` | 404 | — | No `plans` row for the given tier code (CAT-4, CAT-5), including an unrecognized code. |
 | `FIELD_IMMUTABLE` | 422 | `validationErrors[].field` (`"code"` or `"is_system"`) | CAT-2 body includes `code` or `is_system` (D-2/D-10, D-7/D-11). |
@@ -232,7 +248,7 @@ See [api-and-events.md](api-and-events.md) for the full response shape.
 | `SYSTEM_NAME_IMMUTABLE` | 422 | — | CAT-2 attempted a `name` change on an `is_system=true` department (D-11). |
 | `OPTIMISTIC_LOCK_CONFLICT` | 409 | `detail` includes current `record_version` | CAT-2/CAT-5's `record_version` didn't match the current row. |
 | `CONFLICT` | 409 | — | CAT-1's `code` already exists (unique violation on `uq_departments_code`, D-10). |
-| `DB_UNAVAILABLE` | 503 | — | A raw Postgres error whose SQLSTATE class (`08`/`53`/`57`/`58`) indicates connectivity/resource exhaustion (`pgcommon.IsConnectionException`/`IsInsufficientResources`/`pgstate.IsOperatorOrSystemError`). |
+| `DB_UNAVAILABLE` | 503 | — | A raw Postgres error whose SQLSTATE class (`08`/`53`/`57`/`58`) or code (`57014` statement timeout, `55P03` lock timeout) indicates connectivity, resource exhaustion or a timeout (`pgstate.IsUnavailable`). |
 | `DEPENDENCY_UNAVAILABLE` | 503 | — | A DB error that isn't a recognized SQL-protocol error, `DomainError`, `pgx.ErrNoRows`, or a context cancellation — catch-all for transport failures. |
 | `CACHE_UNAVAILABLE` | 503 | — | Mapped but **never emitted** — cache failures are advisory and fall through to Postgres silently (CAT-FAIL-1). |
 | `METHOD_NOT_ALLOWED` | 405 | — | `DELETE /operator/departments/:id` (CAT-3), or any route hit with a disallowed HTTP verb (the router's `NoMethod` handler). |
@@ -241,6 +257,6 @@ See [api-and-events.md](api-and-events.md) for the full response shape.
 
 ---
 
-**LLD version:** v1.52 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
+**LLD version:** v1.55 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
 history table before assuming any section number or claim above is still current; this service's
 own history shows the LLD gets corrected via dedicated audit passes fairly often.

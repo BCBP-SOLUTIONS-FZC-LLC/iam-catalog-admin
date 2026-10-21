@@ -99,13 +99,13 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	// this harness can never drift from the production route table
 	// (LLD §5, §10).
 	gin.SetMode(gin.TestMode)
-	cfg := gincommon.Config{ServiceName: "iam-catalog-admin-e2e", Domain: "iam", Environment: "test"}
+	cfg := gincommon.Config{ServiceName: "iam-catalog-admin", Domain: "iam", Environment: "test"}
 	// Prime gincommon's metrics-init API the same way main.go does, before
-	// Register, so catalog_admin_* collectors land on MetricsRegisterer
-	// with matching {service, version} labels. NewRouter re-applies the
-	// same middleware slice; metrics.Init is sync.Once.
+	// Register, so iam_catalog_admin_* collectors land on MetricsRegisterer
+	// with matching {domain, service, environment} labels. NewRouter
+	// re-applies the same middleware slice; metrics init is first-call-wins.
 	_ = gincommon.ObservabilityMiddlewares(cfg)
-	catmetrics.Register(gincommon.MetricsRegisterer(), gincommon.MetricsConstLabels())
+	catmetrics.Register(gincommon.MetricsRegisterer())
 
 	router := httpadapter.NewRouter(httpadapter.RouterConfig{
 		GinConfig: cfg,

@@ -311,8 +311,13 @@ jobs:
             echo "PROMETHEUS_URL not set — skipping error-rate check"
             exit 0
           fi
-          # status_class="5xx" matches the label emitted by platform-gincommon.
-          QUERY='sum(rate(http_requests_total{job=~".*iam-catalog-admin.*",status_class="5xx"}[2m]))/sum(rate(http_requests_total{job=~".*iam-catalog-admin.*"}[2m]))'
+          # platform_http_requests_total is platform-gincommon's Tier 1 HTTP
+          # counter (status_class="5xx" as before). domain/environment pin the
+          # gate to this deployment's prod series (chart APP_ENV=prod), so a
+          # same-named job in another environment can't skew the ratio.
+          # metric_status: proposed — platform_http_requests_total is a Proposed
+          # registry entry awaiting observability governance ratification.
+          QUERY='sum(rate(platform_http_requests_total{domain="iam",environment="prod",job=~".*iam-catalog-admin.*",status_class="5xx"}[2m]))/sum(rate(platform_http_requests_total{domain="iam",environment="prod",job=~".*iam-catalog-admin.*"}[2m]))'
           # Sleep AFTER confirming Prometheus is configured so the 2-minute window
           # only runs when there is actually something to measure.
           sleep 120

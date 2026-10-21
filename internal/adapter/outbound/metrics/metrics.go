@@ -1,46 +1,47 @@
 // Package metrics registers this service's own business metrics, following the
 // Enterprise Platform Observability Standard (Tier 3 service-specific metrics):
 // primary names use the iam_catalog_admin_* prefix (<domain>_<service>_<metric>),
-// distinct from the generic HTTP request metrics platform-gincommon's
-// ObservabilityMiddlewares already registers automatically (http_requests_total/
-// http_request_duration_seconds — shared, service-agnostic names/labels across
-// the whole IAM fleet). RequestsTotal/RequestDuration are this service's own
+// distinct from the generic Tier 1 HTTP request metrics platform-gincommon's
+// ObservabilityMiddlewares already registers automatically
+// (platform_http_requests_total/platform_http_request_duration_seconds — shared,
+// service-agnostic names/labels across the whole platform). RequestsTotal/RequestDuration are this service's own
 // LLD §11.2 metrics — exact status code and a real bucketed histogram, not
 // status_class/generic le buckets.
 //
-// Required labels (domain, service, environment) are injected as ConstLabels via
-// Register so instrumentation code cannot omit or misspell them. The domain label
+// Every collector is built with platform-gincommon's Tier 3 constructors
+// (NewCounterVec / NewGaugeVec / NewGauge / NewHistogramVec), as in
+// iam-org-membership: the required labels (domain, service, environment) are
+// injected as ConstLabels by gincommon, so instrumentation code cannot omit or
+// misspell them, and naming/label rules are enforced at startup. The domain label
 // ("iam") enables cross-domain PromQL filtering even for Tier 3 metrics whose
 // domain is also encoded in the metric name prefix.
 //
-// Backward compatibility: the deprecated catalog_admin_* series are emitted in
-// parallel during the sunset period. Remove the Deprecated* vars and their
-// registration once all dashboards, alerts, and SLO rules have migrated to the
-// iam_catalog_admin_* names (deploy/monitoring/ files in this repo are already
-// migrated — only external consumers need a sunset window).
+// The pre-standard catalog_admin_* twins are removed, with no compatibility
+// period: like the platform libraries' legacy names, they were never deployed
+// to dev or production, so no dashboard, alert or stored series depends on them.
 package metrics
 
 import (
+	"errors"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 )
 
 var (
-	// ── Tier 1: platform_* — platform-shared metrics ───────────────────────
+	// ── Tier 1: platform_* — registry-owned, platform-shared ─────────────
 	//
-	// DependencyRequestSeconds tracks outbound HTTP call duration for every
-	// external dependency this service calls (currently: Audit Log AL-5).
-	// Tier 1 — platform_dependency_request_seconds is ratified across the
-	// IAM fleet (same metric emitted by iam-org-membership's catalogadmin
-	// client and others). Required labels (domain, service, environment) are
-	// ConstLabels; variable labels are dependency and result.
-	//
-	// result values:
-	//   success         — 200/201 from dependency
-	//   transient_error — 429/5xx or transport timeout (retryable)
-	//   rejected        — permanent 4xx (non-retryable)
-	//   error           — client-side build/transport failure
+	// DependencyRequestSeconds is the registry's
+	// platform_dependency_request_seconds{dependency, operation, outcome}:
+	// client-observed wall time of one outbound call. platform-events owns
+	// the collector (it records its SNS publish and Glue codec calls on it);
+	// this service adds its AL-5 deliveries (dependency="auditlog",
+	// operation="write_entry") on the same collector — built from the
+	// registry entry via gincommon.NewSharedHistogramVec, or adopted when
+	// platform-events registered it first — so name, help, labels and
+	// buckets match the rest of the fleet.
 	DependencyRequestSeconds *prometheus.HistogramVec
 
 	// ── Tier 3: iam_catalog_admin_* — service-specific metrics ────────────
@@ -74,14 +75,10 @@ var (
 	// Bucket boundaries land exactly on §11.1's SLO thresholds (15ms/30ms/40ms/
 	// 100ms) so burn-rate `le` selectors are exact, not interpolated.
 	RequestDuration *prometheus.HistogramVec
-	// EventPublishTotal counts SNS publish attempts for DepartmentCatalogChanged
-	// and PlanCatalogChanged, labelled by event_type and outcome (success|error).
-	// Enables dashboards and alerts on cache-invalidation event delivery health
-	// without relying on SNS-side CloudWatch metrics.
-	EventPublishTotal *prometheus.CounterVec
-	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome
-	// (delivered|rejected|retry), LLD §7.6.1/§11.2. No deprecated twin: it
-	// is new, so there is no legacy series to sunset.
+	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome, LLD
+	// §7.6.1/§11.2. outcome is a registry-controlled label, so its values are
+	// the registry's fixed set: AuditOutcomeDelivered (success),
+	// AuditOutcomeRejected (failure) and AuditOutcomeRetry (error).
 	AuditDeliveryTotal *prometheus.CounterVec
 	// AuditEntries is the pending_audit_entries row count by status
 	// (pending|failed), refreshed by the drainer every tick. A growing
@@ -94,281 +91,219 @@ var (
 	// AuditEntries is reported either way, so a forgotten URL in production
 	// still shows up as a growing pending count.
 	AuditDeliveryEnabled prometheus.Gauge
-
-	// ── Deprecated legacy metrics — backward-compat sunset period ──────────
-	//
-	// These catalog_admin_* series are emitted in parallel with the
-	// iam_catalog_admin_* primaries above per the Enterprise Platform
-	// Observability Standard's backward-compatibility requirement. They carry
-	// identical values. Remove after the approved sunset date.
-	DeprecatedCacheHits               *prometheus.CounterVec
-	DeprecatedCacheMisses             *prometheus.CounterVec
-	DeprecatedWritesTotal             *prometheus.CounterVec
-	DeprecatedOptimisticLockConflicts *prometheus.CounterVec
-	DeprecatedRequestsTotal           *prometheus.CounterVec
-	DeprecatedRequestDuration         *prometheus.HistogramVec
 )
 
-// build (re)creates every collector above with constLabels applied and assigns
-// them to the package vars. Called at package init with no labels (so code and
-// tests that reference these vars work before Register runs) and again from
-// Register with the production {service, version, environment} labels — the
-// second build wins because Register always runs before the metrics are scraped
-// or incremented in the real binary.
-func build(constLabels prometheus.Labels) {
-	// ── Tier 1: platform_dependency_request_seconds ────────────────────────
-	DependencyRequestSeconds = prometheus.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:        "platform_dependency_request_seconds",
-			Help:        "Outbound HTTP dependency call duration in seconds, labelled by dependency and result. Tier 1 — platform-shared metric ratified across the IAM fleet.",
-			Buckets:     []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
-			ConstLabels: constLabels,
-		},
-		[]string{"dependency", "result"},
-	)
+// AuditDeliveryTotal outcome values, from the observability registry's
+// fixed `outcome` vocabulary (success | failure | error).
+const (
+	// AuditOutcomeDelivered: AL-5 accepted the entry (201/200); row deleted.
+	AuditOutcomeDelivered = "success"
+	// AuditOutcomeRejected: AL-5 rejected it with a non-retryable 4xx; row
+	// parked failed.
+	AuditOutcomeRejected = "failure"
+	// AuditOutcomeRetry: transport error, 429 or 5xx; row retried with backoff.
+	AuditOutcomeRetry = "error"
+)
 
-	// ── Tier 3: iam_catalog_admin_* ────────────────────────────────────────
-	CacheHits = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_cache_hits_total",
-			Help:        "Cache hits against this service's own cat:* keys, labelled by key.",
-			ConstLabels: constLabels,
-		},
-		[]string{"key"},
-	)
-	CacheMisses = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_cache_misses_total",
-			Help:        "Cache misses against this service's own cat:* keys, labelled by key.",
-			ConstLabels: constLabels,
-		},
-		[]string{"key"},
-	)
-	WritesTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_writes_total",
-			Help:        "Departments/plans inserts and updates, labelled by table and op.",
-			ConstLabels: constLabels,
-		},
-		[]string{"table", "op"},
-	)
-	OptimisticLockConflicts = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_optimistic_lock_conflicts_total",
-			Help:        "CAT-2/CAT-5 409 optimistic_lock_conflict occurrences, labelled by table.",
-			ConstLabels: constLabels,
-		},
-		[]string{"table"},
-	)
-	RequestsTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_requests_total",
-			Help:        "CAT-1 through CAT-I2 terminal outcomes, labelled by route and exact HTTP status code.",
-			ConstLabels: constLabels,
-		},
-		[]string{"route", "status"},
-	)
-	RequestDuration = prometheus.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:        "iam_catalog_admin_request_duration_seconds",
-			Help:        "CAT-1 through CAT-I2 request latency in seconds, labelled by route. Feeds the §11.1 SLOs.",
-			Buckets:     []float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
-			ConstLabels: constLabels,
-		},
-		[]string{"route"},
-	)
+// build creates every collector above on reg with gincommon's Tier 3
+// constructors and assigns them to the package vars. gincommon injects
+// MetricsConstLabels() ({domain, service, environment}) itself and rejects at
+// construction any name outside iam_catalog_admin_*, a wrong suffix (_total /
+// _seconds), a prohibited label or a centrally injected one, so the identity
+// must already be set (gincommon.ObservabilityMiddlewares). Until Register
+// runs the vars are nil and the recording helpers below are no-ops.
+func build(reg prometheus.Registerer) {
+	DependencyRequestSeconds = mustShared(gincommon.NewSharedHistogramVec(reg, "platform_dependency_request_seconds"))
 
-	EventPublishTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_event_publish_total",
-			Help:        "SNS publish attempts for DepartmentCatalogChanged and PlanCatalogChanged, labelled by event_type and outcome (success|error).",
-			ConstLabels: constLabels,
-		},
-		[]string{"event_type", "outcome"},
-	)
-
-	AuditDeliveryTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "iam_catalog_admin_audit_delivery_total",
-			Help:        "AL-5 audit-entry delivery attempts, labelled by outcome (delivered|rejected|retry).",
-			ConstLabels: constLabels,
-		},
-		[]string{"outcome"},
-	)
-	AuditEntries = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name:        "iam_catalog_admin_pending_audit_entries",
-			Help:        "pending_audit_entries rows awaiting AL-5 delivery, labelled by status (pending|failed).",
-			ConstLabels: constLabels,
-		},
-		[]string{"status"},
-	)
-
-	AuditDeliveryEnabled = prometheus.NewGauge(
-		prometheus.GaugeOpts{
-			Name:        "iam_catalog_admin_audit_delivery_enabled",
-			Help:        "1 when AL-5 audit delivery is configured (AUDIT_LOG_BASE_URL set), 0 when entries only accumulate.",
-			ConstLabels: constLabels,
-		},
-	)
-
-	// Deprecated legacy series — catalog_admin_* without the environment label
-	// (matching their original label set so existing Prometheus rules that don't
-	// select on environment continue to work unmodified during the sunset window).
-	legacyLabels := legacyConstLabels(constLabels)
-	DeprecatedCacheHits = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_cache_hits_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_cache_hits_total. Emitted in parallel during the backward-compat sunset period.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"key"},
-	)
-	DeprecatedCacheMisses = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_cache_misses_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_cache_misses_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"key"},
-	)
-	DeprecatedWritesTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_writes_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_writes_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"table", "op"},
-	)
-	DeprecatedOptimisticLockConflicts = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_optimistic_lock_conflicts_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_optimistic_lock_conflicts_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"table"},
-	)
-	DeprecatedRequestsTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name:        "catalog_admin_requests_total",
-			Help:        "DEPRECATED: use iam_catalog_admin_requests_total.",
-			ConstLabels: legacyLabels,
-		},
-		[]string{"route", "status"},
-	)
-	DeprecatedRequestDuration = prometheus.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:        "catalog_admin_request_duration_seconds",
-			Help:        "DEPRECATED: use iam_catalog_admin_request_duration_seconds.",
-			Buckets:     []float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
-			ConstLabels: legacyLabels,
-		},
-		[]string{"route"},
-	)
+	CacheHits = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_cache_hits_total",
+		"Cache hits against this service's own cat:* keys, labelled by key.",
+		"key"))
+	CacheMisses = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_cache_misses_total",
+		"Cache misses against this service's own cat:* keys, labelled by key.",
+		"key"))
+	WritesTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_writes_total",
+		"Departments/plans inserts and updates, labelled by table and op.",
+		"table", "op"))
+	OptimisticLockConflicts = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_optimistic_lock_conflicts_total",
+		"CAT-2/CAT-5 409 optimistic_lock_conflict occurrences, labelled by table.",
+		"table"))
+	RequestsTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_requests_total",
+		"CAT-1 through CAT-I2 terminal outcomes, labelled by route and exact HTTP status code.",
+		"route", "status"))
+	RequestDuration = must(gincommon.NewHistogramVec(reg, "iam_catalog_admin_request_duration_seconds",
+		"CAT-1 through CAT-I2 request latency in seconds, labelled by route. Feeds the §11.1 SLOs.",
+		[]float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
+		"route"))
+	AuditDeliveryTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_audit_delivery_total",
+		"AL-5 audit-entry delivery attempts by outcome: success (delivered), failure (rejected by Audit Log, parked failed), error (transient, retried).",
+		"outcome"))
+	AuditEntries = must(gincommon.NewGaugeVec(reg, "iam_catalog_admin_pending_audit_entries",
+		"pending_audit_entries rows awaiting AL-5 delivery, labelled by status (pending|failed).",
+		"status"))
+	AuditDeliveryEnabled = must(gincommon.NewGauge(reg, "iam_catalog_admin_audit_delivery_enabled",
+		"1 when AL-5 audit delivery is configured (AUDIT_LOG_BASE_URL set), 0 when entries only accumulate."))
 }
 
-// legacyConstLabels returns a copy of constLabels with "environment" and "domain"
-// stripped. The deprecated catalog_admin_* series preserve their original label set
-// ({service, version}) so existing Prometheus queries without environment/domain
-// selectors continue to work during the sunset window without a cardinality change.
-func legacyConstLabels(constLabels prometheus.Labels) prometheus.Labels {
-	if len(constLabels) == 0 {
-		return constLabels
+// must returns c, or panics like MustRegister: a construction or
+// registration error is a programming error caught at startup.
+func must[C any](c C, err error) C {
+	if err != nil {
+		panic("metrics: register service collector: " + err.Error())
 	}
-	out := make(prometheus.Labels, len(constLabels))
-	for k, v := range constLabels {
-		if k != "environment" && k != "domain" {
-			out[k] = v
+	return c
+}
+
+// mustShared returns the registry collector gincommon built, or — when an
+// identical collector is already registered (platform-events registered it
+// first) — the existing one. Any other error panics, like MustRegister.
+func mustShared[C prometheus.Collector](c C, err error) C {
+	if err == nil {
+		return c
+	}
+	var are prometheus.AlreadyRegisteredError
+	if errors.As(err, &are) {
+		if existing, ok := are.ExistingCollector.(C); ok {
+			return existing
 		}
 	}
-	return out
+	panic("metrics: register shared platform collector: " + err.Error())
 }
 
-func init() {
-	build(nil)
-}
+var (
+	registerMu   sync.Mutex
+	registerDone bool
+)
 
-var registerOnce sync.Once
-
-// Register (re)builds this package's collectors with constLabels and installs
-// them on reg. constLabels must include at minimum "domain", "service", and
-// "environment" (Enterprise Platform Observability Standard Tier 3 required
-// labels) so that these iam_catalog_admin_* collectors carry the same base
-// labels as gincommon's own http_requests_total/etc. Pass
-// gincommon.MetricsRegisterer() and a merged map of
-// gincommon.MetricsConstLabels() + {"domain": "iam", "environment": appEnv}.
+// Register builds this package's collectors on reg with gincommon's
+// constructors, which carry gincommon.MetricsConstLabels() ({domain, service,
+// environment}, the Tier 3 required labels), so these iam_catalog_admin_*
+// collectors carry the same identity as gincommon's own platform_http_*
+// series. Call after gincommon.ObservabilityMiddlewares (which fixes the
+// identity) with gincommon.MetricsRegisterer(); before that it is a no-op,
+// so a later call still registers.
 //
-// Idempotent via sync.Once: the first caller wins. Needed because the e2e test
+// Idempotent: the first successful call wins. Needed because the e2e test
 // suite builds a fresh RouterConfig per test via the same composition-root call
 // path — without this, the second test's call would panic with "duplicate
 // metrics collector registration attempted".
-func Register(reg prometheus.Registerer, constLabels prometheus.Labels) {
-	registerOnce.Do(func() {
-		registerOnto(reg, constLabels)
-	})
+func Register(reg prometheus.Registerer) {
+	registerMu.Lock()
+	defer registerMu.Unlock()
+	if registerDone || len(gincommon.MetricsConstLabels()) == 0 {
+		return
+	}
+	registerOnto(reg)
+	registerDone = true
 }
 
-func registerOnto(reg prometheus.Registerer, constLabels prometheus.Labels) {
-	build(constLabels)
-	reg.MustRegister(
-		// Tier 1
-		DependencyRequestSeconds,
-		// Tier 3 primary
-		CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts,
-		RequestsTotal, RequestDuration, EventPublishTotal,
-		AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled,
-		// Tier 3 deprecated twins
-		DeprecatedCacheHits, DeprecatedCacheMisses, DeprecatedWritesTotal,
-		DeprecatedOptimisticLockConflicts, DeprecatedRequestsTotal, DeprecatedRequestDuration,
-	)
+func registerOnto(reg prometheus.Registerer) {
+	build(reg)
 	// Pre-initialise known label values so dashboards show 0 rather than
-	// "no data" before the first request or delivery tick.
+	// "no data" before the first request.
 	for _, key := range []string{"cat:departments", "cat:plans"} {
 		CacheHits.WithLabelValues(key)
 		CacheMisses.WithLabelValues(key)
-		DeprecatedCacheHits.WithLabelValues(key)
-		DeprecatedCacheMisses.WithLabelValues(key)
 	}
 	for _, table := range []string{"departments", "plans"} {
 		OptimisticLockConflicts.WithLabelValues(table)
-		DeprecatedOptimisticLockConflicts.WithLabelValues(table)
 	}
-	for _, outcome := range []string{"delivered", "rejected", "retry"} {
+	for _, outcome := range []string{AuditOutcomeDelivered, AuditOutcomeRejected, AuditOutcomeRetry} {
 		AuditDeliveryTotal.WithLabelValues(outcome)
 	}
 	for _, status := range []string{"pending", "failed"} {
 		AuditEntries.WithLabelValues(status)
 	}
-	for _, et := range []string{"DepartmentCatalogChanged", "PlanCatalogChanged"} {
-		for _, oc := range []string{"success", "error"} {
-			EventPublishTotal.WithLabelValues(et, oc)
-		}
-	}
 	WritesTotal.WithLabelValues("departments", "insert")
 	WritesTotal.WithLabelValues("departments", "update")
 	WritesTotal.WithLabelValues("plans", "update")
-	DeprecatedWritesTotal.WithLabelValues("departments", "insert")
-	DeprecatedWritesTotal.WithLabelValues("departments", "update")
-	DeprecatedWritesTotal.WithLabelValues("plans", "update")
-	// DependencyRequestSeconds is a histogram — do not pre-observe 0-second
-	// values as that would pollute the latency distribution with artificial
-	// measurements before any real call is made.
 }
 
-// ObserveDependencyCall records a single outbound HTTP call on the Tier 1
-// platform_dependency_request_seconds histogram.
-//
-// dependency is the name of the external service (e.g. "auditlog").
-// result must be one of: "success", "transient_error", "rejected", "error".
-// durationSeconds is time.Since(start).Seconds() measured at the call site.
-func ObserveDependencyCall(dependency, result string, durationSeconds float64) {
-	DependencyRequestSeconds.WithLabelValues(dependency, result).Observe(durationSeconds)
+// ── Recording helpers — nil-safe, so code paths and tests that run before
+// Register (or without it) record nothing instead of panicking. ──────────
+
+// IncCacheHit counts a cat:* cache hit.
+func IncCacheHit(key string) {
+	if CacheHits != nil {
+		CacheHits.WithLabelValues(key).Inc()
+	}
 }
 
-// RecordEventPublish increments iam_catalog_admin_event_publish_total.
-//
-// eventType is the CloudEvents type string (e.g. "DepartmentCatalogChanged").
-// outcome is "success" when the SNS publish succeeded, "error" otherwise.
-func RecordEventPublish(eventType, outcome string) {
-	EventPublishTotal.WithLabelValues(eventType, outcome).Inc()
+// IncCacheMiss counts a cat:* cache miss (including Valkey being down).
+func IncCacheMiss(key string) {
+	if CacheMisses != nil {
+		CacheMisses.WithLabelValues(key).Inc()
+	}
+}
+
+// IncWrite counts a departments/plans insert or update.
+func IncWrite(table, op string) {
+	if WritesTotal != nil {
+		WritesTotal.WithLabelValues(table, op).Inc()
+	}
+}
+
+// IncOptimisticLockConflict counts a CAT-2/CAT-5 409 optimistic_lock_conflict.
+func IncOptimisticLockConflict(table string) {
+	if OptimisticLockConflicts != nil {
+		OptimisticLockConflicts.WithLabelValues(table).Inc()
+	}
+}
+
+// ObserveRequest records one /api/v1 request's terminal status and latency.
+func ObserveRequest(route, status string, seconds float64) {
+	if RequestsTotal != nil {
+		RequestsTotal.WithLabelValues(route, status).Inc()
+	}
+	if RequestDuration != nil {
+		RequestDuration.WithLabelValues(route).Observe(seconds)
+	}
+}
+
+// AddAuditDelivery adds n AL-5 delivery attempts with outcome
+// (AuditOutcomeDelivered / AuditOutcomeRejected / AuditOutcomeRetry).
+func AddAuditDelivery(outcome string, n int) {
+	if AuditDeliveryTotal != nil {
+		AuditDeliveryTotal.WithLabelValues(outcome).Add(float64(n))
+	}
+}
+
+// SetPendingAuditEntries sets the pending_audit_entries row count for status.
+func SetPendingAuditEntries(status string, n int64) {
+	if AuditEntries != nil {
+		AuditEntries.WithLabelValues(status).Set(float64(n))
+	}
+}
+
+// Dependency call outcomes on platform_dependency_request_seconds, from the
+// registry's fixed `outcome` vocabulary.
+const (
+	// DependencyOutcomeSuccess: the dependency did what was asked.
+	DependencyOutcomeSuccess = "success"
+	// DependencyOutcomeFailure: the dependency rejected the request for a
+	// business reason (a non-retryable 4xx).
+	DependencyOutcomeFailure = "failure"
+	// DependencyOutcomeError: transport fault, 429 or 5xx (retryable).
+	DependencyOutcomeError = "error"
+)
+
+// ObserveDependencyCall records one outbound call on
+// platform_dependency_request_seconds. dependency is the logical service name
+// (e.g. "auditlog"), operation the call (e.g. "write_entry") and outcome one
+// of the DependencyOutcome* values.
+func ObserveDependencyCall(dependency, operation, outcome string, seconds float64) {
+	if DependencyRequestSeconds != nil {
+		DependencyRequestSeconds.WithLabelValues(dependency, operation, outcome).Observe(seconds)
+	}
+}
+
+// SetAuditDeliveryEnabled reports whether AL-5 delivery is configured.
+func SetAuditDeliveryEnabled(enabled bool) {
+	if AuditDeliveryEnabled == nil {
+		return
+	}
+	if enabled {
+		AuditDeliveryEnabled.Set(1)
+		return
+	}
+	AuditDeliveryEnabled.Set(0)
 }

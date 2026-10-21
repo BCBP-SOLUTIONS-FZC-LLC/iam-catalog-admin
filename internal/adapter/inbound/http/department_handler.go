@@ -46,7 +46,7 @@ func (h *DepartmentHandler) List(c *gin.Context) {
 	activeOnly := c.Query("active_only") == "true"
 	depts, err := h.svc.List(c.Request.Context(), activeOnly)
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	items := make([]DepartmentResponse, len(depts))
@@ -71,12 +71,12 @@ func (h *DepartmentHandler) List(c *gin.Context) {
 func (h *DepartmentHandler) Get(c *gin.Context) {
 	id, err := parseUUIDParam(c, "id")
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	d, err := h.svc.Get(c.Request.Context(), id)
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, departmentToResponse(d))
@@ -100,17 +100,17 @@ func (h *DepartmentHandler) Get(c *gin.Context) {
 // @Router       /operator/departments [post]
 func (h *DepartmentHandler) Create(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	var req DepartmentCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "invalid request body")))
+		abortWithError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
 		return
 	}
 	d, err := h.svc.Create(c.Request.Context(), req.Code, req.Name, req.IsSystem)
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, departmentToResponse(d))
@@ -137,26 +137,26 @@ func (h *DepartmentHandler) Create(c *gin.Context) {
 // @Router       /operator/departments/{id} [patch]
 func (h *DepartmentHandler) Patch(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	id, err := parseUUIDParam(c, "id")
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	// CAT-2 (LLD §5.3): reject `code`/`is_system` in the body with
 	// 422 field_immutable — the DTO struct would silently drop them.
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "could not read request body")))
+		abortWithError(c, domain.NewError(domain.ErrValidation, "could not read request body"))
 		return
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	var raw map[string]json.RawMessage
 	if len(body) > 0 {
 		if jerr := json.Unmarshal(body, &raw); jerr != nil {
-			gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "invalid request body")))
+			abortWithError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
 			return
 		}
 	}
@@ -172,12 +172,12 @@ func (h *DepartmentHandler) Patch(c *gin.Context) {
 	}
 	var req DepartmentPatchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(domain.NewError(domain.ErrValidation, "invalid request body")))
+		abortWithError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
 		return
 	}
 	d, err := h.svc.Patch(c.Request.Context(), id, req.Name, req.IsActive, req.RecordVersion)
 	if err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, departmentToResponse(d))
@@ -197,8 +197,8 @@ func (h *DepartmentHandler) Patch(c *gin.Context) {
 // @Router       /operator/departments/{id} [delete]
 func (h *DepartmentHandler) DeleteBlocked(c *gin.Context) {
 	if err := requireOperator(c); err != nil {
-		gincommon.AbortWithProblem(c, domainToProblem(err))
+		abortWithError(c, err)
 		return
 	}
-	gincommon.AbortWithProblem(c, domainToProblem(h.svc.DeleteBlocked()))
+	abortWithError(c, h.svc.DeleteBlocked())
 }

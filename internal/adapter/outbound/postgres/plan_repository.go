@@ -160,8 +160,7 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 		p, err := planUpdateFromTx(ctx, tx, code, sql, args)
 		if err != nil {
 			if errors.Is(err, domain.ErrOptimisticLockConflict) {
-				catmetrics.OptimisticLockConflicts.WithLabelValues("plans").Inc()
-				catmetrics.DeprecatedOptimisticLockConflicts.WithLabelValues("plans").Inc()
+				catmetrics.IncOptimisticLockConflict("plans")
 			}
 			return err
 		}
@@ -170,8 +169,7 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 			return err
 		}
 		out = p
-		catmetrics.WritesTotal.WithLabelValues("plans", "update").Inc()
-		catmetrics.DeprecatedWritesTotal.WithLabelValues("plans", "update").Inc()
+		catmetrics.IncWrite("plans", "update")
 		return nil
 	})
 	return out, err

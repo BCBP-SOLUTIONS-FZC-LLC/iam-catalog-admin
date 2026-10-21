@@ -173,7 +173,7 @@ func TestNotifier_PublishesGlueFramedPayload(t *testing.T) {
 	require.NoError(t, err)
 	codec, err := eventsadapter.NewValidatingCodec(glueCodec)
 	require.NoError(t, err)
-	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec)
+	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec, nil)
 	require.NoError(t, err)
 
 	deptID := uuid.NewString()
@@ -208,7 +208,7 @@ func TestNotifier_ConsumerDecodesGlueFramedPayload(t *testing.T) {
 	require.NoError(t, err)
 	codec, err := eventsadapter.NewValidatingCodec(glueCodec)
 	require.NoError(t, err)
-	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec)
+	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec, nil)
 	require.NoError(t, err)
 
 	got := make(chan platevents.Envelope[json.RawMessage], 1)
@@ -246,7 +246,7 @@ func TestNotifier_SchemaViolationIsNotPublished(t *testing.T) {
 	require.NoError(t, err)
 	codec, err := eventsadapter.NewValidatingCodec(glueCodec)
 	require.NoError(t, err)
-	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec)
+	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec, nil)
 	require.NoError(t, err)
 
 	err = notifier.NotifyDepartmentChanged(context.Background(), uuid.NewString(), "X", port.DepartmentChangeType("deleted"))
@@ -293,7 +293,7 @@ func TestNotifier_PlanChanged_PublishesGlueFramedPayload(t *testing.T) {
 	require.NoError(t, err)
 	codec, err := eventsadapter.NewValidatingCodec(glueCodec)
 	require.NoError(t, err)
-	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec)
+	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec, nil)
 	require.NoError(t, err)
 
 	// Starter has an empty feature_set (no paid feature flags).
@@ -329,7 +329,7 @@ func TestNotifier_PlanChanged_ConsumerDecodesPayload(t *testing.T) {
 	require.NoError(t, err)
 	codec, err := eventsadapter.NewValidatingCodec(glueCodec)
 	require.NoError(t, err)
-	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec)
+	notifier, err := eventsadapter.NewSNSEventNotifier(topicARN, codec, nil)
 	require.NoError(t, err)
 
 	got := make(chan platevents.Envelope[json.RawMessage], 1)

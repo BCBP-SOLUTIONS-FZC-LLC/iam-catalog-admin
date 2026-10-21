@@ -27,6 +27,7 @@ sequenceDiagram
     R->>DB: COMMIT
     R-->>S: *domain.Department, error
     S->>C: DEL cat:departments (invalidate, on success)
-    S-)SNS: DepartmentCatalogChanged (on success, best-effort)
+    S-)SNS: DepartmentCatalogChanged (on success, best-effort, capped at 3 s)
+    Note over S,C: 2 s later: DEL cat:departments again (delayed double delete)
     S-->>H: *domain.Department, error
     H-->>Op: 200 + body, or mapped error status

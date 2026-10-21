@@ -8,7 +8,6 @@ import (
 	plateventsconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/config"
 	platevents "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 )
 
@@ -34,18 +33,29 @@ type SNSEventNotifier struct {
 
 var _ port.EventNotifier = (*SNSEventNotifier)(nil)
 
+// Logger is the structured logger platform-events' SNS publishers report
+// publish failures and retries through (the gincommon Zap logger satisfies it).
+type Logger interface {
+	Debug(msg string, fields map[string]interface{})
+	Info(msg string, fields map[string]interface{})
+	Warn(msg string, fields map[string]interface{})
+	Error(msg string, fields map[string]interface{})
+}
+
 // NewSNSEventNotifier builds an SNSEventNotifier backed by two platform-events
 // SNS publishers — one for department events and one for plan events. Region
 // and endpoint are resolved via AWS_REGION / AWS_ENDPOINT_URL. topicARN is
 // from CATALOG_SNS_TOPIC_ARN. codec is shared between both publishers
-// (ValidatingCodec over GlueCodec; over NoopCodec in dev/test).
-func NewSNSEventNotifier(topicARN string, codec platevents.Codec) (*SNSEventNotifier, error) {
+// (ValidatingCodec over GlueCodec; over NoopCodec in dev/test). logger
+// receives both publishers' failure and retry reports, which were silently
+// dropped before (a nil logger).
+func NewSNSEventNotifier(topicARN string, codec platevents.Codec, logger Logger) (*SNSEventNotifier, error) {
 	if codec == nil {
 		return nil, fmt.Errorf("sns_notifier: codec is required")
 	}
 	snsEnv := plateventsconfig.LoadSNS()
 	snsEnv.TopicARN = topicARN
-	snsCfg := plateventsconfig.SNSConfigFromEnv(snsEnv, nil)
+	snsCfg := plateventsconfig.SNSConfigFromEnv(snsEnv, logger)
 
 	deptPub, err := platevents.NewSNSPublisher(
 		snsCfg,
@@ -131,10 +141,8 @@ func (n *SNSEventNotifier) NotifyDepartmentChanged(ctx context.Context, departme
 		platevents.WithSchemaVersion("1.0"),
 	)
 	if err := n.deptPublisher.Publish(ctx, env); err != nil {
-		metrics.RecordEventPublish(EventDepartmentCatalogChanged, "error")
 		return fmt.Errorf("sns_notifier: publish DepartmentCatalogChanged: %w", err)
 	}
-	metrics.RecordEventPublish(EventDepartmentCatalogChanged, "success")
 	return nil
 }
 
@@ -164,9 +172,7 @@ func (n *SNSEventNotifier) NotifyPlanChanged(ctx context.Context, code string, f
 		platevents.WithSchemaVersion("1.0"),
 	)
 	if err := n.planPublisher.Publish(ctx, env); err != nil {
-		metrics.RecordEventPublish(EventPlanCatalogChanged, "error")
 		return fmt.Errorf("sns_notifier: publish PlanCatalogChanged: %w", err)
 	}
-	metrics.RecordEventPublish(EventPlanCatalogChanged, "success")
 	return nil
 }

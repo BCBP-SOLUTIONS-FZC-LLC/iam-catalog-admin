@@ -123,6 +123,13 @@ func (s *DepartmentService) Create(ctx context.Context, code, name string, isSys
 	if strings.TrimSpace(code) == "" || strings.TrimSpace(name) == "" {
 		return nil, domain.NewError(domain.ErrValidation, "code and name are required")
 	}
+	if err := domain.ValidateDepartmentCode(code); err != nil {
+		return nil, err
+	}
+	name, err := domain.NormalizeDisplayName("name", name)
+	if err != nil {
+		return nil, err
+	}
 	d, err := s.repo.Insert(ctx, &domain.Department{
 		Code:     code,
 		Name:     name,
@@ -147,8 +154,12 @@ func (s *DepartmentService) Patch(ctx context.Context, id uuid.UUID, name *strin
 		return nil, domain.NewError(domain.ErrNoMutableField, "at least one of name or is_active must be provided").
 			WithDetails(map[string]any{"code": "no_mutable_field"})
 	}
-	if name != nil && strings.TrimSpace(*name) == "" {
-		return nil, domain.NewError(domain.ErrValidation, "name must not be empty")
+	if name != nil {
+		n, err := domain.NormalizeDisplayName("name", *name)
+		if err != nil {
+			return nil, err
+		}
+		name = &n
 	}
 	// record_version starts at 1 in the DB (DEFAULT 1 in DDL). A zero value
 	// means the client omitted the field; rather than silently returning a
@@ -191,21 +202,28 @@ func (s *DepartmentService) DeleteBlocked() error {
 }
 
 func (s *DepartmentService) invalidateCache(ctx context.Context) {
-	if s.cache != nil {
-		_ = s.cache.Delete(ctx, "cat:departments")
-	}
+	invalidateCatalogKey(ctx, s.cache, "cat:departments", s.logger)
 }
 
+// eventPublishTimeout bounds the DepartmentCatalogChanged publish. It runs
+// after the write committed, inside the CAT-1/CAT-2 request, so a hung SNS
+// call would otherwise hold the response for the whole 30 s request deadline.
+const eventPublishTimeout = 3 * time.Second
+
 // notify fires a DepartmentCatalogChanged event notification (Gap-12 fix).
-// Always best-effort — never propagates errors to the caller, but logs a
-// Warn via s.logger so operators can detect a non-noop publish failure
-// without waiting for the cache-miss rate to spike.
+// Always best-effort — never propagates errors to the caller (the
+// cat:departments TTL is the correctness backstop, CAT-D7) — but a failure
+// is logged. Detached from the request's cancellation, so a client that
+// disconnects after the commit does not drop the event, and bounded by
+// eventPublishTimeout.
 func (s *DepartmentService) notify(ctx context.Context, id, code string, changeType port.DepartmentChangeType) {
 	if s.notifier == nil {
 		return
 	}
-	if err := s.notifier.NotifyDepartmentChanged(ctx, id, code, changeType); err != nil && s.logger != nil {
-		s.logger.Warn("DepartmentCatalogChanged publish failed — cache consumers will self-heal on TTL",
+	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventPublishTimeout)
+	defer cancel()
+	if err := s.notifier.NotifyDepartmentChanged(pubCtx, id, code, changeType); err != nil && s.logger != nil {
+		s.logger.Warn("DepartmentCatalogChanged publish failed — consumers refresh on cache TTL instead",
 			map[string]interface{}{"department_id": id, "code": code, "change_type": string(changeType), "error": err.Error()})
 	}
 }

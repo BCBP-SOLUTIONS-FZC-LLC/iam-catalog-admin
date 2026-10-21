@@ -12,10 +12,7 @@ package postgres
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"strings"
-	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/pkg/pgstate"
@@ -23,69 +20,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// DSNFromEnv builds the application pool's DSN via pgcommon.ConfigFromEnv,
-// applying ApplyStatementTimeout on top — except when DATABASE_URL is set,
-// in which case pgcommon returns it verbatim and PG_STATEMENT_TIMEOUT must
-// not modify it (the user controls that URL explicitly). Mirrors
-// iam-org-membership/iam-realm-provisioner's postgres.DSNFromEnv so DSN
-// assembly has exactly one implementation.
-func DSNFromEnv() string {
-	cfg, _ := pgcommon.ConfigFromEnv()
-	if os.Getenv("DATABASE_URL") != "" {
-		return cfg.DSN
-	}
-	return ApplyStatementTimeout(cfg.DSN)
-}
-
-// ApplyStatementTimeout appends a server-side statement_timeout option to dsn
-// so hung queries release pool connections instead of holding them for the
-// full HTTP deadline. PG_STATEMENT_TIMEOUT accepts a Go duration string
-// (e.g. "5s", "500ms"). This has no pgcommon equivalent — pgcommon.Config has
-// no statement-timeout field — so it remains a small extension layered on
-// top of the pgcommon-built DSN rather than a full DSN builder. Ignored when
-// dsn is empty, already contains statement_timeout, or PG_STATEMENT_TIMEOUT
-// is unset.
-//
-// dsn is always the URL form (postgres://…, per DATABASE_URL/
-// MIGRATION_DATABASE_URL's own naming), but not always guaranteed to already
-// carry a "?" query string — DSNFromEnv's caller only ever hits this with
-// pgcommon.ConfigFromEnv's own DSN (which always has "?sslmode=..."), but
-// MigrationDSNFromEnv applies it directly to the raw MIGRATION_DATABASE_URL
-// env var, which an operator could set with no query string at all (a
-// perfectly valid Postgres URL). Appending "&options=..." unconditionally in
-// that case produced "...db&options=..." — no leading "?", a malformed DSN
-// that would break migrations at startup. Picks "?" or "&" based on whether
-// dsn already contains one, so both call sites are safe.
-func ApplyStatementTimeout(dsn string) string {
-	if dsn == "" {
-		return dsn
-	}
-	if t := os.Getenv("PG_STATEMENT_TIMEOUT"); t != "" {
-		if d, err := time.ParseDuration(t); err == nil && d > 0 {
-			if strings.Contains(dsn, "statement_timeout") {
-				return dsn
-			}
-			sep := "&"
-			if !strings.Contains(dsn, "?") {
-				sep = "?"
-			}
-			dsn += fmt.Sprintf("%soptions=-c%%20statement_timeout%%3D%d", sep, d.Milliseconds())
-		}
-	}
-	return dsn
-}
-
-// MigrationDSNFromEnv returns the DSN for schema migrations. Migrations
-// MUST bypass PgBouncer because the migration runner uses
-// pg_advisory_lock, which is session-scoped and breaks under transaction
-// pooling. MIGRATION_DATABASE_URL must be set whenever PG_BOUNCER_MODE=true.
-// Falls back to DSNFromEnv() when unset — the same no-arg signature as
-// iam-org-membership / iam-realm-provisioner.
+// MigrationDSNFromEnv returns the DSN for schema migrations:
+// MIGRATION_DATABASE_URL when set, otherwise the application DSN from
+// pgcommon.ConfigFromEnv (which main.go uses directly for the pool; statement
+// and lock timeouts are applied per transaction by pgcommon, never via the
+// DSN). Migrations MUST
+// bypass PgBouncer because the migration runner uses pg_advisory_lock, which
+// is session-scoped and breaks under transaction pooling, so
+// MIGRATION_DATABASE_URL must be set whenever PG_BOUNCER_MODE=true. No
+// statement timeout is applied to it, so a long DDL step is not cut off.
 func MigrationDSNFromEnv() string {
-	if dsn := os.Getenv("MIGRATION_DATABASE_URL"); dsn != "" {
-		return ApplyStatementTimeout(dsn)
-	}
-	return DSNFromEnv()
+	return pgcommon.MigrationDSNFromEnv()
 }
 
 // withPool runs fn inside one transaction. There is no
@@ -103,7 +48,8 @@ func withPool(ctx context.Context, pool *pgcommon.Pool, fn func(pgx.Tx) error) e
 // distinguish an integrity violation from a network outage.
 //
 // SQLSTATE class 08 (connection exception), 53 (insufficient resources),
-// 57 (operator intervention) and 58 (system error) are remapped to
+// 57 (operator intervention, including 57014 statement_timeout), 58 (system
+// error) and 55P03 (lock_not_available, PG_LOCK_TIMEOUT) are remapped to
 // domain.ErrDBUnavailable here so HTTP HandleError never needs to inspect
 // a raw *pgconn.PgError — those classes are availability failures (503).
 func wrapConnErr(err error) error {
@@ -114,8 +60,15 @@ func wrapConnErr(err error) error {
 	if errors.As(err, &de) {
 		return err
 	}
-	if pgcommon.IsConnectionException(err) || pgcommon.IsInsufficientResources(err) || isOperatorOrSystemErrorSQLState(err) {
+	if pgstate.IsUnavailable(err) {
 		return domain.NewError(domain.ErrDBUnavailable, "database unavailable")
+	}
+	if strings.HasPrefix(pgcommon.SQLState(err), "22") {
+		// Data exception (e.g. 22021 a NUL byte in text, 22001 value too
+		// long, 22003 out of range): the input was unacceptable, so a 400,
+		// not an unhandled 500. Service-layer validation should catch these
+		// first; this is the backstop.
+		return domain.NewError(domain.ErrValidation, "a value is not acceptable to the database")
 	}
 	if pgcommon.IsPgError(err) {
 		return err // server responded with a SQL error — not a connectivity failure
@@ -127,10 +80,4 @@ func wrapConnErr(err error) error {
 		return err
 	}
 	return domain.NewError(domain.ErrDependencyUnavailable, "database unavailable")
-}
-
-// isOperatorOrSystemErrorSQLState delegates to pkg/pgstate so this package
-// and the inbound HTTP middleware share one implementation.
-func isOperatorOrSystemErrorSQLState(err error) bool {
-	return pgstate.IsOperatorOrSystemError(err)
 }
