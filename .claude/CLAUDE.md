@@ -288,13 +288,13 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.0.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.1.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.1.0
 )
 ```
 
-- `platform-gincommon/v2` v2.0.0 — HTTP middleware, logging, tracing (OTel OTLP),
+- `platform-gincommon/v2` v2.1.0 — HTTP middleware, logging, tracing (OTel OTLP),
   `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `InitTracingFromEnv`,
   `MetricsRegisterer`, `MetricsHandler`, `NewSpanTracer` (pgcommon pool tracer),
   `InjectTraceContext` (outbound HTTP). Owns RFC 9457 Problem Details (`pkg/problem`):

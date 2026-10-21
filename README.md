@@ -216,7 +216,7 @@ cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two publi
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon/v2` | v2.0.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics, RFC 9457 Problem Details (`pkg/problem`), `gincommon.AbortWithProblem`, `gincommon.MetricsHandler`, `gincommon.NewSpanTracer` |
+| `platform-gincommon/v2` | v2.1.0 | HTTP middleware, Zap logging, OTel tracing, Prometheus metrics, RFC 9457 Problem Details (`pkg/problem`), `gincommon.AbortWithProblem`, `gincommon.MetricsHandler`, `gincommon.NewSpanTracer` |
 | `platform-pgcommon/v2` | v2.0.2 | pgx/v5 pool, migrations, structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsPgError`) — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
 | `platform-events/v2` | v2.1.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently |
 

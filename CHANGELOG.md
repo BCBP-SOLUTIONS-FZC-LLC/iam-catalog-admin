@@ -15,6 +15,9 @@ history (§ "Revision history").
 
 ### Changed
 
+- **`platform-gincommon/v2` v2.0.0 → v2.1.0** — additive release (RFC 9457 extension members);
+  no new dependencies and no code change, the new extension API is not adopted.
+
 - **Go toolchain 1.26.9 → 1.26.10** — fixes GO-2026-6809 (CVE-2026-111943, HIGH) in `crypto/x509`,
   which failed the govulncheck CI step and Trivy's image scan. `go.mod` directive updated to
   `go 1.26.10`; Dockerfile builder re-pinned to
