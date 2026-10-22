@@ -305,7 +305,7 @@ iam-catalog-admin/
 require (
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.1.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.1.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.2.1
 )
 ```
 
@@ -322,7 +322,7 @@ require (
   `InitWithRegisterer` with an `Identity{Domain, Service, Environment}` model). `pgcommon.Config.Tracer`
   is wired via `gincommon.NewSpanTracer` (previously via the now-deleted `internal/adapter/outbound/postgres/otel_tracer.go`).
 
-**Direct dependency: `platform-events/v2` v2.1.0** — SNS publishing goes through
+**Direct dependency: `platform-events/v2` v2.2.1** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher` + `events.WithCodec`); no transactional
 outbox, no SQS consumer. Two publishers are built per notifier — one with `EventType:
 DepartmentCatalogChanged`, one with `EventType: PlanCatalogChanged` — so SQS filter policies can
