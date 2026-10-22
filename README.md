@@ -231,9 +231,9 @@ cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two publi
 |---|---|---|
 | `platform-gincommon/v2` | v2.1.0 | HTTP middleware (incl. the 30 s request timeout), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), metrics (`MetricsHandler`, Tier 3 constructors, `NewSharedHistogramVec`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), the observability registry and `metricslint` |
 | `platform-pgcommon/v2` | v2.0.2 | pgx/v5 pool, migrations, statement/lock timeouts (`SET LOCAL` per transaction), structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsQueryCanceled`/`IsSystemError`/`IsLockNotAvailable`/`SQLState`), `platform_db_*` metrics — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
-| `platform-events/v2` | v2.1.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently. Owns `platform_messages_published_total` and `platform_dependency_request_seconds` |
+| `platform-events/v2` | v2.2.1 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently. Owns `platform_messages_published_total` and `platform_dependency_request_seconds` |
 
-**Direct dependency: `platform-events/v2` v2.1.0** — SNS publishing goes through
+**Direct dependency: `platform-events/v2` v2.2.1** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher`). There's no transactional outbox and no SQS
 consumer. The payload is **Glue-framed like every IAM event**: `events.WithCodec(ValidatingCodec(GlueCodec))`
 validates it against the embedded schema and prepends the Glue header, with the version resolved
