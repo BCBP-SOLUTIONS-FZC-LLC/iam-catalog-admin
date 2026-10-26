@@ -84,7 +84,7 @@ help:
 	@echo "  make metrics-lint    - platform-gincommon metricslint: scrape, references, inventory drift"
 	@echo "  make metrics-inventory - regenerate docs/observability/metric-registry.md"
 	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + validate-metrics + metrics-lint + helm-check + test-ci + build"
-	@echo "  make helm-check      - lint chart + template all env values files (requires helm >= 3.17)"
+	@echo "  make helm-check      - lint chart + template all env values files + CD-19 access matrix (helm >= 3.17, python3 + PyYAML)"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations (mirrors sibling iam-user-profile2)"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"

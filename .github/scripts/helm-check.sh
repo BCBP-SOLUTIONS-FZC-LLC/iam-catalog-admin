@@ -2,7 +2,8 @@
 # Lint and template the Helm chart for every environment values file.
 # Fails if helm lint reports any errors or if helm template cannot render any
 # of the combinations. Secret values are stubbed so the secret.yaml template
-# does not fail — these are never real credentials.
+# does not fail — these are never real credentials. Ends with the CD-19
+# access-matrix assertion (cd19-access-matrix.sh).
 #
 # Mirrors iam-org-membership's .github/scripts/helm-check.sh.
 set -euo pipefail
@@ -39,5 +40,9 @@ for env in dev staging prod; do
   echo "  ✔  helm template rendered cleanly for ${env}"
   echo "::endgroup::"
 done
+
+# CD-19: assert what the rendered Istio AuthorizationPolicy / NetworkPolicy
+# allow, not just that they render.
+bash .github/scripts/cd19-access-matrix.sh
 
 echo "  ✔  helm-check passed for all environments"

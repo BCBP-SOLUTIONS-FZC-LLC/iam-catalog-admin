@@ -22,6 +22,18 @@ the single biggest structural difference from every RLS-scoped sibling service.
   `RequireSystemRole` (the `iam-system` role check) is defense-in-depth on top of that, not the
   primary boundary. Operator routes refuse the `iam-system` service identity (403), so it can
   only read, and no write is audited without an actor.
+- **CD-19 access matrix is asserted in CI** (`.github/scripts/cd19-access-matrix.sh` + `.py`, run
+  at the end of `helm-check.sh`): the chart is rendered with base, dev, staging and prod values and
+  the parsed policies must allow exactly this — Istio AuthorizationPolicy: Entitlements
+  (`<trustDomain>/ns/commercial/sa/commercial-entitlements`) and each `planReaders` principal get
+  exactly `GET /api/v1/internal/plans` (CAT-I2), the one namespace rule is
+  `[iam, gateway, observability]`, no other principal, and Billing (`billing` /
+  `commercial-billing`) nowhere; NetworkPolicy: `commercial` only with pod label
+  `commercial-entitlements`, `workflow-app` only with its `planReaders` pod selector, no
+  namespace-only peer for `commercial`/`billing`/`bff`, Billing not admitted at all. Staging and
+  prod fail if the AuthorizationPolicy does not render; base/dev (mesh off) print that explicitly.
+  A new caller means updating the matrix in `cd19-access-matrix.py` as well as the values. The
+  live-cluster counterpart is `cd19-staging-check.sh`.
 - **Outbound, the one edge is Audit Log AL-5** (background drainer only, never a request path).
   The client calls it as the `iam-system` principal (`x-user-id: …0000a1`,
   `x-tenant-roles: iam-system`, `x-tenant-id: <AUDIT_PLATFORM_TENANT_ID>`) over the same mesh mTLS.
@@ -304,7 +316,9 @@ aligned. Swagger staleness check (`check-swagger-stale.sh`) is wired into `valid
 `schema-gov extract --check` step fails CI when the embedded
 `internal/adapter/outbound/events/schemas/*.json` has drifted from it.
 
-1. **`ci.yml`** (push/PR) — parallel: `validate-test` + `validate-quality` + `build-image`
+1. **`ci.yml`** (push/PR) — parallel: `validate-test` + `validate-quality` + `validate-helm`
+   (`validate-helm.yml` → `helm-check.sh`: lint + template every values file, then the CD-19
+   access-matrix assertion; gates `push`, and `build` in `release.yml`) + `build-image`
    (Hadolint + `.dockerignore` check as its first steps, fail-fast before the expensive build) →
    `trivy` (CVE scan; fails on CRITICAL/HIGH/UNKNOWN fixed findings, minus `.trivyignore`'s
    reasoned, expiring entries — the SARIF upload stays unfiltered) + `smoke` (image smoke tests) → `pr-summary` (PR only) / `push` (push to

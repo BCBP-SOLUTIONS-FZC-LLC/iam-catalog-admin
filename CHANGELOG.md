@@ -13,6 +13,23 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — CI assertion of the CD-19 access matrix (2026-10-26)
+
+- **`.github/scripts/cd19-access-matrix.sh` + `cd19-access-matrix.py`**, run at the end of
+  `helm-check.sh`: renders the chart with base, dev, staging and prod values and asserts, by parsing
+  the YAML, what the policies allow — not just that they render. Istio AuthorizationPolicy:
+  Entitlements (`cluster.local/ns/commercial/sa/commercial-entitlements`) and the `planReaders`
+  principal (`workflow-app` / `workflow-definition-service`) each get exactly
+  `GET /api/v1/internal/plans` (CAT-I2), the namespace rule is exactly
+  `[iam, gateway, observability]`, no other principal or rule, Billing (`billing` /
+  `commercial-billing`) nowhere. NetworkPolicy: `commercial` admitted only with pod label
+  `commercial-entitlements`, `workflow-app` only with its pod selector, no namespace-only peer for
+  `commercial`/`billing`/`bff`, no catch-all peer. Staging and prod fail if the AuthorizationPolicy
+  is not rendered; base and dev (mesh off) say so explicitly.
+- **CI: `validate-helm.yml` now actually runs.** It was a reusable workflow that no workflow called,
+  so neither the chart lint/render nor this check ran in CI. `ci.yml` now calls it (gating `push`,
+  shown in the PR summary) and `release.yml` gates `build` on it.
+
 ### Changed — platform-events/v2 v2.2.1 (2026-10-22)
 
 - **`platform-events/v2` v2.1.0 → v2.2.1**: handler-initiated dead-letters are settled once — after a successful `SendToDLQ` (handler ctx) the consumer deletes the message whatever the handler returns; a nil return after a *failed* `SendToDLQ` now leaves the message visible for retry (`platform_messages_failed_total{reason="dead_letter_error"}`) instead of deleting it; a message forwarded to the DLQ whose `DeleteMessage` fails is retried 3× and, if still undeleted, its redelivery to the same replica is deleted (12 h memory) instead of being forwarded again. v2.2.1 is the same code released with the go1.26.10 toolchain. This service only publishes (SNS); it has no SQS consumer, so the change does not affect it. No code change.

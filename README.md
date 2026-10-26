@@ -616,7 +616,7 @@ crashed pod fails fast with a diagnosable log line.
 
 ## CI
 
-Nine workflow files:
+Ten workflow files:
 
 - **`ci.yml`** — orchestrator. Runs `validate-test.yml` and `validate-quality.yml` in parallel with
   a Docker build (Hadolint → Buildx cached build → Trivy CVE scan, failing on CRITICAL/HIGH/UNKNOWN
@@ -632,6 +632,14 @@ Nine workflow files:
   check → `go vet` → `govulncheck` → metric naming (`validate_metrics.py`) → `metricslint` (scrape,
   references, inventory drift) → alert runbook links (`check-alert-runbooks.py`) → Dockerfile
   digest pinning.
+- **`validate-helm.yml`** (reusable, run by `ci.yml` and `release.yml`) — `helm-check.sh`: lints
+  the chart and templates it for base, dev, staging and prod, then **asserts the CD-19 access
+  matrix** on the rendered policies (`cd19-access-matrix.sh`/`.py`): Entitlements and the
+  `planReaders` get exactly `GET /api/v1/internal/plans` in the Istio AuthorizationPolicy, its
+  namespace rule is `[iam, gateway, observability]`, Billing appears nowhere, and the NetworkPolicy
+  admits `commercial`/`workflow-app` only with their pod labels (no namespace-only rule for
+  `commercial`, `billing` or `bff`). Staging and prod fail if the mesh policy does not render.
+  Run locally with `make helm-check`.
 - **`changelog-check.yml`** — fails a PR touching `internal/`, `deploy/`, or `cmd/` without a
   `CHANGELOG.md` update.
 - **`release.yml`** — tag-triggered release pipeline: re-validate → build+cross-compile → Docker
