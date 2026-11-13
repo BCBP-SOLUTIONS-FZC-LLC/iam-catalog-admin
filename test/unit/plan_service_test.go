@@ -113,6 +113,31 @@ func (f *fakePlanRepo) Update(_ context.Context, code domain.TenantPlan, patch *
 	return &out, nil
 }
 
+func (f *fakePlanRepo) PatchTrialProfile(_ context.Context, code domain.TenantPlan, profile domain.TrialProfileName, patch *domain.TrialProfilePatch) (*domain.TrialProfile, error) {
+	tp := domain.TrialProfile{PlanCode: code, Profile: profile, RecordVersion: 1}
+	if patch.RecordVersion != tp.RecordVersion {
+		return nil, domain.NewError(domain.ErrOptimisticLockConflict, "record version conflict").
+			WithDetails(map[string]any{"record_version": tp.RecordVersion})
+	}
+	if patch.WorkflowTemplateLimit != nil {
+		tp.WorkflowTemplateLimit = *patch.WorkflowTemplateLimit
+	}
+	if patch.TenderLimit != nil {
+		tp.TenderLimit = *patch.TenderLimit
+	}
+	if patch.LLMTokenQuotaMonthly != nil {
+		tp.LLMTokenQuotaMonthly = *patch.LLMTokenQuotaMonthly
+	}
+	if patch.APIRequestBudgetMonthly != nil {
+		tp.APIRequestBudgetMonthly = *patch.APIRequestBudgetMonthly
+	}
+	if patch.APIRateLimitRPS != nil {
+		tp.APIRateLimitRPS = *patch.APIRateLimitRPS
+	}
+	tp.RecordVersion++
+	return &tp, nil
+}
+
 var _ port.PlanRepository = (*fakePlanRepo)(nil)
 
 func TestPlanService_GetByCode(t *testing.T) {

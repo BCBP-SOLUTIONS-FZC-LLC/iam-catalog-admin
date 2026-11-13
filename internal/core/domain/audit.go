@@ -17,13 +17,15 @@ import (
 // AL-5's source_event_type for provenance. They are not SNS events: the
 // one SNS event this service publishes is DepartmentCatalogChanged (§7.2).
 const (
-	AuditEntryDepartmentCreated = "config.department.created"
-	AuditEntryDepartmentUpdated = "config.department.updated"
-	AuditEntryPlanUpdated       = "config.plan.updated"
+	AuditEntryDepartmentCreated     = "config.department.created"
+	AuditEntryDepartmentUpdated     = "config.department.updated"
+	AuditEntryPlanUpdated           = "config.plan.updated"
+	AuditEntryTrialProfileUpdated   = "config.plan.trial_profile.updated" // CAT-5a (CD-51)
 
-	AuditSourceDepartmentCreated = "DepartmentCreated"
-	AuditSourceDepartmentUpdated = "DepartmentUpdated"
-	AuditSourcePlanUpdated       = "PlanUpdated"
+	AuditSourceDepartmentCreated   = "DepartmentCreated"
+	AuditSourceDepartmentUpdated   = "DepartmentUpdated"
+	AuditSourcePlanUpdated         = "PlanUpdated"
+	AuditSourceTrialProfileUpdated = "TrialProfileUpdated" // CAT-5a (CD-51)
 
 	// AuditSourceService is AL-5's source_service for every entry.
 	AuditSourceService = "iam-catalog-admin"
@@ -251,6 +253,34 @@ func PlanUpdatedAudit(before, after *Plan, req AuditRequest) *AuditEntry {
 	return newAuditEntry(AuditEntryPlanUpdated, AuditSourcePlanUpdated, AuditActionUpdate,
 		AuditTarget{Type: "plan", ID: string(after.Code)}, after.UpdatedAt, req,
 		map[string]any{"changes": changes, "record_version": after.RecordVersion})
+}
+
+// TrialProfileUpdatedAudit is CAT-5a's entry (CD-51). Records the before/after
+// diff of a trial profile update. Returns nil when nothing changed.
+func TrialProfileUpdatedAudit(before, after *TrialProfile, req AuditRequest) *AuditEntry {
+	changes := map[string]any{}
+	add := func(field string, from, to any) {
+		if !reflect.DeepEqual(from, to) {
+			changes[field] = change{from, to}
+		}
+	}
+	add("workflow_template_limit", derefInt(before.WorkflowTemplateLimit), derefInt(after.WorkflowTemplateLimit))
+	add("tender_limit", derefInt(before.TenderLimit), derefInt(after.TenderLimit))
+	add("llm_token_quota_monthly", derefInt64(before.LLMTokenQuotaMonthly), derefInt64(after.LLMTokenQuotaMonthly))
+	add("api_request_budget_monthly", derefInt64(before.APIRequestBudgetMonthly), derefInt64(after.APIRequestBudgetMonthly))
+	add("api_rate_limit_rps", derefInt(before.APIRateLimitRPS), derefInt(after.APIRateLimitRPS))
+	if len(changes) == 0 {
+		return nil
+	}
+	return newAuditEntry(AuditEntryTrialProfileUpdated, AuditSourceTrialProfileUpdated, AuditActionUpdate,
+		AuditTarget{Type: "plan_trial_profile", ID: string(after.PlanCode) + ":" + string(after.Profile)},
+		after.UpdatedAt, req,
+		map[string]any{
+			"plan_code": string(after.PlanCode),
+			"profile":   string(after.Profile),
+			"changes":   changes,
+			"record_version": after.RecordVersion,
+		})
 }
 
 // derefInt maps a nullable int limit to its JSON value: nil (unlimited) or the cap.

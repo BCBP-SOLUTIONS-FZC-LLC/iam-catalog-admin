@@ -18,7 +18,7 @@ func NewPlanHandler(svc *service.PlanService) *PlanHandler {
 }
 
 func planToResponse(p *domain.Plan) PlanResponse {
-	return PlanResponse{
+	r := PlanResponse{
 		Code: string(p.Code), DisplayName: p.DisplayName,
 		WorkflowTemplateLimit: p.WorkflowTemplateLimit, TenderLimit: p.TenderLimit,
 		LLMTokenQuotaMonthly: p.LLMTokenQuotaMonthly, APIRequestBudgetMonthly: p.APIRequestBudgetMonthly,
@@ -26,6 +26,31 @@ func planToResponse(p *domain.Plan) PlanResponse {
 		TrialDurationDays: p.TrialDurationDays, SSOEnabled: p.SSOEnabled,
 		CustomBranding: string(p.CustomBranding), AuditQueryWindowDays: p.AuditQueryWindowDays,
 		FeatureSet: p.FeatureSet, ModelTier: p.ModelTier, RecordVersion: p.RecordVersion,
+	}
+	if len(p.TrialProfiles) > 0 {
+		r.TrialProfiles = make(map[string]TrialProfileResponse, len(p.TrialProfiles))
+		for name, tp := range p.TrialProfiles {
+			r.TrialProfiles[string(name)] = TrialProfileResponse{
+				WorkflowTemplateLimit:   tp.WorkflowTemplateLimit,
+				TenderLimit:             tp.TenderLimit,
+				LLMTokenQuotaMonthly:    tp.LLMTokenQuotaMonthly,
+				APIRequestBudgetMonthly: tp.APIRequestBudgetMonthly,
+				APIRateLimitRPS:         tp.APIRateLimitRPS,
+				RecordVersion:           tp.RecordVersion,
+			}
+		}
+	}
+	return r
+}
+
+func trialProfileToResponse(tp *domain.TrialProfile) TrialProfileResponse {
+	return TrialProfileResponse{
+		WorkflowTemplateLimit:   tp.WorkflowTemplateLimit,
+		TenderLimit:             tp.TenderLimit,
+		LLMTokenQuotaMonthly:    tp.LLMTokenQuotaMonthly,
+		APIRequestBudgetMonthly: tp.APIRequestBudgetMonthly,
+		APIRateLimitRPS:         tp.APIRateLimitRPS,
+		RecordVersion:           tp.RecordVersion,
 	}
 }
 
@@ -245,4 +270,114 @@ func (h *PlanHandler) Patch(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, planToResponse(p))
+}
+
+// ── CAT-5a PATCH /api/v1/operator/plans/:code/trial-profiles/:profile ──────
+
+// PatchTrialProfile is CAT-5a — edit trial-period limit overrides for one
+// profile within a plan tier (CD-51). Null means "inherit the plan's own
+// value" for all five limit fields; that differs from plans where null means
+// unlimited.
+//
+// @Summary      CAT-5a — Edit trial-profile limits
+// @Description  Edits one trial profile row (trial_specific or reduced_plan) for a plan tier. Null = inherit plan value. Optimistic-locked on record_version.
+// @Tags         operator
+// @Accept       json
+// @Produce      json
+// @Param        code     path      string                    true  "Plan code"     Enums(starter, pro, enterprise)
+// @Param        profile  path      string                    true  "Profile name"  Enums(trial_specific, reduced_plan)
+// @Param        request  body      TrialProfilePatchRequest  true  "Trial profile patch"
+// @Success      200      {object}  TrialProfileResponse
+// @Failure      400      "Bad Request — no_mutable_field | validation_error"
+// @Failure      401      "Unauthorized"
+// @Failure      403      "Forbidden"
+// @Failure      404      "Not Found"
+// @Failure      409      "Conflict — optimistic_lock_conflict"
+// @Router       /operator/plans/{code}/trial-profiles/{profile} [patch]
+func (h *PlanHandler) PatchTrialProfile(c *gin.Context) {
+	if err := requireOperator(c); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	code := domain.TenantPlan(c.Param("code"))
+	profile := domain.TrialProfileName(c.Param("profile"))
+
+	var body struct {
+		WorkflowTemplateLimit   json.RawMessage `json:"workflow_template_limit"`
+		TenderLimit             json.RawMessage `json:"tender_limit"`
+		LLMTokenQuotaMonthly    json.RawMessage `json:"llm_token_quota_monthly"`
+		APIRequestBudgetMonthly json.RawMessage `json:"api_request_budget_monthly"`
+		APIRateLimitRPS         json.RawMessage `json:"api_rate_limit_rps"`
+		RecordVersion           int64           `json:"record_version"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		abortWithError(c, domain.NewError(domain.ErrValidation, "invalid request body"))
+		return
+	}
+
+	// parseNullableLimit parses a field that accepts absent/null/integer.
+	// Null = inherit plan value (not unlimited — different semantics from CAT-5).
+	parseNullableLimit := func(raw json.RawMessage, field string) (**int, error) {
+		if len(raw) == 0 {
+			return nil, nil
+		}
+		if string(raw) == "null" {
+			return new(*int), nil
+		}
+		var v int
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, domain.NewError(domain.ErrValidation, field+" must be an integer or null")
+		}
+		vp := &v
+		return &vp, nil
+	}
+	parseNullableLimitInt64 := func(raw json.RawMessage, field string) (**int64, error) {
+		if len(raw) == 0 {
+			return nil, nil
+		}
+		if string(raw) == "null" {
+			return new(*int64), nil
+		}
+		var v int64
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, domain.NewError(domain.ErrValidation, field+" must be an integer or null")
+		}
+		vp := &v
+		return &vp, nil
+	}
+
+	patch := &domain.TrialProfilePatch{RecordVersion: body.RecordVersion}
+	var parseErr error
+	patch.WorkflowTemplateLimit, parseErr = parseNullableLimit(body.WorkflowTemplateLimit, "workflow_template_limit")
+	if parseErr != nil {
+		abortWithError(c, parseErr)
+		return
+	}
+	patch.TenderLimit, parseErr = parseNullableLimit(body.TenderLimit, "tender_limit")
+	if parseErr != nil {
+		abortWithError(c, parseErr)
+		return
+	}
+	patch.LLMTokenQuotaMonthly, parseErr = parseNullableLimitInt64(body.LLMTokenQuotaMonthly, "llm_token_quota_monthly")
+	if parseErr != nil {
+		abortWithError(c, parseErr)
+		return
+	}
+	patch.APIRequestBudgetMonthly, parseErr = parseNullableLimitInt64(body.APIRequestBudgetMonthly, "api_request_budget_monthly")
+	if parseErr != nil {
+		abortWithError(c, parseErr)
+		return
+	}
+	patch.APIRateLimitRPS, parseErr = parseNullableLimit(body.APIRateLimitRPS, "api_rate_limit_rps")
+	if parseErr != nil {
+		abortWithError(c, parseErr)
+		return
+	}
+
+	tp, err := h.svc.PatchTrialProfile(c.Request.Context(), code, profile, patch)
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, trialProfileToResponse(tp))
 }

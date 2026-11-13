@@ -2,6 +2,23 @@ package domain
 
 import "time"
 
+// TrialProfileName identifies a trial-period limit set within a plan tier (CD-51).
+type TrialProfileName string
+
+const (
+	TrialProfileTrialSpecific TrialProfileName = "trial_specific"
+	TrialProfileReducedPlan   TrialProfileName = "reduced_plan"
+	// TrialProfileFullPlan is a known profile name (CD-51, Commercial HLD §5.2)
+	// but has no rows in plan_trial_profiles — Entitlements reads the plans table
+	// directly for tenants on this profile. CAT-5a returns 404 for this profile.
+	TrialProfileFullPlan TrialProfileName = "full_plan"
+
+	// "custom" profile is intentionally absent from this service.
+	// It is owned entirely by the Entitlements service via
+	// trial_entitlement_overrides. No Catalog code path ever
+	// branches on "custom" — adding a constant here would be dead code.
+)
+
 // TenantPlan mirrors the tenant_plan enum in this service's DB (LLD §4.2).
 // Core (iam-org-membership) keeps its own local copy of this same enum on
 // tenants.plan — a Postgres ENUM type cannot be shared across databases
@@ -74,6 +91,42 @@ type Plan struct {
 	RecordVersion int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	// TrialProfiles contains the trial-period limit overrides for this plan tier
+	// (CD-51). Populated only by PlanRepository.List; absent on single-plan reads.
+	// Keyed by TrialProfileName. A nil limit field means "inherit the plan's own
+	// value" — different NULL semantics from the plans table itself.
+	TrialProfiles map[TrialProfileName]TrialProfile
+}
+
+// TrialProfile is one plan_trial_profiles row (CD-51). PK is (PlanCode, Profile).
+// NULL semantics differ from Plan: a nil field means "inherit the parent plan's
+// value", NOT "unlimited".
+type TrialProfile struct {
+	PlanCode                TenantPlan
+	Profile                 TrialProfileName
+	WorkflowTemplateLimit   *int   // nil = inherit plan value
+	TenderLimit             *int   // nil = inherit plan value
+	LLMTokenQuotaMonthly    *int64 // nil = inherit plan value
+	APIRequestBudgetMonthly *int64 // nil = inherit plan value
+	APIRateLimitRPS         *int   // nil = inherit plan value (NULL allowed, unlike plans.api_rate_limit_rps)
+	RecordVersion           int64
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+}
+
+// TrialProfilePatch is the partial-update payload for CAT-5a. All limit fields
+// use the double-pointer pattern to distinguish absent/null/value:
+//
+//	nil double-pointer      = field absent (no SET clause)
+//	non-nil pointing to nil = set to NULL (inherit plan value)
+//	non-nil pointing to v   = set to explicit cap
+type TrialProfilePatch struct {
+	WorkflowTemplateLimit   **int
+	TenderLimit             **int
+	LLMTokenQuotaMonthly    **int64
+	APIRequestBudgetMonthly **int64
+	APIRateLimitRPS         **int // nil *int = inherit (NULL valid here, unlike plans table)
+	RecordVersion           int64
 }
 
 // PlanPatch is the partial-update payload for CAT-5.
