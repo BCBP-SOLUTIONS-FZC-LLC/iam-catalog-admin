@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Pre-push gates: heavier checks that run once before code leaves the machine.
+# Pre-commit already enforced tidy + fmt-check + lint; this hook adds the
+# checks that are too slow or Docker-dependent to block every commit.
+#
+# Gates (in order):
+#   1. mod-verify   — go.sum integrity (no tampered modules)
+#   2. build        — binary compiles cleanly
+#   3. vuln-check   — govulncheck for known CVEs in internal/ and pkg/
+#   4. arch-lint    — component boundary rules (.go-arch-lint.yml)
+#   5. validate-metrics — Tier 3 metric name/suffix compliance
+#   6. swag-check   — Swagger docs are up to date with handler annotations
+#   7. test-unit    — full unit + white-box test suite (no Docker required)
+#
+# Docker-dependent gates (test-postgres, test-e2e, schema-check) run in CI
+# only — requiring Docker on every push would be too slow for local dev.
+set -euo pipefail
+
+echo "[pre-push] running mod-verify..."
+make mod-verify
+
+echo "[pre-push] running build..."
+make build
+
+echo "[pre-push] running vuln-check..."
+make vuln-check
+
+echo "[pre-push] running arch-lint..."
+make arch-lint
+
+echo "[pre-push] running validate-metrics..."
+make validate-metrics
+
+echo "[pre-push] running swag-check..."
+make swag-check
+
+echo "[pre-push] running test-unit..."
+make test-unit
+
+echo "[pre-push] all gates passed."

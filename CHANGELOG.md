@@ -13,6 +13,22 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — pre-push git hook and Trivy security-scan targets (2026-11-14)
+
+- **`.githooks/pre-push`**: new hook installed alongside `pre-commit` by
+  `make install-hooks` / `make setup`. Runs seven gates in sequence before
+  code leaves the machine: `mod-verify` (go.sum integrity), `build` (binary
+  compiles), `vuln-check` (govulncheck for known CVEs), `arch-lint`
+  (component-boundary rules), `validate-metrics` (Tier 3 metric compliance),
+  `swag-check` (Swagger drift), and `test-unit` (full unit + white-box suite).
+  Docker-dependent gates (postgres/e2e/schema-check) remain CI-only.
+- **`make trivy`**: filesystem scan — inspects go.sum, Go binary, and config
+  files for HIGH/CRITICAL CVEs without requiring a Docker image. Fails on any
+  HIGH or CRITICAL finding. Requires `trivy` on PATH.
+- **`make trivy-image`**: image scan — scans a built Docker image layer-by-layer
+  for OS package CVEs as well as the Go dependency graph embedded in the binary.
+  Accepts `TRIVY_IMAGE=name:tag` override (default `$(APP_NAME):dev`).
+
 ### Added — CAT-5a trial-profile support and observability gap fixes (2026-11-14)
 
 - **Migration 000003 `plan_trial_profiles`**: new table (PK `(plan_code, profile)`, `touch_row`

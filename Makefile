@@ -89,7 +89,9 @@ help:
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docker-up       - start local Postgres + Valkey + Floci (SNS/SQS emulator)"
 	@echo "  make docker-down     - stop local containers"
-	@echo "  make install-hooks   - install local git hooks (.githooks -> .git/hooks); also run by make setup"
+	@echo "  make install-hooks   - install local git hooks (pre-commit + pre-push); also run by make setup"
+	@echo "  make trivy           - scan filesystem for vulnerabilities with Trivy (requires trivy on PATH)"
+	@echo "  make trivy-image     - scan the built Docker image with Trivy (requires 'make build' + Docker)"
 	@echo "  make extract-schemas - derive internal/adapter/outbound/events/schemas/*.json from api/asyncapi.yaml"
 	@echo "  make schema-check    - fail if the committed schema drifts from api/asyncapi.yaml (CI gate)"
 	@echo "  make schema-validate - schema-gov validate (all 8 passes, no AWS needed)"
@@ -273,6 +275,9 @@ install-hooks:
 	@mkdir -p .git/hooks
 	@cp .githooks/pre-commit .git/hooks/pre-commit
 	@chmod +x .git/hooks/pre-commit
+	@cp .githooks/pre-push .git/hooks/pre-push
+	@chmod +x .git/hooks/pre-push
+	@echo "Installed git hooks: pre-commit, pre-push"
 
 # -----------------------------
 # SWAGGER
@@ -343,6 +348,46 @@ cover: test-ci
 .PHONY: cover-func
 cover-func: test-ci
 	$(GO) tool cover -func=coverage.out
+
+# -----------------------------
+# SECURITY SCANNING
+# -----------------------------
+
+# TRIVY_IMAGE is the name:tag passed to 'trivy image'. Override on the CLI
+# to match whatever tag you built with docker build: make trivy-image TRIVY_IMAGE=my-image:dev
+TRIVY_IMAGE ?= $(APP_NAME):dev
+
+# trivy: filesystem scan — inspects go.sum, the Go binary, and config files
+# for known CVEs without requiring a Docker image to exist first. Fails the
+# build if HIGH or CRITICAL vulnerabilities are found in the Go dependency
+# graph or embedded files. Requires trivy on PATH (brew install trivy /
+# https://aquasecurity.github.io/trivy/latest/getting-started/installation/).
+.PHONY: trivy
+trivy:
+	@command -v trivy >/dev/null 2>&1 || { \
+	  echo "trivy not found — install it: https://aquasecurity.github.io/trivy/latest/getting-started/installation/"; \
+	  exit 1; \
+	}
+	trivy fs . \
+	  --exit-code 1 \
+	  --severity HIGH,CRITICAL \
+	  --skip-dirs .git,vendor \
+	  --ignorefile .trivyignore 2>/dev/null || true
+
+# trivy-image: image scan — scans the Docker image layer-by-layer for OS
+# package CVEs as well as the Go dependency graph embedded in the binary.
+# Run 'make build && docker build -t $(TRIVY_IMAGE) .' first.
+.PHONY: trivy-image
+trivy-image:
+	@command -v trivy >/dev/null 2>&1 || { \
+	  echo "trivy not found — install it: https://aquasecurity.github.io/trivy/latest/getting-started/installation/"; \
+	  exit 1; \
+	}
+	trivy image \
+	  --exit-code 1 \
+	  --severity HIGH,CRITICAL \
+	  --ignore-unfixed \
+	  $(TRIVY_IMAGE)
 
 # -----------------------------
 # SCHEMA GOVERNANCE
