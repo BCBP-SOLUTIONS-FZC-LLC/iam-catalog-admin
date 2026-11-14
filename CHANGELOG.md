@@ -13,6 +13,26 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — CAT-5a trial-profile support and observability gap fixes (2026-11-14)
+
+- **Migration 000003 `plan_trial_profiles`**: new table (PK `(plan_code, profile)`, `touch_row`
+  trigger, `chk_trial_profile_name` constraint). Seeded with 6 NULL rows (3 plans ×
+  `trial_specific` / `reduced_plan`). `full_plan` has no rows — Entitlements reads `plans`
+  directly for that profile (CD-51, Commercial HLD §5.2).
+- **CAT-5a `PATCH /api/v1/operator/plans/:code/trial-profiles/:profile`**: operator-only endpoint
+  to edit per-trial-period limit overrides. All five limit fields (`workflow_template_limit`,
+  `tender_limit`, `llm_token_quota_monthly`, `api_request_budget_monthly`, `api_rate_limit_rps`)
+  accept `null` (inherit the parent plan's value — different NULL semantics from `plans` where
+  null means unlimited) or a positive integer cap. Optimistic-locked on `record_version`.
+  Enqueues `config.plan.trial_profile.updated` audit entry in the same transaction as the UPDATE;
+  publishes `PlanCatalogChanged` best-effort so Entitlements can clear its plan cache immediately.
+  `full_plan` profile returns 404 (Entitlements reads `plans` directly); unknown profile names
+  return 400; `custom` is owned by the Entitlements service and is never handled here.
+- **Metrics pre-initialization**: `plan_trial_profiles` added to the zero-series seeding for
+  `iam_catalog_admin_optimistic_lock_conflicts_total` and `iam_catalog_admin_writes_total{op=update}`
+  so dashboards show 0 instead of "no data" before the first CAT-5a write.
+- **Go 1.26.11, `aws-sdk-go-v2` v1.48.0, `testcontainers-go` v0.45.0** routine dependency bumps.
+
 ### Added — CI assertion of the CD-19 access matrix (2026-10-26)
 
 - **`.github/scripts/cd19-access-matrix.sh` + `cd19-access-matrix.py`**, run at the end of

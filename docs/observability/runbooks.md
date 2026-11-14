@@ -67,7 +67,7 @@ Common starting points:
 
 ### IAMCatalogAdminOptimisticLockConflicts
 
-**Meaning.** CAT-2 or CAT-5 writes to `$table` have returned `409 optimistic_lock_conflict` continuously for 15 minutes. Operator writes are rare by design, so a sustained rate means a caller retry storm or a tooling bug, not contention (LLD §20.4).
+**Meaning.** CAT-2, CAT-5, or CAT-5a writes to `$table` (`departments`, `plans`, or `plan_trial_profiles`) have returned `409 optimistic_lock_conflict` continuously for 15 minutes. Operator writes are rare by design, so a sustained rate means a caller retry storm or a tooling bug, not contention (LLD §20.4).
 
 **Triage.** `sum by (route, status) (rate(iam_catalog_admin_requests_total{route=~"/api/v1/operator/.*",status="409"}[5m]))`, then find the caller in the access logs (`user_id`, `path`, `trace_id`). A tool that retries with the same stale `record_version` never succeeds; it must re-read before retrying.
 
@@ -77,7 +77,7 @@ Common starting points:
 
 ### IAMCatalogAdminAuditEntriesRejected
 
-**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx), or the stored entry could not be decoded. Those CAT-1/CAT-2/CAT-5 changes are missing from the audit trail. Rejections show on `iam_catalog_admin_audit_delivery_total{outcome="failure"}`.
+**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx), or the stored entry could not be decoded. Those CAT-1/CAT-2/CAT-5/CAT-5a changes are missing from the audit trail. Rejections show on `iam_catalog_admin_audit_delivery_total{outcome="failure"}`.
 
 **Triage and mitigate.** LLD §20.6, *Replaying `failed` entries*:
 1. `SELECT id, attempts, last_error, created_at FROM pending_audit_entries WHERE status = 'failed';` (`last_error` holds AL-5's status and the start of its body).
@@ -100,7 +100,7 @@ Never `DELETE` a `failed` row unless the change is recorded in Audit Log some ot
 
 ### IAMCatalogAdminEventPublishErrors
 
-**Meaning.** `DepartmentCatalogChanged` (CAT-1/CAT-2) or `PlanCatalogChanged` (CAT-5) publishes to `iam-catalog-events` have been failing for 10 minutes (`platform_messages_published_total{outcome="error"}`, counted by platform-events; `event_type` says which). The write itself committed; only the notification is lost. There is no durable retry: consumers (`iam-org-membership`, `iam-group-mapping`) pick the change up when their cache entry expires.
+**Meaning.** `DepartmentCatalogChanged` (CAT-1/CAT-2) or `PlanCatalogChanged` (CAT-5/CAT-5a) publishes to `iam-catalog-events` have been failing for 10 minutes (`platform_messages_published_total{outcome="error"}`, counted by platform-events; `event_type` says which). The write itself committed; only the notification is lost. There is no durable retry: consumers (`iam-org-membership`, `iam-group-mapping`) pick the change up when their cache entry expires.
 
 **Triage.** The service logs a WARN per failed publish (`… publish failed — consumers refresh on cache TTL instead` / `PlanCatalogChanged publish failed`) with the error; platform-events logs the SNS error too. Check, in order: SNS topic health and `CATALOG_SNS_TOPIC_ARN`; IRSA permissions (`sns:Publish`); the Glue schema registry (a codec failure is counted as an `error` outcome too, see `platform_dependency_request_seconds{dependency="codec"}`); egress on 443 (the NetworkPolicy opens it only when the topic ARN is set). Each publish is capped at 3 s, so a hung SNS call slows CAT-1/CAT-2/CAT-5 by at most that much.
 
@@ -122,7 +122,7 @@ The SLIs come from `iam_catalog_admin_request_duration_seconds`, whose buckets s
 
 ### IAMCatalogAdminSLO3OperatorLatencyFastBurn / IAMCatalogAdminSLO3OperatorLatencySlowBurn
 
-**Meaning.** More than 1% of `/api/v1/operator/*` requests (CAT-1/2/4/5) are slower than 100 ms.
+**Meaning.** More than 1% of `/api/v1/operator/*` requests (CAT-1/2/4/5/5a) are slower than 100 ms.
 
 **Triage.** Writes lock the pre-image `FOR UPDATE`, insert the audit row in the same transaction, and (CAT-1/CAT-2) publish to SNS inside the request. Check, in order: a retry storm (`IAMCatalogAdminOptimisticLockConflicts`), lock waits and slow queries, then SNS publish latency (`platform_dependency_request_seconds{dependency="sns"}`) and the Glue codec (`dependency="codec"`).
 

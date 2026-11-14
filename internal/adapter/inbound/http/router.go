@@ -302,12 +302,12 @@ func registerAPIRoutes(r *gin.Engine, cfg RouterConfig) {
 
 	// Operator routes — CAT-1/CAT-2/CAT-3/CAT-4/CAT-5 (LLD §5.3, §10).
 	op := v1.Group("/operator", RequireOperatorRole())
-	op.POST("/departments", deptH.Create)              // CAT-1
-	op.PATCH("/departments/:id", deptH.Patch)          // CAT-2
-	op.DELETE("/departments/:id", deptH.DeleteBlocked) // CAT-3
-	op.GET("/plans", planH.List)                                          // CAT-4
-	op.GET("/plans/:code", planH.Get)                                     // CAT-4
-	op.PATCH("/plans/:code", planH.Patch)                                 // CAT-5
+	op.POST("/departments", deptH.Create)                                     // CAT-1
+	op.PATCH("/departments/:id", deptH.Patch)                                 // CAT-2
+	op.DELETE("/departments/:id", deptH.DeleteBlocked)                        // CAT-3
+	op.GET("/plans", planH.List)                                              // CAT-4
+	op.GET("/plans/:code", planH.Get)                                         // CAT-4
+	op.PATCH("/plans/:code", planH.Patch)                                     // CAT-5
 	op.PATCH("/plans/:code/trial-profiles/:profile", planH.PatchTrialProfile) // CAT-5a (CD-51)
 
 	// Internal routes — CAT-I1/CAT-I2, mesh-only (LLD §5.3, §10, CD-19).

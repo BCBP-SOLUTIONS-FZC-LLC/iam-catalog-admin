@@ -158,7 +158,7 @@ groups:
           runbook: "docs/observability/runbooks.md#iamcatalogadminoptimisticlockconflicts"
           summary: iam-catalog-admin sustained optimistic-lock conflicts on {{ $labels.table }}
           description: >-
-            CAT-2/CAT-5 writes to {{ $labels.table }} have been hitting
+            CAT-2/CAT-5/CAT-5a writes to {{ $labels.table }} have been hitting
             409 optimistic_lock_conflict for over 15 minutes. Writes are rare enough
             (LLD §2) that a sustained rate points at a caller retry-storm or tooling
             bug, not expected contention.
@@ -181,7 +181,7 @@ groups:
           summary: Audit Log permanently rejected {{ $value }} iam-catalog-admin audit entries
           description: >-
             pending_audit_entries holds rows AL-5 rejected with a non-retryable 4xx
-            (last_error has the response). These CAT-1/CAT-2/CAT-5 changes are not in
+            (last_error has the response). These CAT-1/CAT-2/CAT-5/CAT-5a changes are not in
             the audit trail. Fix the cause, then reset the rows to status='pending'.
 
       - alert: IAMCatalogAdminAuditDeliveryStalled

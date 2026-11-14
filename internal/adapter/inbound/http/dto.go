@@ -123,6 +123,12 @@ type PlanPatchRequest struct {
 }
 
 // InternalPlansResponse is CAT-I2's bulk-read response shape (LLD §5.4).
+//
+// RecordVersions maps each plan code to its plans-table record_version. It
+// reflects only the top-level plans row; a CAT-5a trial-profile patch does
+// NOT increment a plan's record_version. Consumers that need to detect
+// trial-profile changes must rely on the PlanCatalogChanged SNS event (which
+// CAT-5a publishes) rather than polling RecordVersions.
 type InternalPlansResponse struct {
 	Plans          []PlanResponse   `json:"plans"`
 	RecordVersions map[string]int64 `json:"record_versions"`

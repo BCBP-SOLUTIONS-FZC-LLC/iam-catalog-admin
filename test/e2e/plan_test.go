@@ -690,3 +690,323 @@ func TestPatchPlan_FeatureSetDottedKey_Returns400(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	assert.Equal(t, "INVALID_FEATURE_VALUE", decodeMap(t, raw)["errorCode"])
 }
+
+// ═════════════════════════════════════════════════════════════════════════
+// CAT-5a — PATCH /api/v1/operator/plans/:code/trial-profiles/:profile
+// ═════════════════════════════════════════════════════════════════════════
+
+// CA5a-A-01: no identity headers → 401
+func TestPatchTrialProfile_NoIdentityHeaders_Returns401(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", nil,
+		map[string]any{"workflow_template_limit": 5, "record_version": 1})
+	assert.Equal(t, http.StatusUnauthorized, status, string(raw))
+}
+
+// CA5a-A-02: tenant_admin role → 403
+func TestPatchTrialProfile_TenantAdminRole_Returns403(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", publicHeaders,
+		map[string]any{"workflow_template_limit": 5, "record_version": 1})
+	assert.Equal(t, http.StatusForbidden, status, string(raw))
+}
+
+// CA5a-H-01: set workflow_template_limit → 200 with updated value and bumped record_version
+func TestPatchTrialProfile_SetWorkflowLimit_Returns200(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": 3, "record_version": 1})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	body := decodeMap(t, raw)
+	assert.EqualValues(t, 3, body["workflow_template_limit"])
+	assert.EqualValues(t, 2, body["record_version"])
+}
+
+// CA5a-H-02: null limit means "inherit plan value", not unlimited (different from plans table)
+func TestPatchTrialProfile_NullLimit_MeansInherit(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	// Set a value first, then revert to null (inherit).
+	status, _ := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/reduced_plan", operatorHeaders,
+		map[string]any{"workflow_template_limit": 10, "record_version": 1})
+	require.Equal(t, http.StatusOK, status)
+
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/reduced_plan", operatorHeaders,
+		map[string]any{"workflow_template_limit": nil, "record_version": 2})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	assert.Nil(t, decodeMap(t, raw)["workflow_template_limit"],
+		"null means inherit plan value — not unlimited")
+}
+
+// CA5a-H-03: null api_rate_limit_rps is valid (inherit plan RPS)
+func TestPatchTrialProfile_NullRPS_InheritsPlanValue(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/enterprise/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"api_rate_limit_rps": nil, "record_version": 1})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	assert.Nil(t, decodeMap(t, raw)["api_rate_limit_rps"],
+		"null api_rate_limit_rps is accepted and means inherit plan value")
+}
+
+// CA5a-H-04: all five limit fields patched together → 200
+func TestPatchTrialProfile_AllFields_Returns200(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{
+			"workflow_template_limit":    2,
+			"tender_limit":               5,
+			"llm_token_quota_monthly":    100_000,
+			"api_request_budget_monthly": 50_000,
+			"api_rate_limit_rps":         20,
+			"record_version":             1,
+		})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	body := decodeMap(t, raw)
+	assert.EqualValues(t, 2, body["workflow_template_limit"])
+	assert.EqualValues(t, 5, body["tender_limit"])
+	assert.EqualValues(t, 100_000, body["llm_token_quota_monthly"])
+	assert.EqualValues(t, 50_000, body["api_request_budget_monthly"])
+	assert.EqualValues(t, 20, body["api_rate_limit_rps"])
+}
+
+// CA5a-H-05: CAT-4 list includes trial_profiles in plan response after a patch
+func TestListPlans_TrialProfilesIncludedInResponse(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, _ := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": 7, "record_version": 1})
+	require.Equal(t, http.StatusOK, status)
+
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/plans", operatorHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	var starterTrialProfiles map[string]any
+	for _, p := range body.Items {
+		if p["code"] == "starter" {
+			starterTrialProfiles, _ = p["trial_profiles"].(map[string]any)
+			break
+		}
+	}
+	require.NotNil(t, starterTrialProfiles, "starter plan must include trial_profiles in list response")
+	ts, _ := starterTrialProfiles["trial_specific"].(map[string]any)
+	require.NotNil(t, ts, "trial_specific profile must be present in trial_profiles map")
+	assert.EqualValues(t, 7, ts["workflow_template_limit"])
+}
+
+// CA5a-NF-01: unknown plan code → 404
+func TestPatchTrialProfile_UnknownPlanCode_Returns404(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, _ := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/BOGUS/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": 5, "record_version": 1})
+	assert.Equal(t, http.StatusNotFound, status)
+}
+
+// CA5a-NF-02: full_plan profile → 404 (Entitlements reads plans directly, CD-51)
+func TestPatchTrialProfile_FullPlan_Returns404(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/full_plan", operatorHeaders,
+		map[string]any{"workflow_template_limit": 5, "record_version": 1})
+	assert.Equal(t, http.StatusNotFound, status, string(raw))
+}
+
+// CA5a-V-01: unknown profile name → 400 validation_error
+func TestPatchTrialProfile_UnknownProfile_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/custom", operatorHeaders,
+		map[string]any{"workflow_template_limit": 5, "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+// CA5a-V-02: no mutable fields → 400 no_mutable_field
+func TestPatchTrialProfile_NoMutableFields_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"record_version": 1})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "NO_MUTABLE_FIELD", decodeMap(t, raw)["errorCode"])
+}
+
+// CA5a-V-03: workflow_template_limit < 0 → 400
+func TestPatchTrialProfile_NegativeWorkflowLimit_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": -1, "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+// CA5a-V-04: llm_token_quota_monthly=0 → 400 (must be > 0 when set)
+func TestPatchTrialProfile_ZeroLLMQuota_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/reduced_plan", operatorHeaders,
+		map[string]any{"llm_token_quota_monthly": 0, "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+// CA5a-V-05: api_request_budget_monthly < 0 → 400
+func TestPatchTrialProfile_NegativeAPIBudget_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/enterprise/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"api_request_budget_monthly": -1, "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+// CA5a-V-06: api_rate_limit_rps=0 → 400 (zero is not a valid cap when present)
+func TestPatchTrialProfile_ZeroRPS_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"api_rate_limit_rps": 0, "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+// CA5a-OL-01: record_version=0 → 400 validation_error
+func TestPatchTrialProfile_VersionZero_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": 5, "record_version": 0})
+	require.Equal(t, http.StatusBadRequest, status, string(raw))
+	assert.Equal(t, "VALIDATION_ERROR", decodeMap(t, raw)["errorCode"])
+}
+
+// CA5a-OL-02: stale record_version → 409 optimistic_lock_conflict
+func TestPatchTrialProfile_StaleVersion_Returns409(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": 5, "record_version": 99})
+	assert.Equal(t, http.StatusConflict, status, string(raw))
+}
+
+// CA5a-OL-03: two sequential PATCHes with bumped record_version → both 200
+func TestPatchTrialProfile_TwoConsecutivePatches_BothSucceed(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/reduced_plan", operatorHeaders,
+		map[string]any{"workflow_template_limit": 2, "record_version": 1})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	assert.EqualValues(t, 2, decodeMap(t, raw)["record_version"])
+
+	status, raw = doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/reduced_plan", operatorHeaders,
+		map[string]any{"tender_limit": 10, "record_version": 2})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	assert.EqualValues(t, 3, decodeMap(t, raw)["record_version"])
+}
+
+// CA5a-CON-01: concurrent PATCHes with same version → one 200, one 409
+func TestPatchTrialProfile_ConcurrentSameVersion_ExactlyOneWins(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	results := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			status, _ := doJSON(t, env, http.MethodPatch,
+				"/api/v1/operator/plans/enterprise/trial-profiles/trial_specific", operatorHeaders,
+				map[string]any{"workflow_template_limit": 5, "record_version": 1})
+			results[idx] = status
+		}(i)
+	}
+	wg.Wait()
+
+	okCount, conflictCount := 0, 0
+	for _, s := range results {
+		switch s {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		}
+	}
+	assert.Equal(t, 1, okCount, "exactly one goroutine must win the optimistic lock")
+	assert.Equal(t, 1, conflictCount, "exactly one goroutine must receive 409")
+}
+
+// CA5a-BL-01: after PATCH, GET /operator/plans list reflects the updated trial profile
+func TestPatchTrialProfile_CacheInvalidated_ListReflectsUpdate(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, _ := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"tender_limit": 15, "record_version": 1})
+	require.Equal(t, http.StatusOK, status)
+
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/plans", operatorHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	var proTrialProfiles map[string]any
+	for _, p := range body.Items {
+		if p["code"] == "pro" {
+			proTrialProfiles, _ = p["trial_profiles"].(map[string]any)
+			break
+		}
+	}
+	ts, _ := proTrialProfiles["trial_specific"].(map[string]any)
+	require.NotNil(t, ts)
+	assert.EqualValues(t, 15, ts["tender_limit"],
+		"updated trial profile must be visible in list after cache invalidation")
+}
+
+// CA5a-AUDIT-01: trial profile patch enqueues an audit entry with the correct entry_type
+func TestPatchTrialProfile_AuditEntryEnqueued(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": 4, "record_version": 1})
+	require.Equal(t, http.StatusOK, status, string(raw))
+
+	entries := auditEntries(t, env)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "config.plan.trial_profile.updated", entries[0]["entry_type"])
+	assert.Equal(t, "iam-catalog-admin", entries[0]["source_service"])
+	meta, _ := entries[0]["metadata"].(map[string]any)
+	require.NotNil(t, meta)
+	assert.Equal(t, "starter", meta["plan_code"])
+	assert.Equal(t, "trial_specific", meta["profile"])
+	changes, _ := meta["changes"].(map[string]any)
+	require.NotNil(t, changes)
+	wfl, _ := changes["workflow_template_limit"].(map[string]any)
+	assert.Nil(t, wfl["from"], "workflow_template_limit was NULL (seeded) before patch")
+	assert.EqualValues(t, 4, wfl["to"])
+}

@@ -53,9 +53,9 @@ Registered for the `iam` domain but not emitted by this service: `iam_auth_event
 | `iam_catalog_admin_audit_delivery_total` | counter | `outcome` | AL-5 audit-entry delivery attempts by outcome: success (delivered), failure (rejected by Audit Log, parked failed), error (transient, retried). |
 | `iam_catalog_admin_cache_hits_total` | counter | `key` | Cache hits against this service's own cat:* keys, labelled by key. |
 | `iam_catalog_admin_cache_misses_total` | counter | `key` | Cache misses against this service's own cat:* keys, labelled by key. |
-| `iam_catalog_admin_optimistic_lock_conflicts_total` | counter | `table` | CAT-2/CAT-5 409 optimistic_lock_conflict occurrences, labelled by table. |
+| `iam_catalog_admin_optimistic_lock_conflicts_total` | counter | `table`<br>`table` ∈ `departments`, `plans`, `plan_trial_profiles` | CAT-2/CAT-5/CAT-5a 409 optimistic_lock_conflict occurrences, labelled by table. |
 | `iam_catalog_admin_pending_audit_entries` | gauge | `status` | pending_audit_entries rows awaiting AL-5 delivery, labelled by status (pending\|failed). |
 | `iam_catalog_admin_request_duration_seconds` | histogram | `route` | CAT-1 through CAT-I2 request latency in seconds, labelled by route. Feeds the §11.1 SLOs. |
 | `iam_catalog_admin_requests_total` | counter | `route`, `status` | CAT-1 through CAT-I2 terminal outcomes, labelled by route and exact HTTP status code. |
-| `iam_catalog_admin_writes_total` | counter | `op`, `table` | Departments/plans inserts and updates, labelled by table and op. |
+| `iam_catalog_admin_writes_total` | counter | `op`<br>`op` ∈ `insert`, `update`<br>`table`<br>`table` ∈ `departments`, `plans`, `plan_trial_profiles` | Departments/plans/trial-profile inserts and updates, labelled by table and op. |
 

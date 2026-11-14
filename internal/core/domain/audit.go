@@ -17,10 +17,10 @@ import (
 // AL-5's source_event_type for provenance. They are not SNS events: the
 // one SNS event this service publishes is DepartmentCatalogChanged (§7.2).
 const (
-	AuditEntryDepartmentCreated     = "config.department.created"
-	AuditEntryDepartmentUpdated     = "config.department.updated"
-	AuditEntryPlanUpdated           = "config.plan.updated"
-	AuditEntryTrialProfileUpdated   = "config.plan.trial_profile.updated" // CAT-5a (CD-51)
+	AuditEntryDepartmentCreated   = "config.department.created"
+	AuditEntryDepartmentUpdated   = "config.department.updated"
+	AuditEntryPlanUpdated         = "config.plan.updated"
+	AuditEntryTrialProfileUpdated = "config.plan.trial_profile.updated" // CAT-5a (CD-51)
 
 	AuditSourceDepartmentCreated   = "DepartmentCreated"
 	AuditSourceDepartmentUpdated   = "DepartmentUpdated"
@@ -276,9 +276,9 @@ func TrialProfileUpdatedAudit(before, after *TrialProfile, req AuditRequest) *Au
 		AuditTarget{Type: "plan_trial_profile", ID: string(after.PlanCode) + ":" + string(after.Profile)},
 		after.UpdatedAt, req,
 		map[string]any{
-			"plan_code": string(after.PlanCode),
-			"profile":   string(after.Profile),
-			"changes":   changes,
+			"plan_code":      string(after.PlanCode),
+			"profile":        string(after.Profile),
+			"changes":        changes,
 			"record_version": after.RecordVersion,
 		})
 }

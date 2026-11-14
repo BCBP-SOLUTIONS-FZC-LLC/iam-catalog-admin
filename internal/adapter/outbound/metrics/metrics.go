@@ -55,13 +55,13 @@ var (
 	// Valkey being down — CAT-FAIL-1 treats both as a fall-through to
 	// Postgres, not an error).
 	CacheMisses *prometheus.CounterVec
-	// WritesTotal counts departments/plans inserts and updates, labelled by
-	// table and op (LLD §11.2's iam_catalog_admin_writes_total{table,op}).
+	// WritesTotal counts departments/plans/trial-profile inserts and updates,
+	// labelled by table and op (LLD §11.2's iam_catalog_admin_writes_total{table,op}).
 	WritesTotal *prometheus.CounterVec
-	// OptimisticLockConflicts counts CAT-2/CAT-5's 409 optimistic_lock_conflict
-	// rate, labelled by table. A sustained nonzero rate feeds the §11.5 alert
-	// ("sustained > 0 for > 15 minutes") — writes are rare enough that any
-	// sustained rate is itself diagnostic of a caller retry-storm or tooling bug.
+	// OptimisticLockConflicts counts CAT-2/CAT-5/CAT-5a 409 optimistic_lock_conflict
+	// occurrences, labelled by table (departments, plans, plan_trial_profiles). A
+	// sustained nonzero rate feeds the §11.5 alert ("sustained > 0 for > 15 minutes")
+	// — writes are rare enough that any sustained rate is diagnostic of a caller retry-storm or tooling bug.
 	OptimisticLockConflicts *prometheus.CounterVec
 	// RequestsTotal is LLD §11.2's iam_catalog_admin_requests_total{route,status}
 	// — every CAT-1 through CAT-I2 call's terminal outcome, labelled by the
@@ -204,7 +204,7 @@ func registerOnto(reg prometheus.Registerer) {
 		CacheHits.WithLabelValues(key)
 		CacheMisses.WithLabelValues(key)
 	}
-	for _, table := range []string{"departments", "plans"} {
+	for _, table := range []string{"departments", "plans", "plan_trial_profiles"} {
 		OptimisticLockConflicts.WithLabelValues(table)
 	}
 	for _, outcome := range []string{AuditOutcomeDelivered, AuditOutcomeRejected, AuditOutcomeRetry} {
@@ -216,6 +216,7 @@ func registerOnto(reg prometheus.Registerer) {
 	WritesTotal.WithLabelValues("departments", "insert")
 	WritesTotal.WithLabelValues("departments", "update")
 	WritesTotal.WithLabelValues("plans", "update")
+	WritesTotal.WithLabelValues("plan_trial_profiles", "update")
 }
 
 // ── Recording helpers — nil-safe, so code paths and tests that run before
@@ -242,7 +243,7 @@ func IncWrite(table, op string) {
 	}
 }
 
-// IncOptimisticLockConflict counts a CAT-2/CAT-5 409 optimistic_lock_conflict.
+// IncOptimisticLockConflict counts a CAT-2/CAT-5/CAT-5a 409 optimistic_lock_conflict.
 func IncOptimisticLockConflict(table string) {
 	if OptimisticLockConflicts != nil {
 		OptimisticLockConflicts.WithLabelValues(table).Inc()

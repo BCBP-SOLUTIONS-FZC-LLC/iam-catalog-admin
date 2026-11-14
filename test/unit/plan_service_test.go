@@ -488,3 +488,197 @@ func (f *fakeEventNotifier) NotifyPlanChanged(_ context.Context, code string, _ 
 	}
 	return nil
 }
+
+// ── CAT-5a — PatchTrialProfile service-layer validation ───────────────────
+
+func TestPlanService_PatchTrialProfile_UnknownPlan_Returns404(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	v := 5
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.TenantPlan("bogus"),
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 1})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrPlanNotFound.Error(), de.Code)
+}
+
+func TestPlanService_PatchTrialProfile_FullPlan_Returns404(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	v := 5
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileFullPlan, &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 1})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrPlanNotFound.Error(), de.Code)
+}
+
+func TestPlanService_PatchTrialProfile_UnknownProfile_Returns400(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	v := 5
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileName("custom"), &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 1})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+}
+
+func TestPlanService_PatchTrialProfile_NoMutableField_Returns400(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{RecordVersion: 1})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrNoMutableField.Error(), de.Code)
+}
+
+func TestPlanService_PatchTrialProfile_NegativeWorkflowLimit_Returns400(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	bad := -1
+	badp := &bad
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{WorkflowTemplateLimit: &badp, RecordVersion: 1})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+	assert.Contains(t, de.Message, "workflow_template_limit")
+}
+
+func TestPlanService_PatchTrialProfile_NegativeTenderLimit_Returns400(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	bad := -1
+	badp := &bad
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileReducedPlan, &domain.TrialProfilePatch{TenderLimit: &badp, RecordVersion: 1})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+	assert.Contains(t, de.Message, "tender_limit")
+}
+
+func TestPlanService_PatchTrialProfile_ZeroOrNegativeLLMQuota_Returns400(t *testing.T) {
+	for _, bad := range []int64{0, -1, -1_000_000} {
+		svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+		bp := &bad
+		_, err := svc.PatchTrialProfile(context.Background(), domain.PlanPro,
+			domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{LLMTokenQuotaMonthly: &bp, RecordVersion: 1})
+		var de *domain.DomainError
+		require.ErrorAs(t, err, &de, "bad=%d", bad)
+		assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+		assert.Contains(t, de.Message, "llm_token_quota_monthly")
+	}
+}
+
+func TestPlanService_PatchTrialProfile_ZeroOrNegativeAPIBudget_Returns400(t *testing.T) {
+	for _, bad := range []int64{0, -1} {
+		svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+		bp := &bad
+		_, err := svc.PatchTrialProfile(context.Background(), domain.PlanPro,
+			domain.TrialProfileReducedPlan, &domain.TrialProfilePatch{APIRequestBudgetMonthly: &bp, RecordVersion: 1})
+		var de *domain.DomainError
+		require.ErrorAs(t, err, &de, "bad=%d", bad)
+		assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+		assert.Contains(t, de.Message, "api_request_budget_monthly")
+	}
+}
+
+func TestPlanService_PatchTrialProfile_RPSValidation_ZeroAndNegative_Returns400(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).WithRPSCeiling(500)
+	for _, bad := range []int{0, -1, -50} {
+		vp := &bad
+		_, err := svc.PatchTrialProfile(context.Background(), domain.PlanEnterprise,
+			domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{APIRateLimitRPS: &vp, RecordVersion: 1})
+		var de *domain.DomainError
+		require.ErrorAs(t, err, &de, "bad rps=%d", bad)
+		assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+		assert.Contains(t, de.Message, "api_rate_limit_rps")
+	}
+}
+
+func TestPlanService_PatchTrialProfile_RPSAboveCeiling_Returns400(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).WithRPSCeiling(500)
+	v := 501
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanEnterprise,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{APIRateLimitRPS: &vp, RecordVersion: 1})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+	assert.Contains(t, de.Message, "<= 500")
+}
+
+func TestPlanService_PatchTrialProfile_NullRPS_InheritsPlanValue(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	var nilRPS *int
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{APIRateLimitRPS: &nilRPS, RecordVersion: 1})
+	assert.NoError(t, err, "null api_rate_limit_rps means inherit and must be accepted")
+}
+
+func TestPlanService_PatchTrialProfile_RecordVersionZero_Returns400(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	v := 5
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 0})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+	assert.Contains(t, de.Message, "record_version")
+}
+
+func TestPlanService_PatchTrialProfile_OptimisticLockConflict(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	v := 5
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 99})
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrOptimisticLockConflict.Error(), de.Code)
+}
+
+func TestPlanService_PatchTrialProfile_CacheInvalidated(t *testing.T) {
+	repo := newFakePlanRepo()
+	cache := newFakeCache()
+	svc := service.NewPlanService(repo, cache)
+
+	all, err := svc.List(context.Background())
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	assert.NotEmpty(t, cache.values["cat:plans"])
+
+	v := 5
+	vp := &v
+	_, err = svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 1})
+	require.NoError(t, err)
+	assert.Empty(t, cache.values["cat:plans"], "PatchTrialProfile must invalidate cat:plans cache")
+}
+
+func TestPlanService_PatchTrialProfile_EventPublished(t *testing.T) {
+	var notified []string
+	notifier := &fakeEventNotifier{onPlanChanged: func(code string) { notified = append(notified, code) }}
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).WithEventNotifier(notifier)
+	v := 10
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanPro,
+		domain.TrialProfileReducedPlan, &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 1})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pro"}, notified, "PlanCatalogChanged must fire exactly once after PatchTrialProfile")
+}
+
+func TestPlanService_PatchTrialProfile_HappyPath(t *testing.T) {
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache())
+	wfl := 3
+	wflp := &wfl
+	tp, err := svc.PatchTrialProfile(context.Background(), domain.PlanStarter,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{WorkflowTemplateLimit: &wflp, RecordVersion: 1})
+	require.NoError(t, err)
+	require.NotNil(t, tp)
+	require.NotNil(t, tp.WorkflowTemplateLimit)
+	assert.Equal(t, 3, *tp.WorkflowTemplateLimit)
+	assert.Equal(t, domain.PlanStarter, tp.PlanCode)
+	assert.Equal(t, domain.TrialProfileTrialSpecific, tp.Profile)
+}
