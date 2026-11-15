@@ -13,6 +13,11 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Security
+
+- **Go 1.26.10 → 1.26.11** — fixes GO-2026-6859 / CVE-2026-97054 (`net/http`), flagged by both `govulncheck` (reachable from `valkey.Cache.Close`, `events.resolveVersion`, `auditlog.Client.WriteEntry`) and the Trivy image scan. `go.mod` → `go 1.26.11`; Dockerfile builder re-pinned to `golang:1.26.11-alpine@sha256:ae52b5bc…b0bb`.
+- **`.trivyignore`: tzdata advisories in distroless.** `DLA-4792-1` expired 2026-10-31 and failed the Trivy gate; extended to 2027-01-31, and the new `DLA-4867-1` (tzdata 2026f) added with the same expiry (both same as iam-audit-log). The newest `static-debian12:nonroot` digest is still the pinned `afa5c872…` with tzdata 2026b, and the service never loads a zone.
+
 ### Added — CI assertion of the CD-19 access matrix (2026-10-26)
 
 - **`.github/scripts/cd19-access-matrix.sh` + `cd19-access-matrix.py`**, run at the end of
