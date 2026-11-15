@@ -1,11 +1,15 @@
 # Reusable workflow — Helm chart validation gate.
 # Lints the chart and templates every environment values file (base, dev,
-# staging, prod), then asserts the CD-19 access matrix on the rendered
-# policies (cd19-access-matrix.sh). Fails on any lint error, render failure or
-# access-matrix violation. Called by ci.yml and release.yml.
+# staging, prod, plus the HTTPRoute+SecurityPolicy overlay), validates each
+# rendered manifest with kubeconform (K8s 1.31.0 schemas), then asserts the
+# CD-19 access matrix on the rendered policies (cd19-access-matrix.sh). Fails
+# on any lint error, render failure, kubeconform violation, or access-matrix
+# violation. Called by ci.yml and release.yml.
 #
-# Mirrors iam-org-membership's validate-helm.yml — same structure, same
-# secret-stub pattern, same helm version pin.
+# Mirrors the approach in iam-org-membership's validate-quality.yml (Helm runs
+# inline there inside the quality job; here it is a dedicated parallel job).
+# helm and kubeconform are self-installed by helm-check.sh via `go install`
+# and cached in ~/go/bin — the script is the single source of version truth.
 name: Validate / Helm
 
 "on":
@@ -36,10 +40,23 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
-      - name: Install Helm
-        uses: azure/setup-helm@v4.3.0
+      # Go toolchain is required so helm-check.sh can `go install` helm and
+      # kubeconform on cache miss. No module download needed — both tools are
+      # public packages; GOPRIVATE is not required here.
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
         with:
-          version: 'v3.17.0'
+          go-version-file: go.mod
+          cache: false
 
-      - name: Helm check (lint + template all envs + CD-19 access matrix)
+      # Cache the compiled helm + kubeconform binaries. Key encodes both tool
+      # versions so a version bump invalidates the cache and triggers a rebuild.
+      # Mirrors the cache step in iam-org-membership's validate-quality.yml.
+      - name: Cache helm + kubeconform binaries
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/go/bin
+          key: helm-check-tools-${{ runner.os }}-helm3.17.0-kubeconform0.6.7
+
+      - name: Helm lint + template + kubeconform + CD-19 access matrix
         run: bash .github/scripts/helm-check.sh
