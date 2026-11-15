@@ -7,7 +7,7 @@ lowest-risk cut of that decomposition, since neither table ever carried a `tenan
 RLS-protected, or participated in Core's I-8 hot-path SQL join.
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`
-**Module:** Go 1.26.10 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
+**Module:** Go 1.26.11 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
 **Design:** Refines ADR-0007's decomposition rationale; LLD **v1.55** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
 
 ---
@@ -296,7 +296,7 @@ P-6.
 
 ### Prerequisites
 
-- Go 1.26.10+ (must match `go.mod`)
+- Go 1.26.11+ (must match `go.mod`)
 - Docker (for Postgres + Valkey — `make docker-up`, and for the testcontainers-backed
   `test-postgres`/`test-e2e` tiers)
 - `GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/*` for the private `platform-*` modules
@@ -582,7 +582,7 @@ that same process, one per pod (replicas never double-claim, `FOR UPDATE SKIP LO
 make build   # bin/catalog-admin-config
 ```
 
-Three-stage `Dockerfile`, every base image pinned to a SHA digest: a `golang:1.26.10-alpine`
+Three-stage `Dockerfile`, every base image pinned to a SHA digest: a `golang:1.26.11-alpine`
 builder; a `debian:bookworm-slim` `certs` stage, whose patched CA bundle (ca-certificates
 deb12u2, DLA-4845-1) replaces distroless's until distroless ships it; and the
 `gcr.io/distroless/static-debian12:nonroot` runtime (no shell, non-root UID 65532), into which
