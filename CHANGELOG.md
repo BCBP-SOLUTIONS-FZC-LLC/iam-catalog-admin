@@ -13,97 +13,10 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
-### Added — 2026-11-14 (CD-51, CAT-5a · commercial-gap-fix)
+### Security
 
-**Trial profile support for plan tiers (CD-51)**
-
-- **Migration `000003_plan_trial_profiles`** — new table with PK `(plan_code, profile)`,
-  `touch_row` trigger, and `chk_trial_profile_name` CHECK constraint. Seeded with 6 NULL rows
-  (3 plans × `trial_specific` / `reduced_plan`). `full_plan` has no rows — Entitlements reads
-  `plans` directly for that profile (Commercial HLD §5.2). Down migration is a plain
-  `DROP TABLE IF EXISTS`.
-
-- **CAT-5a `PATCH /api/v1/operator/plans/:code/trial-profiles/:profile`** — operator-only
-  endpoint to edit per-trial-period limit overrides within a plan tier. All five limit fields
-  (`workflow_template_limit`, `tender_limit`, `llm_token_quota_monthly`,
-  `api_request_budget_monthly`, `api_rate_limit_rps`) accept `null` (inherit the parent plan's
-  value — different NULL semantics from `plans` where null means unlimited) or a positive integer
-  cap. Optimistic-locked on `record_version`. Route behaviour:
-  - `full_plan` → 404 (Entitlements reads `plans` directly, no DB row)
-  - unknown profile → 400 `validation_error`
-  - `custom` → 400 `validation_error` (owned entirely by Entitlements)
-  - stale `record_version` → 409 `optimistic_lock_conflict`
-  - `record_version: 0` / omitted → 400 `validation_error` (not a misleading 409)
-
-- **Audit** — `config.plan.trial_profile.updated` AL-5 entry enqueued in the same transaction
-  as the UPDATE; actor sourced from gateway `x-user-id` header. Idempotency key:
-  `uuidv5(plan_trial_profiles:<code>:<profile>:<record_version>:<updated_at>)`.
-
-- **Cache & event** — `cat:plans` invalidated via delayed double-delete after every successful
-  CAT-5a write. `PlanCatalogChanged` SNS event published best-effort (nil `feature_set` →
-  normalised to `{}`) so Entitlements can clear its plan cache immediately without waiting for the
-  60 s TTL.
-
-- **CAT-I2 response extended** — `trial_profiles` map embedded in every `PlanResponse` returned
-  by `GET /api/v1/internal/plans` so Entitlements reads all trial-profile data in one call.
-  `InternalPlansResponse.record_versions` reflects plan-row versions only; a CAT-5a patch does
-  not bump a plan's own `record_version` — consumers must use the `PlanCatalogChanged` event to
-  detect trial-profile changes, not version polling.
-
-**Observability**
-
-- `plan_trial_profiles` added to the zero-series pre-initialization for
-  `iam_catalog_admin_optimistic_lock_conflicts_total` and
-  `iam_catalog_admin_writes_total{op=update}` — dashboards show 0 instead of "no data" before
-  the first CAT-5a write.
-- `IAMCatalogAdminOptimisticLockConflicts` and `IAMCatalogAdminAuditEntriesRejected` alert
-  descriptions updated to reference CAT-5a alongside CAT-2/CAT-5.
-- `asyncapi.yaml` `publishPlanCatalogChanged` description updated: `PlanCatalogChanged` is now
-  triggered by both CAT-5 and CAT-5a writes.
-- Swagger docs regenerated — adds `PATCH /api/v1/operator/plans/{code}/trial-profiles/{profile}`,
-  `TrialProfilePatchRequest`, and `TrialProfileResponse` (`make swag-check` gate passes).
-
-**Tests**
-
-- 15 unit tests (`TestPlanService_PatchTrialProfile_*`) — all service-layer validation paths:
-  unknown plan (404), `full_plan` (404), unknown/`custom` profile (400), no-mutable-field (400),
-  negative/zero limits (400), RPS ceiling (400), null RPS accepted (inherit), `record_version=0`
-  (400), optimistic lock (409), cache invalidation, `PlanCatalogChanged` event publication, happy
-  path.
-- 20 e2e tests for CAT-5a — auth (401/403), happy paths, null=inherit semantics, all-five-fields,
-  trial_profiles in operator list (CAT-4) response, 404s, 400s, 409, sequential patches,
-  concurrent lock race, cache-invalidation assertion, audit entry shape.
-- 1 e2e test verifying `trial_profiles` present in CAT-I2 response consumed by Entitlements
-  (`commercial-system`).
-- 5 postgres integration tests for `plan_trial_profiles` DB constraints — seed presence (6 rows,
-  all NULL limits), `chk_trial_profile_name` rejects invalid names (`full_plan`, `custom`),
-  CHECK constraints reject negative/zero limits, `touch_plan_trial_profiles` trigger bumps
-  `record_version` and `updated_at`, null round-trip stored as DB NULL.
-
-**Dev tooling**
-
-- **`.githooks/pre-push`** — new hook installed alongside `pre-commit` by `make install-hooks` /
-  `make setup`. Runs seven gates in sequence before code leaves the machine: `mod-verify`
-  (go.sum integrity), `build` (binary compiles), `vuln-check` (govulncheck for known CVEs in
-  `internal/` and `pkg/`), `arch-lint` (component-boundary rules), `validate-metrics` (Tier 3
-  metric compliance), `swag-check` (Swagger drift), `test-unit` (full unit + white-box suite).
-  Docker-dependent gates (`test-postgres`, `test-e2e`, `schema-check`) remain CI-only.
-- **`make trivy`** — filesystem scan (go.sum + binary + config) for HIGH/CRITICAL CVEs; no Docker
-  required; fails build on any finding. Requires `trivy` on PATH.
-- **`make trivy-image`** — Docker image layer scan; accepts `TRIVY_IMAGE=name:tag` override
-  (default `iam-catalog-admin:dev`).
-
-### Changed — 2026-11-14
-
-- **`sns_notifier.go` `NotifyPlanChanged` doc** — updated to describe CAT-5a as a trigger and to
-  document that a nil `feature_set` (trial-profile patches don't change plan grants) is normalised
-  to `{}` before marshalling.
-- **`InternalPlansResponse` doc comment** — clarifies that `record_versions` tracks the `plans`
-  table row version only.
-- **`make install-hooks`** — now installs both `pre-commit` and `pre-push`, prints a confirmation
-  line.
-- **Go 1.26.11, `aws-sdk-go-v2` v1.48.0, `testcontainers-go` v0.45.0** — routine dependency
-  bumps; `govulncheck` reports 0 findings after update.
+- **Go 1.26.10 → 1.26.11** — fixes GO-2026-6859 / CVE-2026-97054 (`net/http`), flagged by both `govulncheck` (reachable from `valkey.Cache.Close`, `events.resolveVersion`, `auditlog.Client.WriteEntry`) and the Trivy image scan. `go.mod` → `go 1.26.11`; Dockerfile builder re-pinned to `golang:1.26.11-alpine@sha256:ae52b5bc…b0bb`.
+- **`.trivyignore`: tzdata advisories in distroless.** `DLA-4792-1` expired 2026-10-31 and failed the Trivy gate; extended to 2027-01-31, and the new `DLA-4867-1` (tzdata 2026f) added with the same expiry (both same as iam-audit-log). The newest `static-debian12:nonroot` digest is still the pinned `afa5c872…` with tzdata 2026b, and the service never loads a zone.
 
 ### Added — CI assertion of the CD-19 access matrix (2026-10-26)
 
@@ -124,6 +37,7 @@ history (§ "Revision history").
 
 ### Changed — platform-events/v2 v2.2.1 (2026-10-22)
 
+- **platform-events v2.2.1 → v2.3.0, platform-gincommon → v2.6.0** (governance decision PA-D34): the outbox oldest-pending-age gauge is now `platform_outbox_oldest_pending_age_seconds`. v2.3.0 emits it alongside the deprecated `platform_outbox_oldest_pending_age` (same value) until the sunset (not before 2026-12-15); gincommon v2.6.0's registry has the new entry and flags the old name as deprecated. `docs/observability/metric-registry.md` regenerated (`make metrics-inventory`).
 - **`platform-events/v2` v2.1.0 → v2.2.1**: handler-initiated dead-letters are settled once — after a successful `SendToDLQ` (handler ctx) the consumer deletes the message whatever the handler returns; a nil return after a *failed* `SendToDLQ` now leaves the message visible for retry (`platform_messages_failed_total{reason="dead_letter_error"}`) instead of deleting it; a message forwarded to the DLQ whose `DeleteMessage` fails is retried 3× and, if still undeleted, its redelivery to the same replica is deleted (12 h memory) instead of being forwarded again. v2.2.1 is the same code released with the go1.26.10 toolchain. This service only publishes (SNS); it has no SQS consumer, so the change does not affect it. No code change.
 
 ### Changed — deploy: platform namespace names gateway / observability
