@@ -321,11 +321,11 @@ func TestPlanRepository_FindByCode_NotFoundAfterRowRemoved(t *testing.T) {
 	repo := pgadapter.NewPlanRepository(pool)
 	ctx := context.Background()
 
-	// Unlike departments, plans has no delete-prevention trigger — the only
-	// way to genuinely hit repo-level "not found" for a code that's a valid
-	// tenant_plan enum member (FindByCode/Update never see an invalid code;
-	// the service layer rejects those before the repo is called).
-	_, err := rawPool.Exec(ctx, `DELETE FROM plans WHERE code = 'starter'`)
+	// plan_trial_profiles has a FK on plans(code) so profiles must be removed
+	// first; plans itself has no delete-prevention trigger.
+	_, err := rawPool.Exec(ctx, `DELETE FROM plan_trial_profiles WHERE plan_code = 'starter'`)
+	require.NoError(t, err)
+	_, err = rawPool.Exec(ctx, `DELETE FROM plans WHERE code = 'starter'`)
 	require.NoError(t, err)
 
 	_, err = repo.FindByCode(ctx, domain.PlanStarter)
@@ -341,7 +341,9 @@ func TestPlanRepository_Update_NotFoundAfterRowRemoved(t *testing.T) {
 	repo := pgadapter.NewPlanRepository(pool)
 	ctx := context.Background()
 
-	_, err := rawPool.Exec(ctx, `DELETE FROM plans WHERE code = 'starter'`)
+	_, err := rawPool.Exec(ctx, `DELETE FROM plan_trial_profiles WHERE plan_code = 'starter'`)
+	require.NoError(t, err)
+	_, err = rawPool.Exec(ctx, `DELETE FROM plans WHERE code = 'starter'`)
 	require.NoError(t, err)
 
 	name := "Ghost"
