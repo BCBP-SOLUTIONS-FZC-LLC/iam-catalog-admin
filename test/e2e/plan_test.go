@@ -1010,3 +1010,53 @@ func TestPatchTrialProfile_AuditEntryEnqueued(t *testing.T) {
 	assert.Nil(t, wfl["from"], "workflow_template_limit was NULL (seeded) before patch")
 	assert.EqualValues(t, 4, wfl["to"])
 }
+
+// CA5a-V-07 through V-11: each limit field uses parseNullableLimit or
+// parseNullableLimitInt64 — sending a non-integer non-null value exercises the
+// handler-layer parse-error branch for each field independently, since each
+// `if parseErr != nil` block is a distinct coverage point.
+
+func TestPatchTrialProfile_NonIntegerWorkflowLimit_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": "not-a-number", "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+func TestPatchTrialProfile_NonIntegerTenderLimit_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"tender_limit": "not-a-number", "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+func TestPatchTrialProfile_NonIntegerLLMQuota_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/reduced_plan", operatorHeaders,
+		map[string]any{"llm_token_quota_monthly": "not-a-number", "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+func TestPatchTrialProfile_NonIntegerAPIBudget_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/enterprise/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"api_request_budget_monthly": "not-a-number", "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
+
+func TestPatchTrialProfile_NonIntegerRPS_Returns400(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/starter/trial-profiles/reduced_plan", operatorHeaders,
+		map[string]any{"api_rate_limit_rps": "not-a-number", "record_version": 1})
+	assert.Equal(t, http.StatusBadRequest, status, string(raw))
+}
