@@ -260,7 +260,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Writes by table + op",
-      "description": "iam_catalog_admin_writes_total (LLD \u00a711.2) \u2014 departments/plans inserts and updates.",
+      "description": "iam_catalog_admin_writes_total (LLD \u00a711.2) \u2014 departments/plans/plan_trial_profiles inserts and updates.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"

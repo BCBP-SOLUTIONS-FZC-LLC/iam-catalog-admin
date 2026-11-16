@@ -14,4 +14,8 @@ type PlanRepository interface {
 	List(ctx context.Context) ([]domain.Plan, error)
 	FindByCode(ctx context.Context, code domain.TenantPlan) (*domain.Plan, error)
 	Update(ctx context.Context, code domain.TenantPlan, patch *domain.PlanPatch) (*domain.Plan, error)
+	// PatchTrialProfile is CAT-5a (CD-51) — edit one trial profile row.
+	// Optimistic-locked on record_version; enqueues an AL-5 audit entry in
+	// the same transaction as the UPDATE.
+	PatchTrialProfile(ctx context.Context, code domain.TenantPlan, profile domain.TrialProfileName, patch *domain.TrialProfilePatch) (*domain.TrialProfile, error)
 }

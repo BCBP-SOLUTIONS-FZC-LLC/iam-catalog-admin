@@ -1,15 +1,15 @@
 # Reusable workflow — test gate. Called by ci.yml and release.yml (both gate
-# on the whole workflow, so either job failing blocks trivy/smoke/push/release).
+# on the whole workflow, so a failure blocks trivy/smoke/push/release).
 #
 #   test        unit · postgres · integration · e2e (in-process router) with
 #               -race and merged coverage, event-schema sync check
 #               (schema-gov extract --check: the embedded JSON schemas
 #               department_catalog_changed.json and plan_catalog_changed.json
 #               must match api/asyncapi.yaml), go-arch-lint, Swagger
-#               staleness check.
-#   e2e-binary  the real compiled binary against the docker-compose stack
-#               (Postgres, Valkey, floci SNS/SQS/Glue) and a fake Audit Log —
-#               runs in parallel with `test` (iam-authz-enrichment's pattern).
+#               staleness check, then the real compiled binary against the
+#               docker-compose stack (Postgres, Valkey, floci SNS/SQS/Glue)
+#               and a fake Audit Log — all as sequential steps in one job,
+#               mirroring iam-org-membership's single-job approach.
 name: Validate / Test
 
 "on":
@@ -35,7 +35,10 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 20 min for unit+postgres+integration+e2e (in-process) + schema/lint/swagger,
+    # plus ~10-12 min for docker compose startup + binary build + e2e-binary.
+    # 35 min leaves headroom without being wasteful.
+    timeout-minutes: 35
     outputs:
       pct: ${{ steps.gate.outputs.pct }}
     steps:
@@ -134,68 +137,32 @@ jobs:
         run: bash .github/scripts/arch-lint.sh
 
       # Regenerates Swagger docs from handler annotations and fails if the
-      # committed artefacts (docs/swagger/) are stale. `make swag`/`make
-      # swag-check` were previously documented (CLAUDE.md, Makefile) as a
-      # "CI drift gate" but no workflow actually invoked
-      # check-swagger-stale.sh — closing that gap here, matching
-      # iam-org-membership's equivalent step.
+      # committed artefacts (docs/swagger/) are stale.
       - name: Swagger staleness check
         run: bash .github/scripts/check-swagger-stale.sh
 
-  # Drives the real compiled binary over HTTP against the docker-compose
-  # stack (Postgres, Valkey, floci with the SNS topic, SQS queues and Glue
-  # schema) and a fake Audit Log — the one tier that runs main() itself, so
-  # it catches composition-root regressions the in-process test/e2e tier
-  # (NewRouter behind httptest) structurally cannot: an env var read under the
-  # wrong name, a dependency wired in the wrong order, the metrics server,
-  # SNS notifier or audit drainer not started, shutdown not draining.
-  # Modelled on iam-authz-enrichment's e2e job. Its own job (own runner, own
-  # services) so it runs in parallel with `test` and a failure is clearly
-  # attributable. Uses the same docker-compose.yml as `make docker-up` rather
-  # than service containers: floci's init hook needs the repo's
-  # init-floci.sh and schema files mounted, which service containers (started
-  # before checkout) cannot do.
-  e2e-binary:
-    name: e2e (binary)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-          persist-credentials: false
-          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            go.mod
-
-      - name: Configure private module access
-        run: |
-          git config --global credential.helper store
-          echo "https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com" > ~/.git-credentials
-          chmod 600 ~/.git-credentials
-
-      - name: Download modules
-        env:
-          GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
-          GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
-        run: go mod download
-
-      # --wait blocks until every healthcheck passes; floci's checks for the
-      # Glue schema init-floci.sh creates last, so the whole topology exists.
+      # Drives the real compiled binary over HTTP against the docker-compose
+      # stack (Postgres, Valkey, floci with the SNS topic, SQS queues and Glue
+      # schema) and a fake Audit Log — the one tier that runs main() itself, so
+      # it catches composition-root regressions the in-process test/e2e tier
+      # (NewRouter behind httptest) structurally cannot: an env var read under
+      # the wrong name, a dependency wired in the wrong order, the metrics
+      # server, SNS notifier or audit drainer not started, shutdown not
+      # draining. Sequential step in this job, mirroring iam-org-membership's
+      # single-job approach.
+      #
+      # Uses the same docker-compose.yml as `make docker-up` rather than
+      # service containers: floci's init hook needs the repo's init-floci.sh
+      # and schema files mounted, which service containers (started before
+      # checkout) cannot do. These ports (5535/6381/4568) don't conflict with
+      # testcontainers above, which picks ephemeral ports.
       - name: Start Postgres, Valkey and floci (docker compose)
         run: docker compose up -d --wait postgres valkey floci
 
       - name: Build binary
         run: make build
 
-      - name: E2E tests (real binary)
+      - name: Tests — e2e (real binary)
         run: make test-e2e-binary
 
       - name: Dependency logs on failure

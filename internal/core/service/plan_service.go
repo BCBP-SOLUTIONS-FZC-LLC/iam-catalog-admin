@@ -236,6 +236,68 @@ func (s *PlanService) Patch(ctx context.Context, code domain.TenantPlan, patch *
 	return p, nil
 }
 
+// PatchTrialProfile is CAT-5a (CD-51) — edit one trial-profile row for a
+// plan tier. Mirrors the DB CHECK constraints at the service layer, publishes
+// PlanCatalogChanged so Entitlements can clear its plan cache, and invalidates
+// cat:plans. RecordVersion-locked.
+func (s *PlanService) PatchTrialProfile(ctx context.Context, code domain.TenantPlan, profile domain.TrialProfileName, patch *domain.TrialProfilePatch) (*domain.TrialProfile, error) {
+	switch code {
+	case domain.PlanStarter, domain.PlanPro, domain.PlanEnterprise:
+	default:
+		return nil, domain.NewError(domain.ErrPlanNotFound, "plan not found")
+	}
+	switch profile {
+	case domain.TrialProfileTrialSpecific, domain.TrialProfileReducedPlan:
+		// has rows in plan_trial_profiles — proceed
+	case domain.TrialProfileFullPlan:
+		// full_plan has no rows — Entitlements reads the plans table directly (CD-51, Commercial HLD §5.2)
+		return nil, domain.NewError(domain.ErrPlanNotFound, "trial profile not found")
+	default:
+		return nil, domain.NewError(domain.ErrValidation, "profile must be one of: trial_specific, reduced_plan; "+
+			"full_plan has no editable limits (Entitlements reads plans directly); "+
+			"custom is managed by the Entitlements service")
+	}
+	if patch.WorkflowTemplateLimit == nil &&
+		patch.TenderLimit == nil &&
+		patch.LLMTokenQuotaMonthly == nil &&
+		patch.APIRequestBudgetMonthly == nil &&
+		patch.APIRateLimitRPS == nil {
+		return nil, domain.NewError(domain.ErrNoMutableField, "at least one field must be provided").
+			WithDetails(map[string]any{"code": "no_mutable_field"})
+	}
+	if patch.WorkflowTemplateLimit != nil && *patch.WorkflowTemplateLimit != nil && **patch.WorkflowTemplateLimit < 0 {
+		return nil, domain.NewError(domain.ErrValidation, "workflow_template_limit must be >= 0")
+	}
+	if patch.TenderLimit != nil && *patch.TenderLimit != nil && **patch.TenderLimit < 0 {
+		return nil, domain.NewError(domain.ErrValidation, "tender_limit must be >= 0")
+	}
+	if patch.LLMTokenQuotaMonthly != nil && *patch.LLMTokenQuotaMonthly != nil && **patch.LLMTokenQuotaMonthly <= 0 {
+		return nil, domain.NewError(domain.ErrValidation, "llm_token_quota_monthly must be > 0")
+	}
+	if patch.APIRequestBudgetMonthly != nil && *patch.APIRequestBudgetMonthly != nil && **patch.APIRequestBudgetMonthly <= 0 {
+		return nil, domain.NewError(domain.ErrValidation, "api_request_budget_monthly must be > 0")
+	}
+	if patch.APIRateLimitRPS != nil && *patch.APIRateLimitRPS != nil {
+		if **patch.APIRateLimitRPS <= 0 {
+			return nil, domain.NewError(domain.ErrValidation, "api_rate_limit_rps must be > 0")
+		}
+		if **patch.APIRateLimitRPS > s.rpsCeiling {
+			return nil, domain.NewError(domain.ErrValidation,
+				fmt.Sprintf("api_rate_limit_rps must be <= %d", s.rpsCeiling))
+		}
+	}
+	if patch.RecordVersion == 0 {
+		return nil, domain.NewError(domain.ErrValidation, "record_version is required and must be >= 1")
+	}
+	tp, err := s.repo.PatchTrialProfile(ctx, code, profile, patch)
+	if err != nil {
+		return nil, err
+	}
+	invalidateCatalogKey(ctx, s.cache, "cat:plans", s.logger)
+	s.notify(ctx, string(code), nil)
+	return tp, nil
+}
+
 // notify fires a PlanCatalogChanged event notification. featureSet is the
 // plan's updated baseline grants — included in the event so Core can
 // recompute affected tenants' effective feature_flags without a round-trip

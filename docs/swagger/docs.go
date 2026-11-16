@@ -411,6 +411,78 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "/operator/plans/{code}/trial-profiles/{profile}": {
+            "patch": {
+                "description": "Edits one trial profile row (trial_specific or reduced_plan) for a plan tier. Null = inherit plan value. Optimistic-locked on record_version.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "operator"
+                ],
+                "summary": "CAT-5a — Edit trial-profile limits",
+                "parameters": [
+                    {
+                        "enum": [
+                            "starter",
+                            "pro",
+                            "enterprise"
+                        ],
+                        "type": "string",
+                        "description": "Plan code",
+                        "name": "code",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "trial_specific",
+                            "reduced_plan"
+                        ],
+                        "type": "string",
+                        "description": "Profile name",
+                        "name": "profile",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Trial profile patch",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.TrialProfilePatchRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.TrialProfileResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request — no_mutable_field | validation_error"
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "description": "Not Found"
+                    },
+                    "409": {
+                        "description": "Conflict — optimistic_lock_conflict"
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -636,6 +708,13 @@ const docTemplate = `{
                 "trial_duration_days": {
                     "type": "integer"
                 },
+                "trial_profiles": {
+                    "description": "TrialProfiles is included in List responses (CAT-I2 / CAT-4 list). Null\nlimit values mean \"inherit the plan's own value\" (CD-51).",
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/http.TrialProfileResponse"
+                    }
+                },
                 "workflow_template_limit": {
                     "type": "integer",
                     "x-nullable": "true"
@@ -650,6 +729,62 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/http.PlanResponse"
                     }
+                }
+            }
+        },
+        "http.TrialProfilePatchRequest": {
+            "type": "object",
+            "properties": {
+                "api_rate_limit_rps": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "api_request_budget_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "llm_token_quota_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "record_version": {
+                    "type": "integer"
+                },
+                "tender_limit": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "workflow_template_limit": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                }
+            }
+        },
+        "http.TrialProfileResponse": {
+            "type": "object",
+            "properties": {
+                "api_rate_limit_rps": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "api_request_budget_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "llm_token_quota_monthly": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "record_version": {
+                    "type": "integer"
+                },
+                "tender_limit": {
+                    "type": "integer",
+                    "x-nullable": "true"
+                },
+                "workflow_template_limit": {
+                    "type": "integer",
+                    "x-nullable": "true"
                 }
             }
         }

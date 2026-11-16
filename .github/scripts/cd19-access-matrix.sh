@@ -10,11 +10,11 @@ set -euo pipefail
 
 CHART_DIR="deploy/helm"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Stub values for required secrets — never real credentials.
+# existingSecret=ci-lint-skip suppresses Secret resource generation entirely
+# (the template's "{{- if not .Values.existingSecret }}" guard), consistent
+# with how helm-check.sh stubs secrets. Never real credentials.
 SECRET_FLAGS=(
-  "--set" "secretValues.DATABASE_URL=placeholder"
-  "--set" "secretValues.MIGRATION_DATABASE_URL=placeholder"
-  "--set" "secretValues.VALKEY_URL=placeholder"
+  "--set" "existingSecret=ci-lint-skip"
 )
 
 rc=0

@@ -200,7 +200,128 @@ func TestPlanRepository_FeatureSetNullValue_AcceptedAsScalar(t *testing.T) {
 	assert.Contains(t, p.FeatureSet, "nullable_flag")
 }
 
-// ── CA-NOEVT-01/05: no outbox_events table, no RLS GUC ───────────────
+// ── CA5a: plan_trial_profiles DB constraints and trigger ─────────────
+
+// CA5a-DB-01: seeded rows present and all limit fields NULL
+func TestPlanTrialProfileRepository_SeedRowsPresent_AllLimitsNull(t *testing.T) {
+	t.Parallel()
+	_, rawPool := setupTestDB(t)
+	ctx := context.Background()
+
+	var count int
+	err := rawPool.QueryRow(ctx, `SELECT COUNT(*) FROM plan_trial_profiles`).Scan(&count)
+	require.NoError(t, err)
+	assert.Equal(t, 6, count, "migration must seed 6 rows (3 plans × 2 profiles)")
+
+	// All limit fields must be NULL in the seeded state.
+	var nonNull int
+	err = rawPool.QueryRow(ctx, `SELECT COUNT(*) FROM plan_trial_profiles
+		WHERE workflow_template_limit IS NOT NULL
+		   OR tender_limit IS NOT NULL
+		   OR llm_token_quota_monthly IS NOT NULL
+		   OR api_request_budget_monthly IS NOT NULL
+		   OR api_rate_limit_rps IS NOT NULL`).Scan(&nonNull)
+	require.NoError(t, err)
+	assert.Equal(t, 0, nonNull, "all seeded trial profile limits must be NULL (inherit plan value)")
+}
+
+// CA5a-DB-02: chk_trial_profile_name rejects invalid profile names at the DB level
+func TestPlanTrialProfileRepository_InvalidProfileName_RejectedByDB(t *testing.T) {
+	t.Parallel()
+	_, rawPool := setupTestDB(t)
+	ctx := context.Background()
+
+	_, err := rawPool.Exec(ctx,
+		`INSERT INTO plan_trial_profiles (plan_code, profile) VALUES ('starter', 'full_plan')`)
+	require.Error(t, err, "chk_trial_profile_name must reject full_plan (not a stored profile)")
+
+	_, err = rawPool.Exec(ctx,
+		`INSERT INTO plan_trial_profiles (plan_code, profile) VALUES ('starter', 'custom')`)
+	require.Error(t, err, "chk_trial_profile_name must reject custom profile")
+}
+
+// CA5a-DB-03: CHECK constraints on limit columns enforce non-negative / positive values
+func TestPlanTrialProfileRepository_NegativeLimits_RejectedByDB(t *testing.T) {
+	t.Parallel()
+	_, rawPool := setupTestDB(t)
+	ctx := context.Background()
+
+	_, err := rawPool.Exec(ctx,
+		`UPDATE plan_trial_profiles SET workflow_template_limit = -1
+		  WHERE plan_code = 'starter' AND profile = 'trial_specific'`)
+	require.Error(t, err, "CHECK must reject negative workflow_template_limit")
+
+	_, err = rawPool.Exec(ctx,
+		`UPDATE plan_trial_profiles SET llm_token_quota_monthly = 0
+		  WHERE plan_code = 'starter' AND profile = 'trial_specific'`)
+	require.Error(t, err, "CHECK must reject llm_token_quota_monthly = 0 (must be > 0 when set)")
+
+	_, err = rawPool.Exec(ctx,
+		`UPDATE plan_trial_profiles SET api_rate_limit_rps = -1
+		  WHERE plan_code = 'starter' AND profile = 'trial_specific'`)
+	require.Error(t, err, "CHECK must reject negative api_rate_limit_rps")
+}
+
+// CA5a-DB-04: touch_plan_trial_profiles trigger bumps record_version and updated_at on UPDATE
+func TestPlanTrialProfileRepository_TouchTrigger_BumpsVersionAndTimestamp(t *testing.T) {
+	t.Parallel()
+	pool, rawPool := setupTestDB(t)
+	ctx := context.Background()
+	repo := pgadapter.NewPlanRepository(pool)
+
+	var beforeVersion int64
+	var beforeUpdatedAt string
+	err := rawPool.QueryRow(ctx,
+		`SELECT record_version, updated_at::text FROM plan_trial_profiles
+		  WHERE plan_code = 'starter' AND profile = 'trial_specific'`).
+		Scan(&beforeVersion, &beforeUpdatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), beforeVersion)
+
+	wfl := 5
+	wflp := &wfl
+	_, err = repo.PatchTrialProfile(ctx, domain.PlanStarter, domain.TrialProfileTrialSpecific,
+		&domain.TrialProfilePatch{WorkflowTemplateLimit: &wflp, RecordVersion: 1})
+	require.NoError(t, err)
+
+	var afterVersion int64
+	var afterUpdatedAt string
+	err = rawPool.QueryRow(ctx,
+		`SELECT record_version, updated_at::text FROM plan_trial_profiles
+		  WHERE plan_code = 'starter' AND profile = 'trial_specific'`).
+		Scan(&afterVersion, &afterUpdatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), afterVersion, "touch_plan_trial_profiles must bump record_version on UPDATE")
+	assert.NotEqual(t, beforeUpdatedAt, afterUpdatedAt, "touch_plan_trial_profiles must update updated_at")
+}
+
+// CA5a-DB-05: null limit values stored correctly (inherit semantics)
+func TestPlanTrialProfileRepository_NullLimit_StoredAsNull(t *testing.T) {
+	t.Parallel()
+	pool, rawPool := setupTestDB(t)
+	ctx := context.Background()
+	repo := pgadapter.NewPlanRepository(pool)
+
+	wfl := 10
+	wflp := &wfl
+	_, err := repo.PatchTrialProfile(ctx, domain.PlanPro, domain.TrialProfileReducedPlan,
+		&domain.TrialProfilePatch{WorkflowTemplateLimit: &wflp, RecordVersion: 1})
+	require.NoError(t, err)
+
+	var nilWfl *int
+	_, err = repo.PatchTrialProfile(ctx, domain.PlanPro, domain.TrialProfileReducedPlan,
+		&domain.TrialProfilePatch{WorkflowTemplateLimit: &nilWfl, RecordVersion: 2})
+	require.NoError(t, err)
+
+	var stored *int
+	err = rawPool.QueryRow(ctx,
+		`SELECT workflow_template_limit FROM plan_trial_profiles
+		  WHERE plan_code = 'pro' AND profile = 'reduced_plan'`).Scan(&stored)
+	require.NoError(t, err)
+	assert.Nil(t, stored, "null workflow_template_limit must be stored as DB NULL (= inherit plan value)")
+}
+
+// CA-NOEVT-01/05: no outbox_events table, no RLS GUC ───────────────
 
 // Scenarios CA-NOEVT-01, CA-NOEVT-05
 func TestDatabase_NoOutboxTable_NoRLSGUC(t *testing.T) {

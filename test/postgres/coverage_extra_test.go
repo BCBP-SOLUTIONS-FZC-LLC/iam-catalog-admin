@@ -50,3 +50,58 @@ func TestPlanRepository_Update_MainScanError(t *testing.T) {
 	_, err = repo.Update(ctx, domain.PlanPro, &domain.PlanPatch{SSOEnabled: &sso, RecordVersion: 1})
 	require.Error(t, err, "Update must propagate the scan error when RETURNING row has malformed feature_set")
 }
+
+// ── CAT-5a repo-layer defensive paths ────────────────────────────────────────
+
+// TestPlanRepository_PatchTrialProfile_NilPatch covers the nil-patch guard at
+// the repo layer (the service always passes a non-nil patch, but the guard
+// exists for callers that bypass the service).
+func TestPlanRepository_PatchTrialProfile_NilPatch(t *testing.T) {
+	t.Parallel()
+	pool, _ := setupTestDB(t)
+	_, err := pgadapter.NewPlanRepository(pool).PatchTrialProfile(
+		context.Background(), domain.PlanStarter, domain.TrialProfileTrialSpecific, nil)
+	require.Error(t, err)
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrValidation.Error(), de.Code)
+}
+
+// TestPlanRepository_PatchTrialProfile_EmptyPatch covers the len(sets)==0
+// guard at the repo layer. The service layer catches the all-nil case first,
+// but calling the repo directly with RecordVersion set and no limit fields
+// exercises the repo's own defensive return.
+func TestPlanRepository_PatchTrialProfile_EmptyPatch(t *testing.T) {
+	t.Parallel()
+	pool, _ := setupTestDB(t)
+	_, err := pgadapter.NewPlanRepository(pool).PatchTrialProfile(
+		context.Background(), domain.PlanStarter, domain.TrialProfileTrialSpecific,
+		&domain.TrialProfilePatch{RecordVersion: 1}) // all limit pointers nil → no SET clause
+	require.Error(t, err)
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrNoMutableField.Error(), de.Code)
+}
+
+// TestPlanRepository_PatchTrialProfile_RowDeletedFromDB covers the
+// trialProfileLockFromTx ErrNoRows path — the FOR UPDATE probe returns no row
+// because the trial profile was removed from the DB.
+func TestPlanRepository_PatchTrialProfile_RowDeletedFromDB(t *testing.T) {
+	t.Parallel()
+	pool, rawPool := setupTestDB(t)
+	ctx := context.Background()
+
+	_, err := rawPool.Exec(ctx,
+		`DELETE FROM plan_trial_profiles WHERE plan_code = 'starter' AND profile = 'trial_specific'`)
+	require.NoError(t, err)
+
+	wfl := 5
+	wflp := &wfl
+	_, err = pgadapter.NewPlanRepository(pool).PatchTrialProfile(ctx,
+		domain.PlanStarter, domain.TrialProfileTrialSpecific,
+		&domain.TrialProfilePatch{WorkflowTemplateLimit: &wflp, RecordVersion: 1})
+	require.Error(t, err)
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrPlanNotFound.Error(), de.Code)
+}

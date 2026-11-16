@@ -43,6 +43,9 @@ func (r listPlanRepo) FindByCode(context.Context, domain.TenantPlan) (*domain.Pl
 func (r listPlanRepo) Update(context.Context, domain.TenantPlan, *domain.PlanPatch) (*domain.Plan, error) {
 	return nil, nil
 }
+func (r listPlanRepo) PatchTrialProfile(context.Context, domain.TenantPlan, domain.TrialProfileName, *domain.TrialProfilePatch) (*domain.TrialProfile, error) {
+	return nil, nil
+}
 
 // A cache Set failure is advisory (CAT-FAIL-1): the read still succeeds from
 // Postgres, and the failure is logged so a degraded Valkey is visible.

@@ -13,6 +13,11 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Fixed — CI: release Docker build and metric registry drift (2026-11-16)
+
+- **`release.yml`: pass `go_private_token` to `docker/build-push-action`** — the `go mod download` step in the Dockerfile requires the secret for private module auth; it was wired in `ci.yml` but missing in `release.yml`, causing every release Docker build to fail with `go_private_token secret is missing or empty`.
+- **`docs/observability/metric-registry.md` regenerated** (`make metrics-inventory`) — removed stale `plan_trial_profiles` enum values and description from `iam_catalog_admin_writes_total` and `iam_catalog_admin_optimistic_lock_conflicts_total` entries that no longer matched the `metrics.go` source.
+
 ### Security
 
 - **Go 1.26.10 → 1.26.11** — fixes GO-2026-6859 / CVE-2026-97054 (`net/http`), flagged by both `govulncheck` (reachable from `valkey.Cache.Close`, `events.resolveVersion`, `auditlog.Client.WriteEntry`) and the Trivy image scan. `go.mod` → `go 1.26.11`; Dockerfile builder re-pinned to `golang:1.26.11-alpine@sha256:ae52b5bc…b0bb`.

@@ -160,6 +160,13 @@ definitions:
         x-nullable: "true"
       trial_duration_days:
         type: integer
+      trial_profiles:
+        additionalProperties:
+          $ref: '#/definitions/http.TrialProfileResponse'
+        description: |-
+          TrialProfiles is included in List responses (CAT-I2 / CAT-4 list). Null
+          limit values mean "inherit the plan's own value" (CD-51).
+        type: object
       workflow_template_limit:
         type: integer
         x-nullable: "true"
@@ -170,6 +177,46 @@ definitions:
         items:
           $ref: '#/definitions/http.PlanResponse'
         type: array
+    type: object
+  http.TrialProfilePatchRequest:
+    properties:
+      api_rate_limit_rps:
+        type: integer
+        x-nullable: "true"
+      api_request_budget_monthly:
+        type: integer
+        x-nullable: "true"
+      llm_token_quota_monthly:
+        type: integer
+        x-nullable: "true"
+      record_version:
+        type: integer
+      tender_limit:
+        type: integer
+        x-nullable: "true"
+      workflow_template_limit:
+        type: integer
+        x-nullable: "true"
+    type: object
+  http.TrialProfileResponse:
+    properties:
+      api_rate_limit_rps:
+        type: integer
+        x-nullable: "true"
+      api_request_budget_monthly:
+        type: integer
+        x-nullable: "true"
+      llm_token_quota_monthly:
+        type: integer
+        x-nullable: "true"
+      record_version:
+        type: integer
+      tender_limit:
+        type: integer
+        x-nullable: "true"
+      workflow_template_limit:
+        type: integer
+        x-nullable: "true"
     type: object
 host: localhost:8081
 info:
@@ -437,6 +484,56 @@ paths:
         "409":
           description: Conflict — optimistic_lock_conflict
       summary: CAT-5 — Edit plan entitlements (PATCH-only)
+      tags:
+      - operator
+  /operator/plans/{code}/trial-profiles/{profile}:
+    patch:
+      consumes:
+      - application/json
+      description: Edits one trial profile row (trial_specific or reduced_plan) for
+        a plan tier. Null = inherit plan value. Optimistic-locked on record_version.
+      parameters:
+      - description: Plan code
+        enum:
+        - starter
+        - pro
+        - enterprise
+        in: path
+        name: code
+        required: true
+        type: string
+      - description: Profile name
+        enum:
+        - trial_specific
+        - reduced_plan
+        in: path
+        name: profile
+        required: true
+        type: string
+      - description: Trial profile patch
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/http.TrialProfilePatchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.TrialProfileResponse'
+        "400":
+          description: Bad Request — no_mutable_field | validation_error
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden
+        "404":
+          description: Not Found
+        "409":
+          description: Conflict — optimistic_lock_conflict
+      summary: CAT-5a — Edit trial-profile limits
       tags:
       - operator
 tags:

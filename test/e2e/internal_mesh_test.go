@@ -239,3 +239,53 @@ func TestCD19_CommercialSystem_CAT_I2_QuotaFieldsPresent(t *testing.T) {
 			plan["code"], plan["api_rate_limit_rps"])
 	}
 }
+
+// CD-51 / CA5a-I2-01: CAT-I2 returns trial_profiles for each plan tier so
+// Entitlements (commercial-system) can apply the per-trial-period limit overrides
+// without a second round-trip. The trial_profiles map must be present on every
+// plan — keyed by profile name — even when all limits are null (seeded state).
+func TestCD51_CAT_I2_TrialProfilesIncludedInResponse(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	// Seed a known trial profile value so the assertion is not vacuous.
+	status, _ := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/pro/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"workflow_template_limit": 2, "record_version": 1})
+	require.Equal(t, http.StatusOK, status)
+
+	_, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", commercialSystemHeaders, nil)
+
+	var body struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	require.Len(t, body.Plans, 3, "CAT-I2 must return all three plan tiers")
+
+	for _, plan := range body.Plans {
+		code := plan["code"].(string)
+		tp, hasTPs := plan["trial_profiles"]
+		assert.True(t, hasTPs, "CAT-I2 plan %q must include trial_profiles field (CD-51)", code)
+		if hasTPs {
+			tpMap, ok := tp.(map[string]any)
+			assert.True(t, ok, "trial_profiles for plan %q must be an object", code)
+			_, hasTS := tpMap["trial_specific"]
+			_, hasRP := tpMap["reduced_plan"]
+			assert.True(t, hasTS, "plan %q must have trial_specific profile", code)
+			assert.True(t, hasRP, "plan %q must have reduced_plan profile", code)
+		}
+	}
+
+	// Spot-check the patched value is visible via CAT-I2.
+	var proTrialProfiles map[string]any
+	for _, p := range body.Plans {
+		if p["code"] == "pro" {
+			proTrialProfiles, _ = p["trial_profiles"].(map[string]any)
+			break
+		}
+	}
+	ts, _ := proTrialProfiles["trial_specific"].(map[string]any)
+	require.NotNil(t, ts)
+	assert.EqualValues(t, 2, ts["workflow_template_limit"],
+		"CAT-I2 must return the patched trial profile value for Entitlements")
+}

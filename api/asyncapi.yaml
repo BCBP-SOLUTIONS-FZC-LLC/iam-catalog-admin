@@ -196,6 +196,7 @@ operations:
       immediately clear their om:plans cache.
     description: >-
       Published after every successful CAT-5 (`PATCH /api/v1/operator/plans/:code`)
+      or CAT-5a (`PATCH /api/v1/operator/plans/:code/trial-profiles/:profile`)
       write that changes at least one field (a no-op PATCH that matches the
       existing record_version is rejected before the DB write, so no event
       is published for it).

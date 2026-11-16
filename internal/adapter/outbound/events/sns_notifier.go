@@ -147,11 +147,13 @@ func (n *SNSEventNotifier) NotifyDepartmentChanged(ctx context.Context, departme
 }
 
 // NotifyPlanChanged publishes a PlanCatalogChanged event to iam-catalog-events
-// after every successful CAT-5 write, so consumers (iam-org-membership) can
-// immediately clear their om:plans cache instead of waiting for TTL expiry.
-// featureSet is included in the payload (CD-28) so Core can recompute
-// affected tenants' effective feature_flags without a separate CAT-I2 call.
-// Always best-effort — a missed notification self-heals within the 60s TTL.
+// after every successful CAT-5 or CAT-5a write, so consumers (iam-org-membership,
+// Entitlements) can immediately clear their om:plans cache instead of waiting for
+// TTL expiry. featureSet is included in the payload (CD-28) so Core can recompute
+// affected tenants' effective feature_flags without a separate CAT-I2 call; it is
+// nil for CAT-5a (trial profile changes don't modify the plan's feature set) and
+// normalised to {} before marshalling. Always best-effort — a missed notification
+// self-heals within the 60s TTL.
 func (n *SNSEventNotifier) NotifyPlanChanged(ctx context.Context, code string, featureSet map[string]any) error {
 	if featureSet == nil {
 		featureSet = map[string]any{}

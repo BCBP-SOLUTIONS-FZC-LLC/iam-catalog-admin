@@ -59,6 +59,22 @@ func (r *PlanRepository) List(ctx context.Context) ([]domain.Plan, error) {
 	return out, err
 }
 
+const trialProfileCols = `plan_code, profile, workflow_template_limit, tender_limit, llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps, record_version, created_at, updated_at`
+
+func scanTrialProfile(row pgx.Row) (*domain.TrialProfile, error) {
+	var tp domain.TrialProfile
+	var planCode, profile string
+	if err := row.Scan(&planCode, &profile,
+		&tp.WorkflowTemplateLimit, &tp.TenderLimit,
+		&tp.LLMTokenQuotaMonthly, &tp.APIRequestBudgetMonthly, &tp.APIRateLimitRPS,
+		&tp.RecordVersion, &tp.CreatedAt, &tp.UpdatedAt); err != nil {
+		return nil, err
+	}
+	tp.PlanCode = domain.TenantPlan(planCode)
+	tp.Profile = domain.TrialProfileName(profile)
+	return &tp, nil
+}
+
 func planListFromTx(ctx context.Context, tx pgx.Tx) ([]domain.Plan, error) {
 	rows, err := tx.Query(ctx, `SELECT `+planCols+` FROM plans ORDER BY code`)
 	if err != nil {
@@ -71,9 +87,37 @@ func planListFromTx(ctx context.Context, tx pgx.Tx) ([]domain.Plan, error) {
 		if err != nil {
 			return nil, err
 		}
+		p.TrialProfiles = make(map[domain.TrialProfileName]domain.TrialProfile)
 		out = append(out, *p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Fetch all trial profiles in the same transaction and merge by plan_code.
+	tpRows, err := tx.Query(ctx, `SELECT `+trialProfileCols+` FROM plan_trial_profiles ORDER BY plan_code, profile`)
+	if err != nil {
+		return nil, err
+	}
+	defer tpRows.Close()
+	// Build a lookup so we can assign profiles to the matching plan in O(n).
+	tpByCode := make(map[domain.TenantPlan][]domain.TrialProfile)
+	for tpRows.Next() {
+		tp, err := scanTrialProfile(tpRows)
+		if err != nil {
+			return nil, err
+		}
+		tpByCode[tp.PlanCode] = append(tpByCode[tp.PlanCode], *tp)
+	}
+	if err := tpRows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		for _, tp := range tpByCode[out[i].Code] {
+			out[i].TrialProfiles[tp.Profile] = tp
+		}
+	}
+	return out, nil
 }
 
 func (r *PlanRepository) FindByCode(ctx context.Context, code domain.TenantPlan) (*domain.Plan, error) {
@@ -173,6 +217,97 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 		return nil
 	})
 	return out, err
+}
+
+func (r *PlanRepository) PatchTrialProfile(ctx context.Context, code domain.TenantPlan, profile domain.TrialProfileName, patch *domain.TrialProfilePatch) (*domain.TrialProfile, error) {
+	if patch == nil {
+		return nil, domain.NewError(domain.ErrValidation, "patch is required")
+	}
+	sets := []string{}
+	args := []any{string(code), string(profile), patch.RecordVersion}
+	next := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	if patch.WorkflowTemplateLimit != nil {
+		sets = append(sets, "workflow_template_limit = "+next(*patch.WorkflowTemplateLimit))
+	}
+	if patch.TenderLimit != nil {
+		sets = append(sets, "tender_limit = "+next(*patch.TenderLimit))
+	}
+	if patch.LLMTokenQuotaMonthly != nil {
+		sets = append(sets, "llm_token_quota_monthly = "+next(*patch.LLMTokenQuotaMonthly))
+	}
+	if patch.APIRequestBudgetMonthly != nil {
+		sets = append(sets, "api_request_budget_monthly = "+next(*patch.APIRequestBudgetMonthly))
+	}
+	if patch.APIRateLimitRPS != nil {
+		sets = append(sets, "api_rate_limit_rps = "+next(*patch.APIRateLimitRPS))
+	}
+	if len(sets) == 0 {
+		return nil, domain.NewError(domain.ErrNoMutableField, "at least one field must be provided")
+	}
+	sql := `UPDATE plan_trial_profiles SET ` + strings.Join(sets, ", ") +
+		` WHERE plan_code = $1 AND profile = $2 AND record_version = $3 RETURNING ` + trialProfileCols
+
+	var out *domain.TrialProfile
+	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
+		before, err := trialProfileLockFromTx(ctx, tx, code, profile)
+		if err != nil {
+			return err
+		}
+		tp, err := trialProfileUpdateFromTx(ctx, tx, code, profile, sql, args)
+		if err != nil {
+			if errors.Is(err, domain.ErrOptimisticLockConflict) {
+				catmetrics.IncOptimisticLockConflict("plan_trial_profiles")
+			}
+			return err
+		}
+		entry := domain.TrialProfileUpdatedAudit(before, tp, port.AuditRequestFromContext(ctx))
+		auditID := domain.AuditKey("plan_trial_profiles", string(code)+":"+string(profile), tp.RecordVersion, tp.UpdatedAt)
+		if err := enqueueAuditFromTx(ctx, tx, auditID, entry); err != nil {
+			return err
+		}
+		out = tp
+		catmetrics.IncWrite("plan_trial_profiles", "update")
+		return nil
+	})
+	return out, err
+}
+
+func trialProfileLockFromTx(ctx context.Context, tx pgx.Tx, code domain.TenantPlan, profile domain.TrialProfileName) (*domain.TrialProfile, error) {
+	row := tx.QueryRow(ctx,
+		`SELECT `+trialProfileCols+` FROM plan_trial_profiles WHERE plan_code = $1 AND profile = $2 FOR UPDATE`,
+		string(code), string(profile))
+	tp, err := scanTrialProfile(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(domain.ErrPlanNotFound, "trial profile not found")
+		}
+		return nil, err
+	}
+	return tp, nil
+}
+
+func trialProfileUpdateFromTx(ctx context.Context, tx pgx.Tx, code domain.TenantPlan, profile domain.TrialProfileName, sql string, args []any) (*domain.TrialProfile, error) {
+	row := tx.QueryRow(ctx, sql, args...)
+	tp, err := scanTrialProfile(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			var v int64
+			probe := tx.QueryRow(ctx, `SELECT record_version FROM plan_trial_profiles WHERE plan_code = $1 AND profile = $2`, string(code), string(profile))
+			if perr := probe.Scan(&v); perr != nil {
+				if errors.Is(perr, pgx.ErrNoRows) {
+					return nil, domain.NewError(domain.ErrPlanNotFound, "trial profile not found")
+				}
+				return nil, perr
+			}
+			return nil, domain.NewError(domain.ErrOptimisticLockConflict, "record version conflict").
+				WithDetails(map[string]any{"record_version": v})
+		}
+		return nil, err
+	}
+	return tp, nil
 }
 
 // planLockByCodeFromTx reads plan code FOR UPDATE, holding its lock for

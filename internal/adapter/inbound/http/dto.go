@@ -44,6 +44,30 @@ type InternalDepartmentsResponse struct {
 
 // ── Plans (CAT-4, CAT-5) ──────────────────────────────────────────────────
 
+// TrialProfileResponse is the wire shape for one plan_trial_profiles row
+// (CD-51). A null limit means "inherit the parent plan's value" — different
+// semantics from plans where null means unlimited.
+type TrialProfileResponse struct {
+	WorkflowTemplateLimit   *int   `json:"workflow_template_limit" extensions:"x-nullable=true"`
+	TenderLimit             *int   `json:"tender_limit" extensions:"x-nullable=true"`
+	LLMTokenQuotaMonthly    *int64 `json:"llm_token_quota_monthly" extensions:"x-nullable=true"`
+	APIRequestBudgetMonthly *int64 `json:"api_request_budget_monthly" extensions:"x-nullable=true"`
+	APIRateLimitRPS         *int   `json:"api_rate_limit_rps" extensions:"x-nullable=true"`
+	RecordVersion           int64  `json:"record_version"`
+}
+
+// TrialProfilePatchRequest is CAT-5a's request body. All limit fields accept
+// null (= inherit plan value) or a positive integer; omit to leave unchanged.
+// This struct is the Swagger-doc shape; the handler parses via json.RawMessage.
+type TrialProfilePatchRequest struct {
+	WorkflowTemplateLimit   *int   `json:"workflow_template_limit,omitempty" extensions:"x-nullable=true"`
+	TenderLimit             *int   `json:"tender_limit,omitempty" extensions:"x-nullable=true"`
+	LLMTokenQuotaMonthly    *int64 `json:"llm_token_quota_monthly,omitempty" extensions:"x-nullable=true"`
+	APIRequestBudgetMonthly *int64 `json:"api_request_budget_monthly,omitempty" extensions:"x-nullable=true"`
+	APIRateLimitRPS         *int   `json:"api_rate_limit_rps,omitempty" extensions:"x-nullable=true"`
+	RecordVersion           int64  `json:"record_version"`
+}
+
 // PlanResponse is the wire shape for a single plan.
 type PlanResponse struct {
 	Code                  string `json:"code" enums:"starter,pro,enterprise"`
@@ -63,8 +87,11 @@ type PlanResponse struct {
 	// ModelTier is a catalog grant consumed by Entitlements and rendered into the
 	// Model Gateway allow-list (CD-41). The list of models per tier is owned by
 	// the LLM team; Catalog only holds the tier label.
-	ModelTier     string `json:"model_tier" enums:"basic,standard,premium"`
-	RecordVersion int64  `json:"record_version"`
+	ModelTier string `json:"model_tier" enums:"basic,standard,premium"`
+	// TrialProfiles is included in List responses (CAT-I2 / CAT-4 list). Null
+	// limit values mean "inherit the plan's own value" (CD-51).
+	TrialProfiles map[string]TrialProfileResponse `json:"trial_profiles,omitempty"`
+	RecordVersion int64                           `json:"record_version"`
 }
 
 // PlansListResponse wraps CAT-4's list payload.
@@ -96,6 +123,12 @@ type PlanPatchRequest struct {
 }
 
 // InternalPlansResponse is CAT-I2's bulk-read response shape (LLD §5.4).
+//
+// RecordVersions maps each plan code to its plans-table record_version. It
+// reflects only the top-level plans row; a CAT-5a trial-profile patch does
+// NOT increment a plan's record_version. Consumers that need to detect
+// trial-profile changes must rely on the PlanCatalogChanged SNS event (which
+// CAT-5a publishes) rather than polling RecordVersions.
 type InternalPlansResponse struct {
 	Plans          []PlanResponse   `json:"plans"`
 	RecordVersions map[string]int64 `json:"record_versions"`
