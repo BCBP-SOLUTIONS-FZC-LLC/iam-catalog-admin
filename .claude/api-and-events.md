@@ -285,29 +285,37 @@ These are **not** SNS events — `DepartmentCatalogChanged` above is a cache hin
 | CAT-1 create | `config.department.created` | `DepartmentCreated` | `{type: "department", id}` |
 | CAT-2 rename/retire | `config.department.updated` | `DepartmentUpdated` | `{type: "department", id}` |
 | CAT-5 plan patch | `config.plan.updated` | `PlanUpdated` | `{type: "plan", id: <code>}` |
+| CAT-5a trial-profile patch | `config.plan.trial_profile.updated` | `TrialProfileUpdated` | `{type: "plan_trial_profile", id: <code>:<profile>}` |
 
-- **Enqueue:** the repository write transaction also inserts a `pending_audit_entries` row
-  (`internal/core/domain/audit.go` builds the entry and its before/after `changes` diff; CAT-5's
+`config.plan.trial_profile.updated` is **deploy-ahead**: not yet in Audit Log's taxonomy, so it is
+declared pending (`audittest.PendingTypes` in `test/unit/audit_types_test.go`; `make
+audit-typecheck` passes it as `-pending`) and its rows wait as `skew` until Audit Log ships it.
+
+- **Enqueue:** the repository write transaction also inserts a `pending_audit_entries` row through
+  `platform-audit`'s `auditoutbox.Enqueuer` (`enqueueAudit`, `postgres/audit_outbox.go`;
+  `internal/core/domain/audit.go` builds the entry and its before/after `changes` diff; CAT-5's
   diff covers every plan column, `audit_query_window_days` included, and each `feature_set.<key>`),
   with the pre-image row-locked `FOR UPDATE` in the same transaction. A PATCH
   that changes nothing bumps no `record_version` and records no entry; rejected writes and reads
-  record none either.
-- **Deliver:** a background drainer goroutine (`cmd/catalog-admin-config/audit_delivery.go` →
-  `AuditDeliveryService` → `internal/adapter/outbound/auditlog`) POSTs each row as `iam-system`
-  and deletes it on `201`/`200`; `429`/`5xx`/transport errors leave it pending with backoff
-  `min(2^attempts s, 5 min)` (`MarkRetry`); any other `4xx` parks the row `failed` (as does an
-  undecodable row, at claim time). The claim leases each row for batch × `AUDIT_LOG_TIMEOUT` + 30 s
-  (`WithClaimLease`) so another replica can't re-send it mid-batch. Only a fully delivered batch
-  re-drains immediately; a batch with any failure waits for the next tick. `Idempotency-Key` = the
-  row id = `domain.AuditKey`, i.e. `uuidv5(<catalog namespace>,
-  "<departments|plans>:<id or code>:<record_version>:<updated_at µs>")`, so retries never
-  double-record, and `updated_at` keeps keys unique across a database restore.
+  record none either. An entry the library rejects as invalid is logged, counted and skipped (the
+  write still commits, PA-INV-1); any other DB error rolls the write back.
+- **Deliver:** `platform-audit`'s `auditoutbox.Runner` (one per pod, built by `newAuditOutbox` in
+  `cmd/catalog-admin-config/audit_delivery.go`) POSTs each row as `iam-system` and deletes it on
+  `201`/`200`; `429`/`5xx`/transport errors retry with backoff up to `AUDIT_DELIVERY_BACKOFF_MAX`
+  (5m), and the row is parked `failed` after `AUDIT_DELIVERY_MAX_ATTEMPTS` (50); `422
+  UNKNOWN_ENTRY_TYPE` (`skew`) and `401`/`403` (`not_admitted`) wait without being parked; any
+  other `4xx` parks the row `failed`. Each claim leases its rows (`AUDIT_DELIVERY_CLAIM_LEASE`,
+  default max(1m, `AUDIT_LOG_TIMEOUT` + 35s)) so another replica can't re-send one mid-batch.
+  `Idempotency-Key` = the row id (`EnqueueConfig.IDFromKey`) = `domain.AuditKey`, i.e.
+  `uuidv5(<catalog namespace>, "<departments|plans>:<id or code>:<record_version>:<updated_at µs>")`
+  passed verbatim, so retries never double-record, `updated_at` keeps keys unique across a database
+  restore, and old and new pods agree on the key during the library rollout.
 - **Metadata cap:** `capMetadata` keeps `metadata` within AL-5's 8 KiB limit — an oversized entry
   (e.g. a CAT-5 patch replacing a large `feature_set`) drops its before/after values for
   `truncated: true` + sorted `changed_fields` (or `changed_field_count` if even that is too long),
   instead of being permanently rejected with `422 metadata_too_large`.
 - **Tenant:** every entry is global, so `tenant_id`/`x-tenant-id` is Audit Log's platform-scope
-  tenant sentinel (`AUDIT_PLATFORM_TENANT_ID`), stamped at delivery time.
+  tenant (`audit.PlatformTenantID`, `…00b1`), written at enqueue — there is no tenant variable.
 - **Never on the request path:** a down or slow Audit Log never fails or slows a write. With
   `AUDIT_LOG_BASE_URL` unset, delivery is off and entries accumulate durably until it is set.
 

@@ -171,3 +171,28 @@ func TestDocsRoutes_CSSAndInitializerBranches(t *testing.T) {
 		assert.Contains(t, w.Header().Get("Content-Type"), tc.contentType, "path=%s", tc.path)
 	}
 }
+
+// TestHealthz_AuditRunner covers liveness: with no AuditRunner it is
+// gincommon's plain 200; a stalled platform-audit Runner fails it (503);
+// a live one passes. A dependency is never inspected here.
+func TestHealthz_AuditRunner(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		runner Pinger
+		want   int
+	}{
+		{"no runner", nil, http.StatusOK},
+		{"runner alive", &okPinger{}, http.StatusOK},
+		{"runner stalled", &errPinger{err: errors.New("heartbeat stale")}, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &healthHandlers{postgres: &errPinger{err: errors.New("down")}, cache: &errPinger{err: errors.New("down")}, auditRunner: tc.runner}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			h.healthz(c)
+			assert.Equal(t, tc.want, w.Code)
+		})
+	}
+}

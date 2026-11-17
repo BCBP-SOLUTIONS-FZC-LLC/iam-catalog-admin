@@ -1,30 +1,30 @@
 //go:build integration
 
-// Postgres-backed tests for CAT-Q7's audit delivery (LLD §7.6.1, CAT-D14):
-// each CAT-1/CAT-2/CAT-5 write enqueues its AL-5 entry in the same
-// transaction, and the drain side claims, retries, parks and deletes rows.
+// Postgres-backed tests for CAT-Q7's audit delivery (LLD §7.6.1, CAT-D14),
+// on platform-audit's outbox (iam-adopters §5.2): each CAT-1/CAT-2/CAT-5
+// write enqueues its AL-5 entry in the same transaction, the as-built
+// pending_audit_entries is converted in place, and the library's Runner
+// delivers rows under the pre-library keys.
 package postgres_test
 
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	auditlogclient "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/auditlog"
-	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/test/dbseed"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audit"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audittest"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/test/dbseed"
 )
 
 var testOperator = uuid.MustParse("22222222-2222-2222-2222-222222222222")
@@ -37,21 +37,23 @@ func operatorCtx() context.Context {
 
 // pendingRow is one pending_audit_entries row, decoded.
 type pendingRow struct {
-	ID     uuid.UUID
-	Status string
-	Entry  map[string]any
+	ID       uuid.UUID
+	TenantID uuid.UUID
+	Key      string
+	Status   string
+	Entry    map[string]any
 }
 
 func pendingRows(t *testing.T, raw *dbseed.Pool) []pendingRow {
 	t.Helper()
-	rows, err := raw.Query(context.Background(), `SELECT id, status, entry FROM pending_audit_entries ORDER BY created_at, id`)
+	rows, err := raw.Query(context.Background(), `SELECT id, tenant_id, idempotency_key, status, entry FROM pending_audit_entries ORDER BY created_at, id`)
 	require.NoError(t, err)
 	defer rows.Close()
 	var out []pendingRow
 	for rows.Next() {
 		var r pendingRow
 		var body []byte
-		require.NoError(t, rows.Scan(&r.ID, &r.Status, &body))
+		require.NoError(t, rows.Scan(&r.ID, &r.TenantID, &r.Key, &r.Status, &body))
 		require.NoError(t, json.Unmarshal(body, &r.Entry))
 		out = append(out, r)
 	}
@@ -62,7 +64,7 @@ func pendingRows(t *testing.T, raw *dbseed.Pool) []pendingRow {
 func TestAudit_DepartmentCreateAndPatchEnqueueEntries(t *testing.T) {
 	t.Parallel()
 	pool, raw := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	ctx := operatorCtx()
 
 	created, err := repo.Insert(ctx, &domain.Department{Code: "AUD_OPS", Name: "Ops", IsActive: true})
@@ -71,6 +73,8 @@ func TestAudit_DepartmentCreateAndPatchEnqueueEntries(t *testing.T) {
 	rows := pendingRows(t, raw)
 	require.Len(t, rows, 1)
 	assert.Equal(t, domain.AuditKey("departments", created.ID.String(), 1, created.UpdatedAt), rows[0].ID, "row id is the AL-5 Idempotency-Key")
+	assert.Equal(t, rows[0].ID.String(), rows[0].Key, "IDFromKey: id and idempotency_key agree")
+	assert.Equal(t, audit.PlatformTenantID, rows[0].TenantID, "platform-owned entry")
 	assert.Equal(t, "pending", rows[0].Status)
 	e := rows[0].Entry
 	assert.Equal(t, domain.AuditEntryDepartmentCreated, e["entry_type"])
@@ -79,7 +83,8 @@ func TestAudit_DepartmentCreateAndPatchEnqueueEntries(t *testing.T) {
 	assert.Equal(t, map[string]any{"type": "department", "id": created.ID.String()}, e["target"])
 	assert.Equal(t, "203.0.113.9", e["ip_address"])
 	assert.Equal(t, "trace-1", e["trace_id"])
-	assert.NotContains(t, e, "tenant_id", "the platform tenant is stamped at delivery, not stored")
+	assert.Equal(t, audit.PlatformTenantID.String(), e["tenant_id"], "the platform tenant is written at enqueue")
+	assert.Equal(t, domain.AuditSourceService, e["source_service"])
 
 	name, retire := "Operations", false
 	updated, err := repo.Update(ctx, created.ID, &name, &retire, created.RecordVersion)
@@ -100,7 +105,7 @@ func TestAudit_DepartmentCreateAndPatchEnqueueEntries(t *testing.T) {
 func TestAudit_NoOpPatchAndConflictEnqueueNothing(t *testing.T) {
 	t.Parallel()
 	pool, raw := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	ctx := operatorCtx()
 	eng := findDeptByCode(t, ctx, repo, "ENGINEERING")
 
@@ -122,7 +127,7 @@ func TestAudit_NoOpPatchAndConflictEnqueueNothing(t *testing.T) {
 func TestAudit_PlanPatchEnqueuesEntryWithoutOperatorAsIAMSystem(t *testing.T) {
 	t.Parallel()
 	pool, raw := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	// pro is seeded with sso_enabled=true (CD-16c); patch to false so the diff
 	// records an actual change (trigger requires OLD.* IS DISTINCT FROM NEW.*).
@@ -145,12 +150,45 @@ func TestAudit_PlanPatchEnqueuesEntryWithoutOperatorAsIAMSystem(t *testing.T) {
 	}, e["metadata"].(map[string]any)["changes"])
 }
 
+// CAT-5a (CD-51): a trial-profile patch enqueues one
+// config.plan.trial_profile.updated entry in its own transaction, keyed and
+// timed from the written row; a stale record_version enqueues nothing.
+func TestAudit_TrialProfilePatchEnqueuesEntry(t *testing.T) {
+	t.Parallel()
+	pool, raw := setupTestDB(t)
+	repo := newPlanRepo(pool)
+
+	wfl := 7
+	wflp := &wfl
+	updated, err := repo.PatchTrialProfile(operatorCtx(), domain.PlanStarter, domain.TrialProfileTrialSpecific,
+		&domain.TrialProfilePatch{WorkflowTemplateLimit: &wflp, RecordVersion: 1})
+	require.NoError(t, err)
+
+	rows := pendingRows(t, raw)
+	require.Len(t, rows, 1)
+	assert.Equal(t, domain.AuditKey("plan_trial_profiles", "starter:trial_specific", updated.RecordVersion, updated.UpdatedAt), rows[0].ID)
+	e := rows[0].Entry
+	assert.Equal(t, domain.AuditEntryTrialProfileUpdated, e["entry_type"])
+	assert.Equal(t, map[string]any{"type": "plan_trial_profile", "id": "starter:trial_specific"}, e["target"])
+	assert.Equal(t, map[string]any{"type": "user", "id": testOperator.String()}, e["actor"])
+	md := e["metadata"].(map[string]any)
+	assert.Equal(t, "starter", md["plan_code"])
+	assert.Equal(t, "trial_specific", md["profile"])
+	assert.Contains(t, md["changes"], "workflow_template_limit")
+
+	// A stale record_version conflicts and rolls back: no second entry.
+	_, err = repo.PatchTrialProfile(operatorCtx(), domain.PlanStarter, domain.TrialProfileTrialSpecific,
+		&domain.TrialProfilePatch{WorkflowTemplateLimit: &wflp, RecordVersion: 1})
+	require.Error(t, err)
+	assert.Len(t, pendingRows(t, raw), 1)
+}
+
 func TestAudit_EnqueueFailureRollsBackTheWrite(t *testing.T) {
 	t.Parallel()
 	pool, raw := setupTestDB(t)
 	ctx := context.Background()
-	deptRepo := pgadapter.NewDepartmentRepository(pool)
-	planRepo := pgadapter.NewPlanRepository(pool)
+	deptRepo := newDeptRepo(pool)
+	planRepo := newPlanRepo(pool)
 	// Non-system, so the rename below reaches the enqueue instead of being
 	// stopped earlier by the system-department name trigger.
 	ops, err := deptRepo.Insert(ctx, &domain.Department{Code: "AUD_ROLLBACK", Name: "Ops", IsActive: true})
@@ -181,86 +219,27 @@ func TestAudit_EnqueueFailureRollsBackTheWrite(t *testing.T) {
 	assert.False(t, starter.SSOEnabled)
 }
 
-func TestAudit_DrainRepositoryLifecycle(t *testing.T) {
-	t.Parallel()
-	pool, raw := setupTestDB(t)
-	ctx := operatorCtx()
-	deptRepo := pgadapter.NewDepartmentRepository(pool)
-	pending := pgadapter.NewPendingAuditEntryRepository(pool)
-
-	for _, code := range []string{"AUD_A", "AUD_B", "AUD_C"} {
-		_, err := deptRepo.Insert(ctx, &domain.Department{Code: code, Name: code, IsActive: true})
-		require.NoError(t, err)
-	}
-	counts, err := pending.CountByStatus(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"pending": 3, "failed": 0}, counts)
-
-	claimed, err := pending.ClaimDue(ctx, 2)
-	require.NoError(t, err)
-	require.Len(t, claimed, 2)
-	assert.Equal(t, 1, claimed[0].Attempts)
-	assert.Equal(t, domain.AuditEntryDepartmentCreated, claimed[0].Entry.EntryType)
-
-	// The claim pushed both rows' next_attempt_at out, so only the third is due.
-	again, err := pending.ClaimDue(ctx, 10)
-	require.NoError(t, err)
-	require.Len(t, again, 1)
-
-	require.NoError(t, pending.MarkDelivered(ctx, claimed[0].ID))
-	require.NoError(t, pending.MarkFailed(ctx, claimed[1].ID, "AL-5 status 422"))
-	require.NoError(t, pending.MarkRetry(ctx, again[0].ID, strings.Repeat("x", 2000)))
-
-	counts, err = pending.CountByStatus(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"pending": 1, "failed": 1}, counts)
-
-	var lastErrLen int
-	require.NoError(t, raw.QueryRow(ctx, `SELECT length(last_error) FROM pending_audit_entries WHERE id = $1`, again[0].ID).Scan(&lastErrLen))
-	assert.Equal(t, 1024, lastErrLen, "last_error is capped")
-
-	// Make the retried row due again: it is re-claimed; the failed row never is.
-	_, err = raw.Exec(ctx, `UPDATE pending_audit_entries SET next_attempt_at = now() - interval '1 second'`)
-	require.NoError(t, err)
-	due, err := pending.ClaimDue(ctx, 10)
-	require.NoError(t, err)
-	require.Len(t, due, 1)
-	assert.Equal(t, again[0].ID, due[0].ID)
-	assert.Equal(t, 2, due[0].Attempts)
-}
-
-func TestAudit_DrainRepositoryErrors(t *testing.T) {
-	t.Parallel()
-	pool, raw := setupTestDB(t)
-	ctx := context.Background()
-	pending := pgadapter.NewPendingAuditEntryRepository(pool)
-
-	// A row whose entry is not an object can never be delivered: the claim
-	// parks it as 'failed' and still returns the good rows.
-	bad := uuid.New()
-	_, err := raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry) VALUES ($1, '[]')`, bad)
-	require.NoError(t, err)
-	_, err = pgadapter.NewDepartmentRepository(pool).Insert(ctx, &domain.Department{Code: "AUD_OK", Name: "OK", IsActive: true})
-	require.NoError(t, err)
-	claimed, err := pending.ClaimDue(ctx, 10)
-	require.NoError(t, err)
-	require.Len(t, claimed, 1)
-	assert.NotEqual(t, bad, claimed[0].ID)
-	var status, lastErr string
-	require.NoError(t, raw.QueryRow(ctx, `SELECT status, last_error FROM pending_audit_entries WHERE id = $1`, bad).Scan(&status, &lastErr))
-	assert.Equal(t, "failed", status)
-	assert.Contains(t, lastErr, "decode entry")
-
-	pool.Close()
-	_, err = pending.ClaimDue(ctx, 10)
-	require.Error(t, err)
-	_, err = pending.CountByStatus(ctx)
-	require.Error(t, err)
-}
-
-func TestAudit_AppRoleCanDeleteDeliveredRows(t *testing.T) {
+// The library schema is in place, held at version 1 while the as-built
+// compatibility trigger exists (release N, iam-adopters §5.2).
+func TestAudit_AdoptedSchema(t *testing.T) {
 	t.Parallel()
 	_, raw := setupTestDB(t)
+	ctx := context.Background()
+	var version int64
+	var dirty bool
+	require.NoError(t, raw.QueryRow(ctx, `SELECT version, dirty FROM platform_audit_schema_migrations`).Scan(&version, &dirty))
+	assert.Equal(t, int64(1), version)
+	assert.False(t, dirty)
+	var trig int
+	require.NoError(t, raw.QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname = 'platform_audit_compat'`).Scan(&trig))
+	assert.Equal(t, 1, trig, "compatibility trigger until FinishAdoption (release N+1)")
+}
+
+func TestAudit_AppRoleGrants(t *testing.T) {
+	t.Parallel()
+	_, raw := setupTestDB(t)
+	// The app pool is the runner pool (the table has no row security), so it
+	// needs the runner's privileges, not only the enqueuer's SELECT, INSERT.
 	for _, priv := range []string{"SELECT", "INSERT", "UPDATE", "DELETE"} {
 		var ok bool
 		require.NoError(t, raw.QueryRow(context.Background(),
@@ -269,90 +248,109 @@ func TestAudit_AppRoleCanDeleteDeliveredRows(t *testing.T) {
 	}
 }
 
-// TestAudit_DeliveryEndToEnd drains real rows through the real AL-5 client
-// against a fake Audit Log.
-func TestAudit_DeliveryEndToEnd(t *testing.T) {
-	t.Parallel()
-	pool, raw := setupTestDB(t)
-	ctx := operatorCtx()
-	tenant := uuid.MustParse("00000000-0000-0000-0000-0000000000b1")
-
-	var mu sync.Mutex
-	var keys []string
-	var bodies []map[string]any
-	calls := 0
-	al := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		calls++
-		if calls == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable) // first attempt: transient
-			return
-		}
-		b, _ := io.ReadAll(r.Body)
-		var m map[string]any
-		_ = json.Unmarshal(b, &m)
-		keys = append(keys, r.Header.Get("Idempotency-Key"))
-		bodies = append(bodies, m)
-		w.WriteHeader(http.StatusCreated)
-	}))
-	defer al.Close()
-
-	created, err := pgadapter.NewDepartmentRepository(pool).Insert(ctx, &domain.Department{Code: "AUD_E2E", Name: "E2E", IsActive: true})
+// newTestRunner builds a Runner on pool against the fake Audit Log. One
+// Runner per process: tests that build one must not run in parallel with
+// each other (auditoutbox.ErrAlreadyRunning), so they don't call t.Parallel.
+func newTestRunner(t *testing.T, pool *pgcommon.Pool, fake *audittest.Server) *auditoutbox.Runner {
+	t.Helper()
+	enq, err := auditoutbox.NewEnqueuer(pgadapter.AuditEnqueueConfig(auditoutbox.EnqueueConfig{}))
 	require.NoError(t, err)
-
-	svc := service.NewAuditDeliveryService(
-		pgadapter.NewPendingAuditEntryRepository(pool),
-		auditlogclient.New(al.URL, tenant, time.Second))
-
-	res, err := svc.DrainOnce(ctx, 10)
+	r, err := auditoutbox.NewRunner(auditoutbox.Config{
+		Pool: pool, Client: fake.Client(domain.AuditSourceService), Enqueuer: enq, SystemActor: audit.SystemActor(),
+	})
 	require.NoError(t, err)
-	assert.Equal(t, service.DrainResult{Retried: 1}, res)
-	require.Len(t, pendingRows(t, raw), 1, "a transient failure leaves the row pending")
-
-	_, err = raw.Exec(ctx, `UPDATE pending_audit_entries SET next_attempt_at = now() - interval '1 second'`)
-	require.NoError(t, err)
-	res, err = svc.DrainOnce(ctx, 10)
-	require.NoError(t, err)
-	assert.Equal(t, service.DrainResult{Delivered: 1}, res)
-	assert.Empty(t, pendingRows(t, raw), "a delivered row is deleted")
-
-	require.Len(t, bodies, 1)
-	assert.Equal(t, domain.AuditKey("departments", created.ID.String(), 1, created.UpdatedAt).String(), keys[0])
-	assert.Equal(t, tenant.String(), bodies[0]["tenant_id"])
-	assert.Equal(t, domain.AuditEntryDepartmentCreated, bodies[0]["entry_type"])
-
-	counts, err := svc.Backlog(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]int{"pending": 0, "failed": 0}, counts)
+	t.Cleanup(func() { _ = r.Stop(context.Background()) })
+	return r
 }
 
-// The claim leases a row for the configured lease (covering a whole slow
-// batch); the retry backoff is set only once an attempt has failed.
-func TestAudit_ClaimLeaseThenRetryBackoff(t *testing.T) {
-	t.Parallel()
+// TestAudit_DeliveryEndToEnd drains real rows through the library Runner
+// against platform-audit's fake Audit Log: the key sent is the pre-library
+// domain.AuditKey, the tenant the platform tenant, and a delivered row is
+// deleted.
+func TestAudit_DeliveryEndToEnd(t *testing.T) { //nolint:paralleltest // one Runner per process
 	pool, raw := setupTestDB(t)
 	ctx := operatorCtx()
-	_, err := pgadapter.NewDepartmentRepository(pool).Insert(ctx, &domain.Department{Code: "AUD_LEASE", Name: "Lease", IsActive: true})
-	require.NoError(t, err)
-	pending := pgadapter.NewPendingAuditEntryRepository(pool).WithClaimLease(10 * time.Minute)
+	fake := audittest.NewServer(t)
 
-	secondsUntilDue := func(id uuid.UUID) float64 {
-		var s float64
-		require.NoError(t, raw.QueryRow(ctx, `SELECT extract(epoch FROM next_attempt_at - now()) FROM pending_audit_entries WHERE id = $1`, id).Scan(&s))
-		return s
+	created, err := newDeptRepo(pool).Insert(ctx, &domain.Department{Code: "AUD_E2E", Name: "E2E", IsActive: true})
+	require.NoError(t, err)
+	sso := false
+	plan, err := newPlanRepo(pool).Update(ctx, domain.PlanPro, &domain.PlanPatch{SSOEnabled: &sso, RecordVersion: 1})
+	require.NoError(t, err)
+
+	res, err := newTestRunner(t, pool, fake).DrainOnce(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.Delivered)
+	assert.Empty(t, pendingRows(t, raw), "a delivered row is deleted")
+
+	got := fake.Entries()
+	require.Len(t, got, 2)
+	keys := map[string]audit.Entry{}
+	for _, r := range got {
+		keys[r.IdempotencyKey] = r.Entry
+		assert.Equal(t, audit.PlatformTenantID, r.Entry.TenantID)
+		assert.Equal(t, domain.AuditSourceService, r.Entry.SourceService)
 	}
+	dept, ok := keys[domain.AuditKey("departments", created.ID.String(), 1, created.UpdatedAt).String()]
+	require.True(t, ok, "department entry sent under its pre-library key")
+	assert.Equal(t, domain.AuditEntryDepartmentCreated, dept.EntryType)
+	assert.Equal(t, audit.UserActor(testOperator), dept.Actor)
+	pl, ok := keys[domain.AuditKey("plans", "pro", plan.RecordVersion, plan.UpdatedAt).String()]
+	require.True(t, ok, "plan entry sent under its pre-library key")
+	assert.Equal(t, domain.AuditEntryPlanUpdated, pl.EntryType)
+	fake.AssertNoDuplicates(t)
+}
 
-	claimed, err := pending.ClaimDue(ctx, 10)
+// TestAudit_AsBuiltAdoption converts a pre-library table holding rows the
+// old code wrote (a pending row and a parked one), then checks that an old
+// pod's INSERT still works through the compatibility trigger and that the
+// Runner sends every pending row under its old id as the key.
+func TestAudit_AsBuiltAdoption(t *testing.T) { //nolint:paralleltest // one Runner per process
+	dsn := startPostgres(t)
+	ctx := context.Background()
+	require.NoError(t, pgadapter.RunMigrations(ctx, dsn, nil), "pre-library schema only")
+	pool, raw := openPools(t, dsn)
+
+	oldEntry := func(code string) []byte {
+		b, err := json.Marshal(domain.DepartmentCreatedAudit(&domain.Department{
+			ID: uuid.New(), Code: code, Name: code, IsActive: true, RecordVersion: 1, CreatedAt: time.Now().UTC(),
+		}, domain.AuditRequest{ActorID: testOperator}))
+		require.NoError(t, err)
+		return b
+	}
+	pendingID, parkedID, lateID := uuid.New(), uuid.New(), uuid.New()
+	_, err := raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry, attempts) VALUES ($1, $2, 3)`, pendingID, oldEntry("OLD_PENDING"))
 	require.NoError(t, err)
-	require.Len(t, claimed, 1)
-	assert.InDelta(t, 600, secondsUntilDue(claimed[0].ID), 5, "leased for the configured 10 minutes")
-
-	require.NoError(t, pending.MarkRetry(ctx, claimed[0].ID, "AL-5 unavailable (status 503)"))
-	assert.InDelta(t, 2, secondsUntilDue(claimed[0].ID), 1, "first retry backs off 2^1 s, replacing the lease")
-
-	_, err = raw.Exec(ctx, `UPDATE pending_audit_entries SET attempts = 20`)
+	_, err = raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry, status, last_error) VALUES ($1, $2, 'failed', 'audit entry rejected by audit log: 422')`, parkedID, oldEntry("OLD_PARKED"))
 	require.NoError(t, err)
-	require.NoError(t, pending.MarkRetry(ctx, claimed[0].ID, "still down"))
-	assert.InDelta(t, 300, secondsUntilDue(claimed[0].ID), 2, "backoff is capped at 5 minutes")
+
+	require.NoError(t, pgadapter.AdoptAuditOutbox(ctx, dsn, nil))
+	require.NoError(t, pgadapter.AdoptAuditOutbox(ctx, dsn, nil), "idempotent: every startup runs it")
+
+	// An old pod, still running during the rollout, inserts the old way.
+	_, err = raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry) VALUES ($1, $2)`, lateID, oldEntry("OLD_LATE"))
+	require.NoError(t, err)
+
+	rows := pendingRows(t, raw)
+	require.Len(t, rows, 3)
+	for _, r := range rows {
+		assert.Equal(t, r.ID.String(), r.Key, "idempotency_key backfilled / filled from id")
+		assert.Equal(t, audit.PlatformTenantID, r.TenantID)
+	}
+	var parkedStatus, parkedOutcome string
+	require.NoError(t, raw.QueryRow(ctx, `SELECT status, last_outcome FROM pending_audit_entries WHERE id = $1`, parkedID).Scan(&parkedStatus, &parkedOutcome))
+	assert.Equal(t, "failed", parkedStatus)
+	assert.Equal(t, "rejected", parkedOutcome)
+
+	fake := audittest.NewServer(t)
+	res, err := newTestRunner(t, pool, fake).DrainOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.Delivered, "both pending rows; the parked one stays parked")
+	sent := map[string]bool{}
+	for _, r := range fake.Entries() {
+		sent[r.IdempotencyKey] = true
+		assert.Equal(t, audit.PlatformTenantID, r.Entry.TenantID)
+	}
+	assert.Equal(t, map[string]bool{pendingID.String(): true, lateID.String(): true}, sent)
+	fake.AssertNoDuplicates(t)
 }

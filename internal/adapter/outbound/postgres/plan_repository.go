@@ -10,18 +10,30 @@ import (
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/jackc/pgx/v5"
 )
 
 type PlanRepository struct {
-	pool *pgcommon.Pool
+	pool  *pgcommon.Pool
+	audit *auditoutbox.Enqueuer
 }
 
 var _ port.PlanRepository = (*PlanRepository)(nil)
 
 func NewPlanRepository(pool *pgcommon.Pool) *PlanRepository {
-	return &PlanRepository{pool: pool}
+	return &PlanRepository{pool: pool, audit: defaultAuditEnqueuer}
+}
+
+// WithAuditEnqueuer sets the platform-audit Enqueuer the audited writes
+// enqueue through (the composition root's, built from AUDIT_*). Ignored if
+// enq is nil.
+func (r *PlanRepository) WithAuditEnqueuer(enq *auditoutbox.Enqueuer) *PlanRepository {
+	if enq != nil {
+		r.audit = enq
+	}
+	return r
 }
 
 const planCols = `code, display_name, workflow_template_limit, tender_limit, llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps, trial_duration_days, sso_enabled, custom_branding, audit_query_window_days, feature_set, model_tier, record_version, created_at, updated_at`
@@ -209,7 +221,7 @@ func (r *PlanRepository) Update(ctx context.Context, code domain.TenantPlan, pat
 			return err
 		}
 		entry := domain.PlanUpdatedAudit(before, p, port.AuditRequestFromContext(ctx))
-		if err := enqueueAuditFromTx(ctx, tx, domain.AuditKey("plans", string(p.Code), p.RecordVersion, p.UpdatedAt), entry); err != nil {
+		if err := enqueueAudit(ctx, tx, r.audit, domain.AuditKey("plans", string(p.Code), p.RecordVersion, p.UpdatedAt), entry); err != nil {
 			return err
 		}
 		out = p
@@ -265,7 +277,7 @@ func (r *PlanRepository) PatchTrialProfile(ctx context.Context, code domain.Tena
 		}
 		entry := domain.TrialProfileUpdatedAudit(before, tp, port.AuditRequestFromContext(ctx))
 		auditID := domain.AuditKey("plan_trial_profiles", string(code)+":"+string(profile), tp.RecordVersion, tp.UpdatedAt)
-		if err := enqueueAuditFromTx(ctx, tx, auditID, entry); err != nil {
+		if err := enqueueAudit(ctx, tx, r.audit, auditID, entry); err != nil {
 			return err
 		}
 		out = tp

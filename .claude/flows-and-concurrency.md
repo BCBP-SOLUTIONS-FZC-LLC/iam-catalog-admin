@@ -1,8 +1,8 @@
 # Key Request Flows
 
 This service makes no cross-service call on the request path (LLD §4 — a leaf there); its one
-outbound call, Audit Log AL-5, is made only by the background audit drainer (see "Audit delivery"
-below). Every write changes a single business row via `pgcommon.RunInTx` (CAT-FAIL-3); CAT-1/2/5
+outbound call, Audit Log AL-5, is made only by `platform-audit`'s background Runner (see "Audit
+delivery" below). Every write changes a single business row via `pgcommon.RunInTx` (CAT-FAIL-3); CAT-1/2/5
 also row-lock the pre-image (updates only) and enqueue a `pending_audit_entries` row in that same
 transaction. Every flow below is a single HTTP request and one DB transaction (plus, for reads,
 one optional cache round-trip).
@@ -14,7 +14,8 @@ one optional cache round-trip).
 3. `DepartmentRepository.Insert` — `INSERT ... RETURNING`, `id` generated client-side
    (`uuid.New()`) if not set. A unique-violation on `uq_departments_code` (via
    `pgcommon.IsUniqueViolation`) maps to `409 conflict` with sub-code `duplicate_code`. In the
-   same transaction, `enqueueAuditFromTx` inserts the `config.department.created` audit entry
+   same transaction, `enqueueAudit` (`audit_outbox.go`, through `platform-audit`'s
+   `auditoutbox.Enqueuer`) inserts the `config.department.created` audit entry
    (`domain.DepartmentCreatedAudit`) into `pending_audit_entries`.
 4. `iam_catalog_admin_writes_total{table="departments",op="insert"}` incremented inside the
    repository's `withPool` callback (the sole recording point — the handler layer no longer
@@ -96,29 +97,37 @@ ever bypassed.
 Not a request flow — nothing on the request path waits on it, so a down or slow Audit Log never
 fails or slows a write.
 
-1. `startAuditDelivery` (`cmd/catalog-admin-config/audit_delivery.go`) starts one drainer
-   goroutine per pod and sets `iam_catalog_admin_audit_delivery_enabled` to `1`. With
-   `AUDIT_LOG_BASE_URL` unset it sets the gauge to `0`, logs one startup warning and runs only the
-   backlog reporter (`runAuditBacklog`), so entries accumulate durably, the backlog stays visible,
-   and `IAMCatalogAdminAuditDeliveryStalled` still fires. Either goroutine stops on
-   `cancelBackground` at shutdown.
-2. Every `AUDIT_DELIVERY_INTERVAL` (5 s), `AuditDeliveryService.DrainOnce` claims up to
-   `AUDIT_DELIVERY_BATCH_SIZE` (50) due rows with `FOR UPDATE SKIP LOCKED` (replicas never
-   double-claim). The claim bumps `attempts` and **leases** each row for batch ×
-   `AUDIT_LOG_TIMEOUT` + 30 s (280 s by default, `PendingAuditEntryRepository.WithClaimLease`),
-   because rows are delivered one after another and a shorter lease would let another replica
-   re-claim a row still waiting its turn. An undecodable row is parked `failed` inside the claim so
-   it can't block the rest.
-3. Each row is POSTed to AL-5 (`internal/adapter/outbound/auditlog`) as `iam-system`, with the
-   platform-scope tenant sentinel (`AUDIT_PLATFORM_TENANT_ID`) as `tenant_id` and the row id
-   (`domain.AuditKey`, `uuidv5` of `table:id:record_version:updated_at`) as `Idempotency-Key`:
-   `201`/`200` → row deleted; `429`/`5xx`/transport error → `MarkRetry` replaces the lease with the
-   backoff `min(2^attempts s, 5 min)`; any other `4xx` → parked `failed`
-   (`port.ErrAuditEntryRejected`).
-4. After each pass `iam_catalog_admin_audit_delivery_total{outcome}` is incremented. Only a fully
-   delivered batch drains again at once; a batch with any failure (or a short one) waits for the
-   next tick, so an Audit Log outage isn't hammered with the whole backlog. Before each wait the
-   `iam_catalog_admin_pending_audit_entries{status}` gauge is refreshed.
+Delivery is `platform-audit` v0.1.0's `auditoutbox.Runner` (outbox mode, iam-adopters §5.2).
+
+1. `newAuditOutbox` (`cmd/catalog-admin-config/audit_delivery.go`) resolves the `AUDIT_*` config
+   (`config.FromLookup`; `AUDIT_SOURCE_SERVICE` defaults to and must equal `iam-catalog-admin`),
+   calls `audit.InitMetrics`, fails startup if the app role can't insert
+   (`auditoutbox.CheckEnqueueAccess`), and builds the `Enqueuer` (injected into both repositories
+   via `WithAuditEnqueuer`) and one `Runner` per pod on the app pool (the table has no RLS, so it
+   sees every row). With `AUDIT_LOG_BASE_URL` unset the client is nil: delivery is off,
+   `iam_catalog_admin_audit_delivery_enabled` is `0`, one startup warning is logged, and rows
+   accumulate durably while the backlog gauges keep reporting them (so
+   `IAMCatalogAdminAuditDeliveryStalled` still fires).
+2. Enqueue (in the write's transaction): key = `domain.AuditKey` (`uuidv5` of
+   `table:id:record_version:updated_at`) passed verbatim with `IDFromKey`, so row id =
+   `Idempotency-Key` as before the library; `tenant_id` = `audit.PlatformTenantID`, written at
+   enqueue. An entry the library rejects is logged, counted and skipped — the write still commits
+   (PA-INV-1); any other DB error rolls the write back.
+3. Every `AUDIT_DELIVERY_INTERVAL` (5 s) the Runner claims up to `AUDIT_DELIVERY_BATCH_SIZE` (50)
+   due rows under a lease (`AUDIT_DELIVERY_CLAIM_LEASE`, default max(1m, `AUDIT_LOG_TIMEOUT` +
+   35 s)), so replicas never double-claim, and POSTs each to AL-5 as `iam-system`
+   (`x-user-id: …00a1`, `x-tenant-id` = the platform tenant): `201`/`200` → row deleted;
+   `429`/`5xx`/transport error → retry with backoff up to `AUDIT_DELIVERY_BACKOFF_MAX` (5m), parked
+   `failed` after `AUDIT_DELIVERY_MAX_ATTEMPTS` (50); `422 UNKNOWN_ENTRY_TYPE` (`skew`) and
+   `401`/`403` (`not_admitted`) wait without being parked; any other `4xx` → parked `failed`.
+   Parked rows are handled with `catalog-admin-config audit-admin` (`auditoutbox.Requeue`/`Discard`/`Resolve`).
+4. The Runner's `Observer` (`legacyAuditMetrics`) feeds `iam_catalog_admin_audit_delivery_total{outcome}`
+   (`success`/`failure`/`error`; skew and not_admitted count as `error`) and
+   `iam_catalog_admin_pending_audit_entries{status}` for the compatibility period, alongside the
+   library's own `platform_audit_*` metrics.
+5. `/healthz` checks `runner.Alive()` (a stalled loop, never an Audit Log outage; not in `/readyz`).
+   At shutdown `runner.Stop` (10 s) runs in parallel with the metrics server's shutdown; a cut-off
+   delivery is retried later under the same key.
 
 ## CAT-6/CAT-7 — Public department reads
 
@@ -187,7 +196,7 @@ client disconnect nor a hung SNS call affects the already-committed write; a fai
 | CAT-FAIL-1 | This service's own cache (`cat:*`) is advisory; Postgres is the source of truth. A cache miss or Valkey outage falls through to Postgres, never to a wrong answer. |
 | CAT-FAIL-2 | A Catalog Service outage never produces an *incorrect* authorization/entitlement decision downstream — at worst a **stale** one, bounded by TTL then the 24 h stale-if-error ceiling, because every consumer treats this service's data as a cached snapshot, never a live dependency of the request path it protects. |
 | CAT-FAIL-3 | Writes are all-or-nothing (`RunInTx`): each changes one business row and enqueues its audit entry in the same transaction (LLD §7.6.1). A committed write always has its audit entry, a rolled-back one never does; no partial-write failure mode beyond standard Postgres transaction semantics. |
-| CAT-FAIL-4 | This service has no transactional *event* outbox and no SQS consumer. SNS publishing is fire-and-forget (`SNSEventNotifier` calls `sns:Publish` directly after the DB commit; a publish failure is logged and discarded — cache TTL is the correctness backstop). The one durable-delivery path is `pending_audit_entries` → AL-5: a crash mid-delivery re-delivers the row once its claim lease lapses, and the stable idempotency key makes that harmless. |
+| CAT-FAIL-4 | This service has no transactional *event* outbox and no SQS consumer. SNS publishing is fire-and-forget (`SNSEventNotifier` calls `sns:Publish` directly after the DB commit; a publish failure is logged and discarded — cache TTL is the correctness backstop). The one durable-delivery path is `pending_audit_entries` → AL-5 (`platform-audit` Runner): a crash mid-delivery re-delivers the row once its claim lease lapses, and the stable idempotency key makes that harmless. |
 
 ## Failure matrix (LLD §11.1)
 
@@ -198,9 +207,10 @@ client disconnect nor a hung SNS call affects the already-committed write; a fai
 | CAT-I1/CAT-I2 call times out | Caller-side timeout (50 ms budget) | No effect | Caller falls through to its `:stale` key; if that's *also* empty (e.g. a brand-new Core replica on first boot), the caller's admin/JIT write path returns `503 catalog_unavailable` — never a silently wrong answer |
 | Optimistic-lock conflict on CAT-2/CAT-5 | `record_version` mismatch | `409 optimistic_lock_conflict` | Caller re-fetches and retries |
 | A CAT-1/2/5 write succeeds but the cache `DEL` fails | Logged error, post-commit | Self-heals within 60 s TTL | None |
-| Audit Log unreachable or returning `429`/`5xx` | `iam_catalog_admin_audit_delivery_total{outcome="error"}`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min | None on writes; entries stay pending with backoff, delivered on recovery | None |
+| Audit Log unreachable or returning `429`/`5xx` | `iam_catalog_admin_audit_delivery_total{outcome="error"}`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min | None on writes; entries stay pending with backoff, delivered on recovery (parked `failed` only once `AUDIT_DELIVERY_MAX_ATTEMPTS` is spent) | None |
 | Delivery not configured (`AUDIT_LOG_BASE_URL` unset) | `iam_catalog_admin_audit_delivery_enabled == 0`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min of pending rows | None on writes; entries accumulate durably, delivered once the URL is set | None |
-| AL-5 permanently rejects an entry (non-429 `4xx`) | `outcome="failure"`; `IAMCatalogAdminAuditEntriesRejected` | Row parked `failed` — that change is missing from the audit trail until replayed (reset to `pending`) | None |
+| AL-5 doesn't know the entry type yet (`422 UNKNOWN_ENTRY_TYPE`, e.g. deploy-ahead `config.plan.trial_profile.updated`) or refuses the caller (`401`/`403`) | `outcome="error"`; `platform_audit_*` (`skew`/`not_admitted`) | Row waits, not parked; delivered once Audit Log accepts it | None |
+| AL-5 permanently rejects an entry (any other `4xx`) | `outcome="failure"`; `IAMCatalogAdminAuditEntriesRejected` | Row parked `failed` — that change is missing from the audit trail until requeued (`catalog-admin-config audit-admin requeue`) | None |
 
 # Migration History (Wave 1 — complete)
 

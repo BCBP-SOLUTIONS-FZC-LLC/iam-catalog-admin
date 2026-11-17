@@ -4,8 +4,9 @@
 `docker-compose.yml`, port 5535). Production runs behind PgBouncer in transaction-pooling mode
 (`PG_BOUNCER_MODE=true` in `deploy/helm/values.yaml`).
 
-**No RLS, no tenant context.** Neither `departments` nor `plans` (nor `pending_audit_entries`)
-carries a `tenant_id` column — this service has no row-level security policy on any table, matching their treatment in the
+**No RLS, no tenant context.** Neither `departments` nor `plans` carries a `tenant_id` column
+(`pending_audit_entries` gained one on `platform-audit` adoption, but every row holds Audit Log's
+fixed platform tenant, and it has no RLS either) — this service has no row-level security policy on any table, matching their treatment in the
 source `iam-org-membership` LLD (which already listed both as "tables without RLS"). There is no
 GUC to inject, no `GUCProvider` on `pgcommon.NewPool` in `main.go`.
 
@@ -44,12 +45,12 @@ panics at startup if `PG_BOUNCER_MODE=true` and neither `MIGRATION_DATABASE_URL`
 |-------|---------|----------------|-----|-----------|
 | `departments` | Global operator-managed department catalog (LLD §5.1) | No | No | Never — hard delete is trigger-blocked (D-4/OP-3); retire via `is_active=false` |
 | `plans` | Global three-tier entitlement catalog (LLD §5.2), PK is `code` | No | No | Never — no create/delete API at all (PLAN-4); tier set is fixed to the `tenant_plan` ENUM |
-| `pending_audit_entries` | Delivery buffer for CAT-1/CAT-2/CAT-5 audit entries bound for Audit Log AL-5 (LLD §4.2, §7.6.1, CAT-D14) | No | No | Yes — the drainer deletes each row once Audit Log accepts it |
+| `pending_audit_entries` | Delivery buffer for CAT-1/CAT-2/CAT-5 audit entries bound for Audit Log AL-5 (LLD §4.2, §7.6.1, CAT-D14) | No | No | Yes — `platform-audit`'s Runner deletes each row once Audit Log accepts it |
 
 There is **no `processed_events` table** (no SQS consumer to dedup for) and **no outbox table**
 (SNS publishing is fire-and-forget via AWS SDK, not via the platform-events transactional-outbox
 pattern) — see [api-and-events.md](api-and-events.md#events). `pending_audit_entries` is not an
-event outbox either: it buffers audit entries only, for the Audit Log drainer below.
+event outbox either: it buffers audit entries only, for `platform-audit`'s delivery Runner below.
 
 ## `departments`
 
@@ -140,7 +141,9 @@ representation is a nullable column, not a `-1` sentinel, per the source LLD's o
 (`FeatureSet ⊕ tenants.feature_flags` override delta) is computed exclusively in Core at I-8 read
 time (PLAN-6) — this service never reads or writes that delta.
 
-## `pending_audit_entries` (migration `000002`)
+## `pending_audit_entries` (migration `000002`, adopted by `platform-audit`)
+
+As created by `000002` (the as-built shape, before adoption):
 
 ```sql
 CREATE TABLE public.pending_audit_entries (
@@ -155,18 +158,30 @@ CREATE TABLE public.pending_audit_entries (
 -- idx_pending_audit_entries_due ON (next_attempt_at) WHERE status = 'pending'
 ```
 
+At startup `AdoptAuditOutbox` (`migrate.go`, after the domain migrations, on the migrator DSN —
+the table owner) runs `auditoutbox.AdoptAsBuilt(AsBuiltCatalogAdmin)`, converting this table to
+`platform-audit`'s shape (`tenant_id`, `idempotency_key` backfilled from `id`, `last_outcome`,
+`status` `pending`/`failed`/`disposed` with disposal columns, a claim lease column), then
+`auditoutbox.ApplySchema` applies the library's own migrations, tracked in
+`platform_audit_schema_migrations`. Both are idempotent. This release is the expand: a
+compatibility trigger keeps an older pod's inserts (no `tenant_id`/`idempotency_key`) valid during
+rollout or rollback, and the library schema holds at version 1 while it exists; the next release
+runs `auditoutbox.FinishAdoption` to drop it. The table still has no RLS, and `catalog_admin_app`
+keeps `SELECT`/`INSERT`/`UPDATE`/`DELETE`.
+
 A **delivery buffer, not an audit store** — the distinction that separates it from the local
 `audit_log` table CAT-D10 rejected. `DepartmentRepository.Insert`/`Update` and
-`PlanRepository.Update` insert a row (`enqueueAuditFromTx`, `ON CONFLICT (id) DO NOTHING`) in the
-same `withPool` transaction as the write it records, so a committed write always has its entry and
-a rolled-back one never does. A no-op PATCH (no `record_version` bump) enqueues nothing. The
-drainer (`PendingAuditEntryRepository`) claims due rows with `FOR UPDATE SKIP LOCKED`, bumping
-`attempts` and **leasing** each one (`next_attempt_at = now() + lease`, lease = batch size ×
-`AUDIT_LOG_TIMEOUT` + 30 s via `WithClaimLease`, 280 s by default) so no other replica re-claims it
-mid-batch. A transient failure's `MarkRetry` replaces the lease with the backoff
-`min(2^attempts s, 5 min)`; delivered rows are deleted; permanently rejected rows are parked
-`status = 'failed'`, and so are undecodable rows, inside the claim itself. Replay a parked row by
-resetting it to `'pending'` — its key is unchanged, so Audit Log deduplicates. The key includes the
+`PlanRepository.Update` insert a row (`enqueueAudit` → `auditoutbox.Enqueuer`; a duplicate key is a
+no-op) in the same `withPool` transaction as the write it records, so a committed write always has
+its entry and a rolled-back one never does. `tenant_id` is Audit Log's platform tenant
+(`audit.PlatformTenantID`), written at enqueue, and `EnqueueConfig.IDFromKey` keeps `id` =
+`idempotency_key` = `domain.AuditKey`. A no-op PATCH (no `record_version` bump) enqueues nothing.
+`platform-audit`'s Runner claims due rows under a lease (`AUDIT_DELIVERY_CLAIM_LEASE`) so no other
+replica re-claims one mid-batch; transient failures back off up to `AUDIT_DELIVERY_BACKOFF_MAX` and
+park `failed` after `AUDIT_DELIVERY_MAX_ATTEMPTS`; `skew`/`not_admitted` rows wait without
+parking; delivered rows are deleted; permanently rejected rows are parked `status = 'failed'`.
+Replay a parked row with `catalog-admin-config audit-admin requeue` (or close it with `discard`/`resolve`, which
+scrub it as `disposed`) — its key is unchanged, so Audit Log deduplicates. The key includes the
 row's `updated_at`, so a database restore to an older backup can't make a later edit reuse a key
 Audit Log already holds.
 
@@ -204,7 +219,10 @@ Three migrations:
   not an operator edit; bumping it would turn every consumer's cached version into a 409).
 
 Applied via `platform-pgcommon`'s `pkg/migrate.Runner` against an embedded
-`//go:embed migrations/*.sql` filesystem (`internal/adapter/outbound/postgres/migrate.go`). No
+`//go:embed migrations/*.sql` filesystem (`internal/adapter/outbound/postgres/migrate.go`).
+`MigrateSchema` (the one entry point for `main` and every test harness) runs them, then
+`AdoptAuditOutbox` — `platform-audit`'s `AdoptAsBuilt` + `ApplySchema` (see
+[`pending_audit_entries`](#pending_audit_entries-migration-000002-adopted-by-platform-audit)). No
 down-migration is ever run in production; the `.down.sql` files exist for local dev rollback only.
 
 ## Roles (LLD §9)

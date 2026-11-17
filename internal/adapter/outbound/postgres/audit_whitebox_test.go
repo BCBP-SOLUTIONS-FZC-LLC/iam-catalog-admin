@@ -3,65 +3,66 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audit"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 )
 
-// mockTxWithExec overrides Exec to return a fixed error.
-type mockTxWithExec struct {
-	panicTx
-	err error
-}
-
-func (m *mockTxWithExec) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, m.err
-}
-
-func TestEnqueueAuditFromTx_NilEntryWritesNothing(t *testing.T) {
+func TestEnqueueAudit_NilEntryWritesNothing(t *testing.T) {
 	// panicTx panics on any call, so reaching the database would fail the test.
-	require.NoError(t, enqueueAuditFromTx(context.Background(), panicTx{}, uuid.New(), nil))
+	require.NoError(t, enqueueAudit(context.Background(), panicTx{}, defaultAuditEnqueuer, uuid.New(), nil))
 }
 
-func TestEnqueueAuditFromTx_UnencodableEntry(t *testing.T) {
-	err := enqueueAuditFromTx(context.Background(), panicTx{}, uuid.New(),
-		&domain.AuditEntry{Metadata: json.RawMessage("not valid json")})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "encode entry")
+func TestAuditEnqueueConfig(t *testing.T) {
+	cfg := AuditEnqueueConfig(auditoutbox.EnqueueConfig{})
+	assert.True(t, cfg.IDFromKey, "id must equal the key, as the as-built table wrote it")
+	assert.Equal(t, domain.AuditSourceService, cfg.SourceService)
+	assert.Equal(t, "x-svc", AuditEnqueueConfig(auditoutbox.EnqueueConfig{SourceService: "x-svc"}).SourceService)
+	assert.True(t, defaultAuditEnqueuer.IDFromKey())
+	assert.Equal(t, domain.AuditSourceService, defaultAuditEnqueuer.SourceService())
 }
 
-func TestEnqueueAuditFromTx_ExecError(t *testing.T) {
-	boom := errors.New("insert failed")
-	err := enqueueAuditFromTx(context.Background(), &mockTxWithExec{err: boom}, uuid.New(), &domain.AuditEntry{})
-	assert.Equal(t, boom, err)
+func TestWithAuditEnqueuer(t *testing.T) {
+	enq, err := auditoutbox.NewEnqueuer(AuditEnqueueConfig(auditoutbox.EnqueueConfig{}))
+	require.NoError(t, err)
+	d := NewDepartmentRepository(nil)
+	assert.Same(t, defaultAuditEnqueuer, d.audit)
+	assert.Same(t, enq, d.WithAuditEnqueuer(enq).audit)
+	assert.Same(t, enq, d.WithAuditEnqueuer(nil).audit, "nil is ignored")
+	p := NewPlanRepository(nil)
+	assert.Same(t, defaultAuditEnqueuer, p.audit)
+	assert.Same(t, enq, p.WithAuditEnqueuer(enq).audit)
+	assert.Same(t, enq, p.WithAuditEnqueuer(nil).audit, "nil is ignored")
 }
 
-func TestClaimDueFromTx_QueryError(t *testing.T) {
-	_, err := claimDueFromTx(context.Background(), &mockTxWithQuery{err: errScan}, 10, time.Minute)
-	assert.Equal(t, errScan, err)
-}
+func TestToLibraryEntry(t *testing.T) {
+	at := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	e := toLibraryEntry(&domain.AuditEntry{
+		EntryType: domain.AuditEntryDepartmentUpdated, Action: domain.AuditActionUpdate,
+		Actor:  domain.AuditActor{Type: domain.AuditActorUser, ID: "22222222-2222-2222-2222-222222222222"},
+		Target: &domain.AuditTarget{Type: "department", ID: "d-1"}, OccurredAt: at,
+		SourceService: domain.AuditSourceService, SourceEventType: domain.AuditSourceDepartmentUpdated,
+		IPAddress: "203.0.113.9", UserAgent: "ops-cli", TraceID: "t-1", Metadata: json.RawMessage(`{"a":1}`),
+	})
+	assert.Equal(t, audit.PlatformTenantID, e.TenantID, "every entry is platform-owned")
+	assert.Equal(t, audit.ActorUser, e.Actor.Type)
+	assert.Equal(t, &audit.Target{Type: "department", ID: "d-1"}, e.Target)
+	assert.Equal(t, at, e.OccurredAt)
+	assert.Equal(t, "203.0.113.9", e.IPAddress)
+	assert.JSONEq(t, `{"a":1}`, string(e.Metadata))
+	require.NoError(t, audit.Validate(e, uuid.New().String(), 0))
 
-func TestClaimDueFromTx_ScanError(t *testing.T) {
-	_, err := claimDueFromTx(context.Background(), &mockTxWithScanErrRows{scanErr: errScan}, 10, time.Minute)
-	assert.Equal(t, errScan, err)
-}
-
-func TestCountByStatusFromTx_QueryError(t *testing.T) {
-	_, err := countByStatusFromTx(context.Background(), &mockTxWithQuery{err: errScan})
-	assert.Equal(t, errScan, err)
-}
-
-func TestCountByStatusFromTx_ScanError(t *testing.T) {
-	_, err := countByStatusFromTx(context.Background(), &mockTxWithScanErrRows{scanErr: errScan})
-	assert.Equal(t, errScan, err)
+	sys := toLibraryEntry(&domain.AuditEntry{Actor: domain.AuditActor{Type: domain.AuditActorIAMSystem, ID: domain.SystemActorID}})
+	assert.Equal(t, audit.SystemActor(), sys.Actor)
+	assert.Nil(t, sys.Target)
 }
 
 func TestDeptLockByIDFromTx_Errors(t *testing.T) {
@@ -76,55 +77,4 @@ func TestPlanLockByCodeFromTx_Errors(t *testing.T) {
 	assert.ErrorIs(t, err, domain.ErrPlanNotFound)
 	_, err = planLockByCodeFromTx(context.Background(), &mockTxWithQueryRow{rows: []pgx.Row{mockRow{err: errScan}}}, domain.PlanPro)
 	assert.Equal(t, errScan, err)
-}
-
-func TestTruncate(t *testing.T) {
-	assert.Equal(t, "short", truncate("short", maxAuditErrorLen))
-	assert.Len(t, truncate(strings.Repeat("x", maxAuditErrorLen+50), maxAuditErrorLen), maxAuditErrorLen)
-}
-
-// claimRows yields one pending row whose entry body is fixed, then reports
-// iterErr from Err.
-type claimRows struct {
-	mockRows
-	body    []byte
-	iterErr error
-}
-
-func (r *claimRows) Err() error { return r.iterErr }
-func (r *claimRows) Scan(dest ...any) error {
-	*dest[0].(*uuid.UUID) = uuid.New()
-	*dest[1].(*[]byte) = r.body
-	*dest[2].(*int) = 1
-	return nil
-}
-
-// claimTx returns rows from Query and err from Exec.
-type claimTx struct {
-	panicTx
-	rows    pgx.Rows
-	execErr error
-}
-
-func (m *claimTx) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, error) { return m.rows, nil }
-func (m *claimTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, m.execErr
-}
-
-func TestClaimDueFromTx_RowsErr(t *testing.T) {
-	_, err := claimDueFromTx(context.Background(), &claimTx{rows: &claimRows{body: []byte(`{}`), iterErr: errScan}}, 10, time.Minute)
-	assert.Equal(t, errScan, err)
-}
-
-func TestClaimDueFromTx_ParkingUndecodableRowFails(t *testing.T) {
-	boom := errors.New("update failed")
-	_, err := claimDueFromTx(context.Background(), &claimTx{rows: &claimRows{body: []byte(`[]`)}, execErr: boom}, 10, time.Minute)
-	assert.Equal(t, boom, err)
-}
-
-func TestWithClaimLease(t *testing.T) {
-	r := NewPendingAuditEntryRepository(nil)
-	assert.Equal(t, defaultClaimLease, r.lease)
-	assert.Equal(t, 90*time.Second, r.WithClaimLease(90*time.Second).lease)
-	assert.Equal(t, 90*time.Second, r.WithClaimLease(0).lease, "non-positive is ignored")
 }

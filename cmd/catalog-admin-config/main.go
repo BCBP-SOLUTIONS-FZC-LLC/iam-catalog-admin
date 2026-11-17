@@ -30,7 +30,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
@@ -48,6 +47,14 @@ var buildVersion = "dev"
 const defaultShutdownDelay = 5 * time.Second
 
 func main() {
+	// `catalog-admin-config audit-admin …`: the operator tool for parked
+	// audit entries (auditadmin.go); it never starts the service.
+	if len(os.Args) > 1 && os.Args[1] == "audit-admin" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := runAuditAdmin(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		stop()
+		os.Exit(code)
+	}
 	// Trimmed and lowercased exactly as platform-gincommon / -pgcommon /
 	// -events normalise it, so this service's own environment checks agree
 	// with the environment label the libraries emit. The vocabulary is
@@ -199,8 +206,10 @@ func main() {
 	// run and log before the probe would act anyway.
 	migrationCtx, cancelMigration := context.WithTimeout(ctx, 60*time.Second)
 	defer cancelMigration()
-	if err := pgadapter.RunMigrations(migrationCtx, migrationDSN, pgadapter.NewDomainLogger(log)); err != nil {
-		panic(fmt.Sprintf("domain migrations: %v", err))
+	// Domain migrations, then platform-audit's as-built adoption of
+	// pending_audit_entries (AdoptAsBuilt + ApplySchema, iam-adopters §5.2).
+	if err := pgadapter.MigrateSchema(migrationCtx, migrationDSN, pgadapter.NewDomainLogger(log)); err != nil {
+		panic(fmt.Sprintf("migrations: %v", err))
 	}
 
 	// ── 4. Cache ──────────────────────────────────────────────────────────
@@ -212,8 +221,15 @@ func main() {
 	}()
 
 	// ── 5. Repositories, services, handlers ───────────────────────────────
-	deptRepo := pgadapter.NewDepartmentRepository(pool)
-	planRepo := pgadapter.NewPlanRepository(pool)
+	// platform-audit outbox (CAT-D14): the Enqueuer writes each audit entry
+	// in the business transaction; the Runner delivers from the same pool
+	// (pending_audit_entries has no row security). Fatal on misconfiguration.
+	auditOB, err := newAuditOutbox(ctx, pool, log)
+	if err != nil {
+		panic(fmt.Sprintf("platform-audit outbox: %v", err))
+	}
+	deptRepo := pgadapter.NewDepartmentRepository(pool).WithAuditEnqueuer(auditOB.enq)
+	planRepo := pgadapter.NewPlanRepository(pool).WithAuditEnqueuer(auditOB.enq)
 
 	// CATALOG_TTL_SECONDS externalizes the cat:departments/cat:plans cache
 	// TTL (LLD §12) — previously a compiled constant in both services. A
@@ -266,10 +282,9 @@ func main() {
 		WithEventNotifier(notifier).
 		WithLogger(log)
 
-	// CAT-Q7/CAT-D14: deliver the CAT-1/CAT-2/CAT-5 audit entries the
-	// repositories enqueue to Audit Log's AL-5 ingest. Background only;
-	// stops on cancelBackground.
-	startAuditDelivery(ctx, pool, log)
+	// CAT-Q7/CAT-D14: deliver the audit entries the repositories enqueue
+	// to Audit Log's AL-5 ingest. Background only; stopped at shutdown.
+	auditOB.start(ctx, log)
 
 	deptH := httpadapter.NewDepartmentHandler(deptSvc)
 	planH := httpadapter.NewPlanHandler(planSvc)
@@ -299,6 +314,7 @@ func main() {
 		}),
 		Cache:        cache,
 		AsyncAPISpec: apispec.AsyncAPISpec,
+		AuditRunner:  pingerFunc(func(context.Context) error { return auditOB.runner.Alive() }),
 	})
 
 	// ── 7. Graceful shutdown ───────────────────────────────────────────────
@@ -378,17 +394,18 @@ func main() {
 	time.Sleep(delay)
 
 	// Order: (1) HTTP Shutdown — stop accepting new requests, drain
-	// in-flight; (2) metrics server Shutdown; (3) cancelBackground;
-	// (4) shutdownTracing; (5) logger flush. No outbox/SQS-consumer drain
-	// step — this service has neither (LLD §7, CAT-EVT-1/2). cancelBackground
-	// stops the audit-entry drainer; an in-flight delivery it interrupts is
-	// retried on the next start (the row is still pending, the key stable).
+	// in-flight; (2) metrics server Shutdown, in parallel with the
+	// platform-audit Runner's Stop (auditStopTimeoutFor, 10–15s: its in-flight AL-5
+	// batch — HTTP has stopped, so no new rows arrive); (3) cancelBackground;
+	// (4) shutdownTracing; (5) logger flush. No event outbox/SQS-consumer
+	// drain step — this service has neither (LLD §7, CAT-EVT-1/2). A delivery
+	// the Runner's Stop cuts off is retried later under the same key.
 	//
-	// Each server gets its own independent budget (API 30s, metrics 10s)
-	// rather than sharing one context sequentially — a slow API drain
-	// (in-flight requests finishing) would otherwise eat into, or exhaust,
-	// the time left for the metrics server's own shutdown. SHUTDOWN_DELAY +
-	// 30s + 10s must stay under terminationGracePeriodSeconds (50).
+	// Each step gets its own independent budget (API 30s, metrics and audit
+	// runner 10–15s) rather than sharing one context sequentially — a slow API
+	// drain (in-flight requests finishing) would otherwise eat into, or
+	// exhaust, the time left for the rest. SHUTDOWN_DELAY + 30s + 15s + 5s
+	// flush must stay within terminationGracePeriodSeconds (55).
 	apiShutdownCtx, cancelAPI := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelAPI()
 	if err := srv.Shutdown(apiShutdownCtx); err != nil {
@@ -397,11 +414,21 @@ func main() {
 	// Metrics server only serves /metrics — scrapes complete in milliseconds
 	// and ReadHeaderTimeout is 5s, so 10s is more than sufficient. The API
 	// server gets the full 30s because it may have operator writes in flight.
+	auditStopped := make(chan struct{})
+	go func() {
+		defer close(auditStopped)
+		stopTimeout := auditStopTimeoutFor(0)
+		if auditCfg, cfgErr := loadAuditConfig(); cfgErr == nil { // validated at startup
+			stopTimeout = auditStopTimeoutFor(auditCfg.Timeout)
+		}
+		auditOB.stop(stopTimeout, log)
+	}()
 	metricsShutdownCtx, cancelMetrics := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelMetrics()
 	if err := metricsServer.Shutdown(metricsShutdownCtx); err != nil {
 		log.Error("metrics server shutdown error", map[string]interface{}{"error": err.Error()})
 	}
+	<-auditStopped
 	cancelBackground()
 	shutdownTracing()
 	if err := gincommon.Shutdown(log); err != nil {
@@ -417,6 +444,23 @@ func main() {
 type pingerFunc func(ctx context.Context) error
 
 func (f pingerFunc) Health(ctx context.Context) error { return f(ctx) }
+
+// envDuration parses a Go duration env var, falling back to def (with a
+// warning, not silently) on a malformed or non-positive value.
+func envDuration(log interface {
+	Warn(msg string, fields map[string]interface{})
+}, key string, def time.Duration) time.Duration {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		log.Warn("invalid duration env var, using default", map[string]interface{}{"key": key, "value": raw, "default": def.String()})
+		return def
+	}
+	return d
+}
 
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -473,13 +517,19 @@ func validateRequiredEnv(appEnv string) {
 	if !isDevEnv(appEnv) && os.Getenv("CATALOG_SNS_TOPIC_ARN") != "" && os.Getenv("GLUE_REGISTRY_NAME") == "" {
 		missing = append(missing, "GLUE_REGISTRY_NAME: required with CATALOG_SNS_TOPIC_ARN outside dev (Glue registry iam-catalog-events)")
 	}
-	// Delivering without a valid platform-scope tenant would have every AL-5
-	// call rejected (or, with a real tenant's id, file platform changes in
-	// that tenant's audit history), so a set URL requires a usable sentinel.
-	if os.Getenv("AUDIT_LOG_BASE_URL") != "" {
-		if id, err := uuid.Parse(os.Getenv("AUDIT_PLATFORM_TENANT_ID")); err != nil || id == uuid.Nil {
-			missing = append(missing, "AUDIT_PLATFORM_TENANT_ID: required with AUDIT_LOG_BASE_URL — Audit Log's platform-scope tenant sentinel (a non-nil UUID)")
-		}
+	// Without AUDIT_LOG_BASE_URL the Runner starts with delivery disabled:
+	// every CAT-1/CAT-2/CAT-5/CAT-5a entry queues and nothing reaches Audit
+	// Log. Allowed in dev/local/test only (where delivery-disabled behaviour
+	// is exercised), as in the other IAM adopters.
+	if !isDevEnv(appEnv) && strings.TrimSpace(os.Getenv("AUDIT_LOG_BASE_URL")) == "" {
+		missing = append(missing, "AUDIT_LOG_BASE_URL: required outside dev (iam-audit-log AL-5 base URL, e.g. http://iam-audit-log.iam.svc.cluster.local:8080)")
+	}
+	// AUDIT_* values are validated by platform-audit's config.FromEnv
+	// (loadAuditConfig), which reports every malformed one; this check only
+	// runs it early, before any connection is made, so a bad value fails
+	// startup with the other env errors.
+	if _, err := loadAuditConfig(); err != nil {
+		missing = append(missing, err.Error())
 	}
 	if len(missing) > 0 {
 		msg := "startup aborted — required env vars missing or misconfigured:\n"

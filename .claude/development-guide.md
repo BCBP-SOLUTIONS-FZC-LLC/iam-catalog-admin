@@ -55,8 +55,9 @@ highlights most relevant to day-to-day work:
 9. **No local audit store (CAT-D10); CAT-1/2/5 are audited in Audit Log via AL-5 (CAT-D14).** A
    local stand-in `audit_log` table was briefly built and then removed, back when no Audit Log
    ingest contract existed — that rejection still stands. Now that AL-5 is specified, each write's
-   repository transaction enqueues its entry into `pending_audit_entries` and a background drainer
-   delivers it. That table is a **delivery buffer, not an audit store**: rows are deleted on
+   repository transaction enqueues its entry into `pending_audit_entries` and `platform-audit`'s
+   `auditoutbox.Runner` delivers it. Don't reintroduce a hand-rolled AL-5 client or drain loop —
+   delivery semantics (lease, backoff, parking, skew) belong to the library. That table is a **delivery buffer, not an audit store**: rows are deleted on
    delivery, and Audit Log is the system of record. Don't turn it into a queryable local audit
    table, and don't call AL-5 on the request path — a down Audit Log must never fail or slow a
    write. Don't drop `updated_at` from `domain.AuditKey` either (v1.42): with `record_version`
@@ -185,15 +186,20 @@ malformed value (non-integer, or `WithCacheTTL`'s own `d <= 0` guard) silently f
 than crashing, since cache TTL misconfiguration is low-stakes. Fix the env var and restart.
 
 **`IAMCatalogAdminAuditDeliveryStalled` / audit entries not reaching Audit Log:** Check the
-startup log — `"audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset"` means the drainer never
-started (entries are safe; they accumulate until the URL is set, and
-`iam_catalog_admin_audit_delivery_enabled` reads `0`). Otherwise Audit Log is
-unreachable or erroring (`iam_catalog_admin_audit_delivery_total{outcome="error"}`, `last_error` on
-the rows); check the NetworkPolicy egress (`networkPolicy.auditLogEgress`). If the pod panics at
-startup with `AUDIT_PLATFORM_TENANT_ID: required with AUDIT_LOG_BASE_URL`, set the sentinel UUID
-Audit Log publishes. For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
-`status = 'failed'` rows, fix the cause, then reset them to `'pending'` — the idempotency key is
-unchanged, so Audit Log deduplicates the replay.
+startup log — `"audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset"` means the Runner has no
+client (entries are safe; they accumulate until the URL is set, and
+`iam_catalog_admin_audit_delivery_enabled` reads `0`). Otherwise read `last_outcome`/`last_error`
+on the pending rows: `retry` = Audit Log unreachable or erroring
+(`iam_catalog_admin_audit_delivery_total{outcome="error"}`; check the NetworkPolicy egress,
+`networkPolicy.auditLogEgress`); `not_admitted` = `401`/`403`, usually a mesh-principal mismatch
+(the Helm `serviceAccount.name` must be `iam-catalog-admin`); `skew` = Audit Log doesn't know the
+entry type yet (expected for deploy-ahead `config.plan.trial_profile.updated`). If the pod panics at
+startup on an `AUDIT_*` value, it is `platform-audit`'s `config.FromEnv` validation
+(`AUDIT_SOURCE_SERVICE` must be `iam-catalog-admin`; `AUDIT_DELIVERY_INTERVAL` 1s–1m,
+`AUDIT_LOG_TIMEOUT` 1s–25s). For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
+`status = 'failed'` rows, fix the cause, then requeue them with `catalog-admin-config audit-admin requeue` (or
+`discard`/`resolve` if they won't be sent) — the idempotency key is unchanged, so Audit Log
+deduplicates the replay.
 
 **Cross-tenant / stale department or plan data visible in Core or Group Mapping Service:**
 Not a bug in this service by itself — check whether it's within the documented TTL propagation

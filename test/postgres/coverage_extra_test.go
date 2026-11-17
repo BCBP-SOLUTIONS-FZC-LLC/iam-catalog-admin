@@ -6,7 +6,6 @@ import (
 	"context"
 	"testing"
 
-	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +18,7 @@ import (
 func TestPlanRepository_ScanPlan_NullJsonbFeatureSet(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	_, err := rawPool.Exec(ctx, `UPDATE plans SET feature_set = 'null'::jsonb WHERE code = 'starter'`)
@@ -36,7 +35,7 @@ func TestPlanRepository_ScanPlan_NullJsonbFeatureSet(t *testing.T) {
 func TestPlanRepository_Update_MainScanError(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	// Corrupt the feature_set to a JSON array; scanPlan cannot unmarshal an
@@ -59,7 +58,7 @@ func TestPlanRepository_Update_MainScanError(t *testing.T) {
 func TestPlanRepository_PatchTrialProfile_NilPatch(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	_, err := pgadapter.NewPlanRepository(pool).PatchTrialProfile(
+	_, err := newPlanRepo(pool).PatchTrialProfile(
 		context.Background(), domain.PlanStarter, domain.TrialProfileTrialSpecific, nil)
 	require.Error(t, err)
 	var de *domain.DomainError
@@ -74,7 +73,7 @@ func TestPlanRepository_PatchTrialProfile_NilPatch(t *testing.T) {
 func TestPlanRepository_PatchTrialProfile_EmptyPatch(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	_, err := pgadapter.NewPlanRepository(pool).PatchTrialProfile(
+	_, err := newPlanRepo(pool).PatchTrialProfile(
 		context.Background(), domain.PlanStarter, domain.TrialProfileTrialSpecific,
 		&domain.TrialProfilePatch{RecordVersion: 1}) // all limit pointers nil → no SET clause
 	require.Error(t, err)
@@ -97,7 +96,7 @@ func TestPlanRepository_PatchTrialProfile_RowDeletedFromDB(t *testing.T) {
 
 	wfl := 5
 	wflp := &wfl
-	_, err = pgadapter.NewPlanRepository(pool).PatchTrialProfile(ctx,
+	_, err = newPlanRepo(pool).PatchTrialProfile(ctx,
 		domain.PlanStarter, domain.TrialProfileTrialSpecific,
 		&domain.TrialProfilePatch{WorkflowTemplateLimit: &wflp, RecordVersion: 1})
 	require.Error(t, err)

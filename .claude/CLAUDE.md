@@ -29,12 +29,19 @@ event best-effort to `iam-catalog-events` (SNS) via `SNSEventNotifier` with
 `ValidatingCodec(GlueCodec)`. When `CATALOG_SNS_TOPIC_ARN` is unset, `NoopEventNotifier` is used;
 when it's set, `GLUE_REGISTRY_NAME` is required outside dev.
 
-**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** every CAT-1/CAT-2/CAT-5 write enqueues an
-AL-5 audit entry into `pending_audit_entries` **in the same transaction** as the write. A
-background drainer POSTs rows to Audit Log's `POST /api/v1/internal/audit-entries` and deletes
-them — the service's one outbound IAM call, never on a request path. `domain.AuditKey` =
-`uuidv5(table:id:record_version:updated_at)`. With `AUDIT_LOG_BASE_URL` unset, delivery is off and
-entries accumulate durably. `pending_audit_entries` is a delivery buffer, **not** an audit store.
+**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** on **`platform-audit` v0.1.0**, outbox mode
+(as-built adopter, `iam-adopters.md` §5.2). Every CAT-1/CAT-2/CAT-5/CAT-5a write enqueues an AL-5
+entry through `auditoutbox.Enqueuer` into `pending_audit_entries` **in the same transaction** as
+the write; `auditoutbox.Runner` (one per pod, on the app pool — the table has no RLS) delivers to
+Audit Log's `POST /api/v1/internal/audit-entries` — the service's one outbound IAM call, never on a
+request path. Key = `domain.AuditKey` = `uuidv5(table:id:record_version:updated_at)`, sent verbatim
+with `IDFromKey` (row id == key, as before the library); `tenant_id` = `audit.PlatformTenantID`,
+written at enqueue. **Release N (expand):** `MigrateSchema` runs `AdoptAsBuilt` + `ApplySchema`
+at startup, leaving a compatibility trigger for old pods; release N+1 must run
+`auditoutbox.FinishAdoption` and drop the `AdoptAsBuilt` call. With `AUDIT_LOG_BASE_URL` unset,
+delivery is off and entries accumulate durably. `pending_audit_entries` is a delivery buffer,
+**not** an audit store. `config.plan.trial_profile.updated` is deploy-ahead (not yet in Audit
+Log's taxonomy): it waits as `skew` until Audit Log ships it.
 
 **Does NOT own:** the per-tenant feature-flag override delta (Core owns it), any tenant data, or
 the audit trail itself (Audit Log is its system of record).
@@ -117,7 +124,7 @@ iam-catalog-admin/
 ├── cmd/
 │   └── catalog-admin-config/
 │       ├── main.go                    # composition root — no GUCProvider, no outbox/SQS drain
-│       ├── audit_delivery.go          # startAuditDelivery/runAuditDelivery — the AL-5 drainer goroutine
+│       ├── audit_delivery.go          # newAuditOutbox — platform-audit Enqueuer + Runner; legacy metrics Observer
 │       ├── audit_delivery_test.go
 │       ├── main_test.go  main_codec_test.go  main_metrics_test.go
 │       └── swagger_info.go
@@ -135,8 +142,7 @@ iam-catalog-admin/
 │   │   └── service/
 │   │       ├── department_service.go  # CAT-1/2/3/6/7 + CAT-I1; cat:departments cache
 │   │       ├── plan_service.go        # CAT-4/5 + CAT-I2; cat:plans cache
-│   │       ├── cache_invalidation.go  # invalidateCatalogKey — delayed double delete
-│   │       └── audit_delivery_service.go # DrainOnce/Backlog — pending_audit_entries → AL-5
+│   │       └── cache_invalidation.go  # invalidateCatalogKey — delayed double delete
 │   └── adapter/
 │       ├── inbound/http/              # Gin handlers, DTOs, middleware
 │       │   ├── department_handler.go  plan_handler.go  internal_handler.go
@@ -146,13 +152,13 @@ iam-catalog-admin/
 │           ├── postgres/              # repository impls + migrations/
 │           │   ├── department_repository.go  plan_repository.go
 │           │   ├── db.go              # MigrationDSNFromEnv, withPool, wrapConnErr
-│           │   ├── logger.go  migrate.go
-│           │   ├── pending_audit_entry_repository.go
+│           │   ├── logger.go
+│           │   ├── migrate.go         # MigrateSchema = RunMigrations + AdoptAuditOutbox (AdoptAsBuilt, ApplySchema)
+│           │   ├── audit_outbox.go    # enqueueAudit → auditoutbox.Enqueuer; AuditEnqueueConfig (IDFromKey)
 │           │   └── migrations/        # 000001_init_schema, 000002_pending_audit_entries,
 │           │                          #   000003_plans_audit_query_window_days
 │           ├── valkey/cache.go        # DepartmentsKey/PlansKey; hit/miss metrics; tight timeouts
 │           ├── metrics/metrics.go     # iam_catalog_admin_* Tier 3 constructors; nil-safe helpers
-│           ├── auditlog/client.go     # AL-5 WriteEntry; 201/200 ok; 429/5xx transient
 │           └── events/
 │               ├── noop_notifier.go  sns_notifier.go  glue_codec.go
 │               ├── validating_codec.go  schemas.go
@@ -177,6 +183,7 @@ require (
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.1.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.2.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.0
 )
 ```
 
@@ -192,6 +199,10 @@ require (
   Two publishers per notifier (one per `EventType` attribute) so SQS filter policies can route each
   to its own queue. `aws-sdk-go-v2/service/glue` for startup schema lookup. No transactional outbox,
   no SQS consumer. `iam-keycloakclient` is not a dependency.
+- **`platform-audit` v0.1.0** — AL-5 delivery: `auditoutbox` (Enqueuer, Runner, `AdoptAsBuilt`,
+  `ApplySchema`, `CheckEnqueueAccess`, `Requeue`/`Discard`/`Resolve`), `config.FromLookup` for
+  every `AUDIT_*` variable (malformed → startup fails), `audit.InitMetrics` (`platform_audit_*`),
+  `audittest` in tests. `audittypecheck` is a `go.mod` tool (`make audit-typecheck`).
 
 ### Dependency rules (enforced in CI via `go-arch-lint`)
 
@@ -201,7 +212,7 @@ require (
 - `requestctx` — no internal deps.
 - `observability` (`internal/adapter/outbound/metrics`) — no internal deps; cross-cutting.
 - `adapters_inbound` (`http`) — may depend on `service`/`port`/`domain`/`requestctx`/`observability`/`pgstate`.
-- `adapters_outbound` (`postgres`, `valkey`, `events`, `auditlog`) — may depend on `port`/`domain`/`observability`/`pgstate` only. Nothing in `core/` ever imports `adapter/`.
+- `adapters_outbound` (`postgres`, `valkey`, `events`) — may depend on `port`/`domain`/`observability`/`pgstate` only. Nothing in `core/` ever imports `adapter/`.
 - `cmd` — composition root; may depend on everything.
 
 `deepScan: false` is deliberate: a deep scan would flag every DI wire in `main.go` as a cross-layer
@@ -214,10 +225,12 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
 
 - **`cmd/main.go`**: Metrics served on a **separate port** (`METRICS_PORT` 9090) so NetworkPolicy
   can gate scrape without granting API access. Shutdown order: `SHUTDOWN_DELAY` → HTTP `Shutdown`
-  (30 s) → metrics `Shutdown` (10 s) → `cancelBackground` → `shutdownTracing` → `gincommon.Shutdown`.
-  `CATALOG_TTL_SECONDS` parse failure logs a warning and falls back to 60 s (not silently zero).
-  `validateRequiredEnv` requires `AUDIT_PLATFORM_TENANT_ID` to be a non-nil UUID whenever
-  `AUDIT_LOG_BASE_URL` is set.
+  (30 s) → metrics `Shutdown` (10 s) ∥ audit Runner `Stop` (10 s) → `cancelBackground` →
+  `shutdownTracing` → `gincommon.Shutdown`. `CATALOG_TTL_SECONDS` parse failure logs a warning and
+  falls back to 60 s (not silently zero). `validateRequiredEnv` runs `loadAuditConfig` early, so a
+  malformed `AUDIT_*` value (or `AUDIT_SOURCE_SERVICE` ≠ `iam-catalog-admin`) fails startup.
+  `/healthz` includes `Runner.Alive()` (never `/readyz`). Legacy `iam_catalog_admin_audit_*`
+  metrics are fed from the Runner's `Observer` (`legacyAuditMetrics`) for the compatibility period.
 
 - **`internal/adapter/inbound/http/router.go`**: Both `main.go` and `test/e2e` call the same
   `NewRouter` — route drift between prod and tests is structurally impossible. `RedirectTrailingSlash`
@@ -249,11 +262,15 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
 
 - **`internal/adapter/outbound/postgres/db.go`**: `withPool` uses `pgcommon.RunInTx` per call —
   no higher-level `TxRunner` seam (unlike `iam-user-profile`). CAT-1/2/5 writes lock the pre-image
-  `FOR UPDATE` and call `enqueueAuditFromTx` inside the **same transaction** (CAT-FAIL-3/CAT-D14).
+  `FOR UPDATE` and call `enqueueAudit` inside the **same transaction** (CAT-FAIL-3/CAT-D14). The
+  library skips (logs + counts) an entry it rejects without failing the write (PA-INV-1); any other
+  DB error rolls the write back.
 
 - **`internal/adapter/outbound/postgres/migrate.go`**: Uses the **direct** DSN via
   `MigrationDSNFromEnv()`, bypassing PgBouncer — `pg_advisory_lock` is session-scoped and breaks
-  under transaction pooling.
+  under transaction pooling. `MigrateSchema` is the one entry point (main and every test harness):
+  domain migrations, then `AdoptAsBuilt` (needs the table owner) then `ApplySchema` — in that
+  order, since `ApplySchema` refuses an unconverted table.
 
 - **`deploy/helm/templates/networkpolicy.yaml`**: API port admits only the gateway namespace +
   named `internalCallers`. Roles are trusted gateway headers, so a namespace-wide rule would let any

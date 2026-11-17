@@ -9,7 +9,7 @@
 | Parent decision | ADR-0007 (Option B), extracted from `org_membership_lld_5.md` |
 | Subsystem | Identity & Access Management |
 | Wave | 1 of 3 (lowest risk, first to ship) |
-| Version | 1.57 |
+| Version | 1.58 |
 | Date | 2026-11-12 |
 | Status | Approved for implementation |
 | Audience | Platform/billing-admin engineering, Core Org & Membership and Group Mapping Service teams (as `CAT-I1`/`CAT-I2` consumers), the Audit Log Service team (as the `CAT-I2` consumer of `audit_query_window_days` and the AL-5 callee, §7.6.1), SRE |
@@ -19,6 +19,7 @@
 
 | Version | Date | Notes |
 |---|---|---|
+| 1.58 | 2026-11-18 | **Audit delivery moved to the shared `platform-audit` v0.1.0 library (outbox mode, as-built adopter; platform-audit `docs/guides/iam-adopters.md` §5.2, LLD §19.3).** CAT-D14's guarantees are unchanged — an entry is enqueued in the write's own transaction and delivered at least once to AL-5 under the same keys — but the mechanism is now the library's:<br>- **Removed:** the hand-rolled drainer (`audit_delivery.go`'s `startAuditDelivery`/`runAuditDelivery`/`runAuditBacklog`), `AuditDeliveryService` (`DrainOnce`/`ClaimDue`/`Mark*`), the AL-5 client (`internal/adapter/outbound/auditlog`), `PendingAuditEntryRepository`, and `AUDIT_PLATFORM_TENANT_ID` (the library writes `audit.PlatformTenantID` at enqueue).<br>- **Schema:** `000002_pending_audit_entries` is unchanged. `MigrateSchema` now runs `auditoutbox.AdoptAsBuilt(AsBuiltCatalogAdmin)` then `auditoutbox.ApplySchema` after the domain migrations (release N, the expand: a compatibility trigger keeps the pre-library code's writes valid during rollout/rollback; release N+1 runs `FinishAdoption`; `ReinstallCompat` before rolling N+1 back).<br>- **Enqueue:** the repositories call `auditoutbox.Enqueuer.Enqueue` on their own transaction with the pre-library key (`domain.AuditKey`) and `IDFromKey`, so old and new pods agree on every key.<br>- **Delivery:** `auditoutbox.Runner` on the app pool (the table has no row security), configured from the `AUDIT_*` environment by the library's `config.FromLookup`; `CheckEnqueueAccess` and the runner's access check fail startup; `Runner.Alive()` is in `/healthz`, never `/readyz`; the runner keeps delivering through the API drain and stops after it (`AUDIT_LOG_TIMEOUT` + 5 s, 10–15 s; `terminationGracePeriodSeconds` 50 → 55).<br>- **Classification** is the library's (§6.4 rev 1.2): 401/403 now wait as `not_admitted` instead of parking; `422 UNKNOWN_ENTRY_TYPE` waits as `skew` (CAT-5a's `config.plan.trial_profile.updated` until Audit Log ships the type).<br>- **Observability:** the library's `platform_audit_*` metrics, rules and dashboard; the legacy `iam_catalog_admin_audit_*` metrics and the two `IAMCatalogAdminAudit*` alerts are fed by the Runner's `Observer` for the compatibility period and removed in N+1.<br>- **Operations:** parked rows are handled with `catalog-admin-config audit-admin` (list, list-waiting, requeue, discard, resolve over the library's audited helpers).<br>- **Config:** `AUDIT_LOG_BASE_URL` is required outside dev.<br>§7.6.1's mechanics below describe v1.40's drainer and are superseded where this row differs. |
 | 1.57 | 2026-11-12 | **CD-51: `plan_trial_profiles` table and CAT-5a endpoint documented; `TrialProfileFullPlan` domain constant added (Commercial HLD §5.2).** The `plan_trial_profiles` table (migration `000003_plan_trial_profiles`, shipped Nov 2026) is now described in §4.2: 6 rows (3 plans × 2 stored profiles — `trial_specific` / `reduced_plan`), seeded with all-NULL limits (NULL = inherit the parent plan's value, not unlimited), editable via CAT-5a. §4.4 migration table updated from two entries to three. §5.3 endpoint catalogue adds CAT-5a (`PATCH /api/v1/operator/plans/:code/trial-profiles/:profile`). §5.4 adds the full CAT-5a spec, including the four-profile taxonomy (Commercial HLD §5.2): `trial_specific` and `reduced_plan` are stored here; `full_plan` has no rows (Entitlements reads the `plans` table directly); `custom` is entirely owned by Entitlements' `trial_entitlement_overrides` table. Code: `domain.TrialProfileFullPlan = "full_plan"` constant added to `plan.go`; `PlanService.PatchTrialProfile` returns `404 plan_not_found` for `full_plan` (no row exists to update). No DB change — `chk_trial_profile_name` still enforces `IN ('trial_specific', 'reduced_plan')`; `full_plan` is a domain-layer constant only. |
 | 1.56 | 2026-10-22 | **CAT-I2 for callers outside IAM — `planReaders` (Workflow open question I3).** The Workflow Definition Service reads the plan table (`workflow_template_limit`) as `iam-system`, but the v1.53 NetworkPolicy admits only the named IAM `internalCallers` (same namespace), so its calls were dropped. New Helm list `planReaders` (namespace, pod labels, ServiceAccount): each entry renders a NetworkPolicy ingress rule on the API port and, when the CD-19 AuthorizationPolicy is rendered, an Istio rule for `<trustDomain>/ns/<namespace>/sa/<serviceAccount>` limited to `GET /api/v1/internal/plans` — the same scoping as Entitlements, so a non-IAM caller presenting `iam-system` reaches only CAT-I2 at the mesh layer. Default entry: `workflow-definition-service` (pod label and ServiceAccount from its chart) in namespace `workflow-app` (platform namespace list in the AWS dev-environment HLD; Definition Service LLD §11.1). No code or API change; the response shape (`plans[]` with nullable `workflow_template_limit` ≥ 0, `record_versions`) and `PlanCatalogChanged` are unchanged. |
 | 1.55 | 2026-10-22 | **Revived the closed v1.53/v1.54 branch (PR #16, unmerged) onto v1.52's `main`.** Its rows were 1.45/1.46, numbers `main` had since used for different revisions, so they are renumbered 1.53/1.54 (only lines that branch introduced; its `v1.46` references now read `v1.54`). Reconciliation: (1) `platform-gincommon/v2` v2.1.0 and RFC 9457 are kept from v1.52 — v1.54's `NormalizeAuthErrors`/`bufferedWriter` and `HandleError` are superseded (gincommon renders `application/problem+json` itself); v1.54's request-deadline handling survives as `abortWithError`, which every handler now calls (deadline → gincommon's `503 REQUEST_TIMEOUT`, client disconnect → 499), and its new 400 detail is a `validationErrors[].field` entry on `VALIDATION_ERROR`. (2) `pkg/pgstate` (v1.45) is kept and now built on pgcommon v2's structured SQLSTATE helpers; `pgstate.IsUnavailable` adds 55P03 `lock_not_available` to the 503 classes in both `wrapConnErr` and `domainToProblem`. (3) The operator-route service-identity gate (v1.54) also refuses `commercial-system` (CD-19, v1.49), not only `iam-system`. (4) Metrics: v1.45's service-side `platform_dependency_request_seconds{dependency, result}` clashed with the registry/platform-events shape `{dependency, operation, outcome}` (platform-events' SNS/codec series were disabled by the duplicate registration); AL-5 calls are now recorded on the shared collector (`dependency="auditlog"`, `operation="write_entry"`, `outcome=success|failure|error`). v1.45's `iam_catalog_admin_event_publish_total` duplicated platform-events' `platform_messages_published_total{topic, event_type, outcome}` and is removed; `IAMCatalogAdminEventPublishErrors` and the dashboard panel use the library metric. (5) The 3 s detached, logged publish (v1.54) also covers `PlanCatalogChanged`, and CAT-5's `cat:plans` invalidation uses the delayed double delete. (6) `networkPolicy.internalCallers` adds `iam-delegation` (CAT-7 caller since DLG-CAT-GAP-001); `values-prod.yaml`'s `APP_ENV: production` (which gincommon v2 rejects at startup) is now `prod`; `terminationGracePeriodSeconds` 45 → 50 (5 s `SHUTDOWN_DELAY` + 30 s API + 10 s metrics drain no longer fit 45). (7) Runtime image stays on v1.52's `static-debian12` digest with the bookworm CA-bundle stage; `.trivyignore` keeps `DLA-4845-1` and v1.54's expiring `DLA-4792-1`. |
@@ -191,7 +192,7 @@ Terms specific to this service, plus the source-LLD terms most load-bearing for 
 - **TTL self-heal** — this document's (and the source LLD's) standing cache-correctness posture: a missed invalidation is bounded by the key's own TTL and corrects itself on next expiry, rather than requiring an active push to be correct (§6, CACHE-3).
 - **`record_version`** — the optimistic-locking column on both tables; a CAT-2/CAT-5 write must supply the current value or receive `409 optimistic_lock_conflict` (§5, §9.1, §17).
 - **`pending_audit_entries`** — the durable, same-transaction hand-off buffer between a CAT-1/CAT-2/CAT-5 commit and Audit Log's AL-5 ingest; rows are deleted on delivery, so it is not an audit store (§4.2, §7.6.1, CAT-D14).
-- **Platform-scope tenant sentinel** — the `tenant_id` Audit Log assigned to platform-owned (non-tenant) entries such as this service's; configured here as `AUDIT_PLATFORM_TENANT_ID`, stamped at delivery time (§7.6.1, §12).
+- **Platform-scope tenant sentinel** — the `tenant_id` Audit Log assigned to platform-owned (non-tenant) entries such as this service's; platform-audit's `audit.PlatformTenantID`, written at enqueue (§7.6.1; `AUDIT_PLATFORM_TENANT_ID` removed in v1.58).
 - **Document 1 / Document 2** — this project's own shorthand: Document 1 is `01-hld-delta-decomposition.md` (the ADR-0007 decomposition rationale and cross-service migration sequencing); Document 2 is this document.
 
 ---
@@ -211,7 +212,7 @@ The service owns and is the sole writer for:
 - Serving the previously-undocumented global, tenant-facing reads `GET /api/v1/departments` and `GET /api/v1/departments/:id` (ADR-0007 Action Item 1 — these existed in prose but had no catalogue ID; they receive one here: **CAT-6**, **CAT-7**).
 - Serving bulk internal reads so Core Org & Membership and the Group Mapping Service can populate their own local caches (`om:departments`, `om:plans`, `gm:departments`) without either of them holding a live DB connection to this service's database.
 - Enforcing every department/plan lifecycle rule that lived in O&M's LLD unchanged: system-department immutability, no hard delete (ever), retirement via `is_active=false` only, plan catalog PATCH-only (no create/delete of tiers).
-- Producing the audit record of every CAT-1/CAT-2/CAT-5 write and delivering it durably to the Audit Log Service's AL-5 direct-write ingest (v1.40, **CAT-D14**, §7.6.1): enqueued into `pending_audit_entries` in the write's own transaction, delivered by an in-pod background drainer. Audit Log, not this service, stores, retains and serves the entries.
+- Producing the audit record of every CAT-1/CAT-2/CAT-5 write and delivering it durably to the Audit Log Service's AL-5 direct-write ingest (v1.40, **CAT-D14**, §7.6.1): enqueued into `pending_audit_entries` in the write's own transaction, delivered by platform-audit's `auditoutbox.Runner` in the pod (v1.58). Audit Log, not this service, stores, retains and serves the entries.
 - Owning the per-tier audit-log query window (`plans.audit_query_window_days`, v1.41, **CAT-D15**), served to the Audit Log Service through CAT-I2.
 
 **What this service explicitly does *not* own** (see §2.2 and Document 1 §4.1): the per-tenant feature-flag override delta (`tenants.feature_flags`), which remains a column on Core's own `tenants` row, written by O-4, which stays in Core.
@@ -257,8 +258,9 @@ iam-catalog-admin/
 │       ├── main_test.go                   # TestValidatePostgresConfig_*, TestValidateRequiredEnv_*
 │       ├── main_codec_test.go             # buildEventCodec against a fake Glue endpoint, envOr, pingerFunc
 │       ├── main_metrics_test.go           # TestMain: production metrics identity + Register (§11.2)
-│       ├── audit_delivery.go              # startAuditDelivery / runAuditDelivery / runAuditBacklog — the in-pod
-│       │                                  #   AL-5 drainer goroutine; claim lease = batch × timeout + 30s (§7.6.1)
+│       ├── audit_delivery.go              # newAuditOutbox: platform-audit Enqueuer + Runner from the AUDIT_* env,
+│       │                                  #   legacy-metrics Observer, auditStopTimeoutFor (§7.6.1, v1.58)
+│       ├── auditadmin.go                  # `catalog-admin-config audit-admin`: parked-row operator tool
 │       ├── audit_delivery_test.go
 │       └── swagger_info.go                # swaggo @title/@version metadata
 ├── api/
@@ -284,7 +286,6 @@ iam-catalog-admin/
 │   │       ├── department_service.go      # CAT-1/2/3/6/7 + CAT-I1's listing half; cat:departments cache
 │   │       ├── plan_service.go            # CAT-4/5 + CAT-I2's listing half; cat:plans cache
 │   │       ├── cache_invalidation.go      # invalidateCatalogKey — delayed double delete of cat:* (§6.1)
-│   │       └── audit_delivery_service.go  # AuditDeliveryService: DrainOnce/DrainResult, Backlog (§7.6.1)
 │   └── adapter/
 │       ├── inbound/
 │       │   └── http/                      # Gin handlers, DTOs, router, middleware
@@ -411,8 +412,8 @@ flowchart LR
         METRICS["adapter/outbound/metrics<br/>iam_catalog_admin_* business metrics"]
         VK["adapter/outbound/valkey<br/>cache (go-redis/v9 directly)"]
         EVT["adapter/outbound/events<br/>SNSEventNotifier / NoopEventNotifier"]
-        DRAIN["cmd/.../audit_delivery.go<br/>AL-5 drainer goroutine"]
-        AUD["adapter/outbound/auditlog<br/>AL-5 client (net/http + otelhttp)"]
+        DRAIN["cmd/.../audit_delivery.go<br/>platform-audit Runner wiring"]
+        AUD["platform-audit<br/>auditoutbox.Runner + audit.Client (AL-5)"]
     end
 
     GIN["platform-gincommon"]
@@ -430,10 +431,10 @@ flowchart LR
     PG -->|RunInTx, IsUniqueViolation,<br/>IsCheckViolation, ConstraintName,<br/>IsConnectionException,<br/>IsInsufficientResources, IsPgError| PGC
     MAIN -->|"wires SNSEventNotifier<br/>when CATALOG_SNS_TOPIC_ARN set"| EVT
     EVT -->|"sns.Publish (DepartmentCatalogChanged)<br/>aws-sdk-go-v2/service/sns"| SNS
-    MAIN -->|"startAuditDelivery<br/>(drains only when AUDIT_LOG_BASE_URL set)"| DRAIN
-    DRAIN -->|"AuditDeliveryService.DrainOnce<br/>ClaimDue / Mark*"| PG
+    MAIN -->|"newAuditOutbox<br/>(delivers when AUDIT_LOG_BASE_URL set)"| DRAIN
+    PG -->|"Enqueuer.Enqueue<br/>(in the write's transaction)"| AUD
     DRAIN --> AUD
-    AUD -->|"WriteEntry (background only,<br/>never on a request path)"| AL
+    AUD -->|"POST AL-5 (background only,<br/>never on a request path)"| AL
 ```
 
 #### 3.3.1 `platform-gincommon` — HTTP middleware, logging, tracing
@@ -628,7 +629,7 @@ effective_features(tenant) = planDefaults(tenants.plan) ⊕ tenants.feature_flag
 |---|---|---|---|---|
 | `departments` | **Catalog Service** (was Core) | `GET /api/v1/departments[/:id]` (public); `GET /api/v1/internal/departments` (bulk, Core/Group Mapping cache population) | `POST /api/v1/operator/departments`, `PATCH .../:id`, hard-blocked `DELETE` (all `platform_operator`-only) | Core's FK on `tenant_departments`/dependents becomes an app-level check against a cached copy (§6); no external contract changes |
 | `plans` | **Catalog Service** (was Core) | `GET /api/v1/operator/plans[/:code]` (operator); `GET /api/v1/internal/plans` (bulk, Core cache population) | `PATCH /api/v1/operator/plans/:code` (PATCH-only, no create/delete — tier set is fixed to the ENUM) | Core's `fk_tenants_plan` becomes an app-level check (belt-and-suspenders on top of the still-local `tenant_plan` ENUM copy in Core's schema) |
-| `pending_audit_entries` | **Catalog Service** (transient; Audit Log is the system of record for the entries themselves) | The in-pod drainer only (`ClaimDue`, §7.6.1) | Enqueued by the CAT-1/CAT-2/CAT-5 repository write in the same transaction; deleted on delivery, or parked `failed` | n/a — new in v1.40 |
+| `pending_audit_entries` | **Catalog Service** (transient; Audit Log is the system of record for the entries themselves) | platform-audit's `auditoutbox.Runner` only (v1.58, §7.6.1) | Enqueued by the CAT-1/CAT-2/CAT-5 repository write in the same transaction; deleted on delivery, or parked `failed` | n/a — new in v1.40 |
 
 ### 4.8 Entity-relationship diagram
 
@@ -973,7 +974,9 @@ Every write (CAT-1, CAT-2, CAT-5) is, by the same convention the source LLD alre
 
 **This service does not build a local stand-in for that mechanism (CAT-D10, §16).** CAT-1/CAT-2/CAT-5 writes today produce no durable, queryable audit record beyond structured request logging (`gincommon.ObservabilityMiddlewares`) — the same posture O&M's own operator writes have, since O&M's LLD also never specifies a durable store for the "audit entry" it references. Once the Audit Log Service's direct-write contract is actually specified, this service should call it the same way — that is the intended fix, tracked as an open item (§16), not resolved by this document inventing a one-off table against a contract that doesn't yet exist. **Update (v1.40):** that contract now exists (Audit LLD AL-D1), and this service integrates against it. The shipped design is §7.6.1 (CAT-D14); CAT-Q7 is resolved.
 
-#### 7.6.1 Audit delivery to Audit Log AL-5 (CAT-D14, shipped v1.40)
+#### 7.6.1 Audit delivery to Audit Log AL-5 (CAT-D14, shipped v1.40; platform-audit since v1.58)
+
+> **v1.58:** delivery is platform-audit's outbox (`auditoutbox.Enqueuer` in the write's transaction, `auditoutbox.Runner` in the pod), not the hand-rolled drainer this section was written for. The guarantees below hold (same transaction, same keys, at-least-once, never on a request path). Where this section names the drainer's own parts — `AuditDeliveryService`, `ClaimDue`/`Mark*`, the AL-5 client, `AUDIT_PLATFORM_TENANT_ID`, its classification — read the v1.58 revision row: the library's Runner, its §6.4 classification (401/403 wait as `not_admitted`, skew waits), `audit.PlatformTenantID` at enqueue, and `catalog-admin-config audit-admin` for parked rows.
 
 Every CAT-1, CAT-2 and CAT-5 write now produces a durable audit entry in Audit Log, through its AL-5 direct-write ingest (`POST /api/v1/internal/audit-entries`, Audit LLD rev 0.13, AL-D1). This closes CAT-Q7.
 

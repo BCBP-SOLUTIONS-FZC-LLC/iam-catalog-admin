@@ -180,9 +180,10 @@ groups:
           runbook: "docs/observability/runbooks.md#iamcatalogadminauditentriesrejected"
           summary: Audit Log permanently rejected {{ $value }} iam-catalog-admin audit entries
           description: >-
-            pending_audit_entries holds rows AL-5 rejected with a non-retryable 4xx
-            (last_error has the response). These CAT-1/CAT-2/CAT-5/CAT-5a changes are not in
-            the audit trail. Fix the cause, then reset the rows to status='pending'.
+            pending_audit_entries holds rows parked as failed (AL-5 rejection, an invalid
+            entry, or the retry budget spent; last_outcome says which). These
+            CAT-1/CAT-2/CAT-5/CAT-5a changes are not in the audit trail. Fix the cause, then
+            requeue them with `catalog-admin-config audit-admin requeue` (runbook).
 
       - alert: IAMCatalogAdminAuditDeliveryStalled
         expr: |
@@ -195,10 +196,11 @@ groups:
           runbook: "docs/observability/runbooks.md#iamcatalogadminauditdeliverystalled"
           summary: iam-catalog-admin audit entries undelivered for 15 minutes
           description: >-
-            {{ $value }} audit entries have been waiting for over 15 minutes; the drainer
-            retries every few seconds, so Audit Log (AUDIT_LOG_BASE_URL) is unreachable,
-            or delivery is not configured (iam_catalog_admin_audit_delivery_enabled == 0)
-            or erroring. Nothing is lost: entries stay durable until delivered.
+            {{ $value }} audit entries have been waiting for over 15 minutes; the platform-audit
+            Runner retries with backoff, so Audit Log (AUDIT_LOG_BASE_URL) is unreachable,
+            this service is not admitted (401/403), Audit Log does not know the entry type
+            yet (422, skew), or delivery is not configured
+            (iam_catalog_admin_audit_delivery_enabled == 0). Nothing is lost: entries stay durable until delivered.
 
   - name: catalog_admin_event_publish
     rules:

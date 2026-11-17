@@ -35,6 +35,15 @@ import (
 //	          test/dbseed convention. Tests never open a raw pgxpool.
 func setupTestDB(t *testing.T) (*pgcommon.Pool, *dbseed.Pool) {
 	t.Helper()
+	dsn := startPostgres(t)
+	require.NoError(t, pgadapter.MigrateSchema(context.Background(), dsn, nil))
+	return openPools(t, dsn)
+}
+
+// startPostgres starts a throwaway Postgres container and returns its DSN,
+// with no schema applied.
+func startPostgres(t *testing.T) string {
+	t.Helper()
 	ctx := context.Background()
 
 	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
@@ -50,9 +59,13 @@ func setupTestDB(t *testing.T) (*pgcommon.Pool, *dbseed.Pool) {
 
 	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
+	return dsn
+}
 
-	require.NoError(t, pgadapter.RunMigrations(ctx, dsn, nil))
-
+// openPools returns the repository pool and the raw-SQL pool on dsn.
+func openPools(t *testing.T, dsn string) (*pgcommon.Pool, *dbseed.Pool) {
+	t.Helper()
+	ctx := context.Background()
 	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: dsn, MaxConns: 5})
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
@@ -84,7 +97,7 @@ func findDeptByCode(t *testing.T, ctx context.Context, repo *pgadapter.Departmen
 func TestDepartmentRepository_CreatePatchLifecycle(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	ctx := context.Background()
 
 	// Seed rows from the migration must already be present (D-4/OP-5).
@@ -128,7 +141,7 @@ func TestDepartmentRepository_CreatePatchLifecycle(t *testing.T) {
 func TestDepartmentRepository_SystemDepartmentCannotBeRetired(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	ctx := context.Background()
 
 	eng := findDeptByCode(t, ctx, repo, "ENGINEERING")
@@ -142,7 +155,7 @@ func TestDepartmentRepository_SystemDepartmentCannotBeRetired(t *testing.T) {
 func TestDepartmentRepository_DuplicateCodeConflict(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	ctx := context.Background()
 
 	_, err := repo.Insert(ctx, &domain.Department{Code: "ENGINEERING", Name: "Dup", IsActive: true})
@@ -155,7 +168,7 @@ func TestDepartmentRepository_DuplicateCodeConflict(t *testing.T) {
 func TestDepartmentRepository_FindByID_NotFound(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	_, err := repo.FindByID(context.Background(), uuid.New())
 	require.Error(t, err)
 	var de *domain.DomainError
@@ -166,7 +179,7 @@ func TestDepartmentRepository_FindByID_NotFound(t *testing.T) {
 func TestDepartmentRepository_Insert_NonUniqueCheckViolationPassesThrough(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	// departments_name_not_empty is a CHECK constraint, not the unique-code
 	// constraint the Insert path special-cases (SQLSTATE 23505) — this
 	// exercises Insert's scanErr fallthrough for any other constraint
@@ -180,7 +193,7 @@ func TestDepartmentRepository_Insert_NonUniqueCheckViolationPassesThrough(t *tes
 func TestDepartmentRepository_Update_NoFieldsDelegatesToFindByID(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	ctx := context.Background()
 
 	eng := findDeptByCode(t, ctx, repo, "ENGINEERING")
@@ -194,7 +207,7 @@ func TestDepartmentRepository_Update_NoFieldsDelegatesToFindByID(t *testing.T) {
 func TestDepartmentRepository_Update_CombinedNameAndIsActive(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	ctx := context.Background()
 
 	created, err := repo.Insert(ctx, &domain.Department{Code: "OPS", Name: "Ops", IsSystem: false, IsActive: true})
@@ -211,7 +224,7 @@ func TestDepartmentRepository_Update_CombinedNameAndIsActive(t *testing.T) {
 func TestDepartmentRepository_Update_UnknownIDIsNotFound(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 	newName := "Ghost"
 	_, err := repo.Update(context.Background(), uuid.New(), &newName, nil, 1)
 	require.Error(t, err)
@@ -223,7 +236,7 @@ func TestDepartmentRepository_Update_UnknownIDIsNotFound(t *testing.T) {
 func TestPlanRepository_Update_NilPatchRejected(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	_, err := repo.Update(context.Background(), domain.PlanStarter, nil)
 	require.Error(t, err)
 	var de *domain.DomainError
@@ -234,7 +247,7 @@ func TestPlanRepository_Update_NilPatchRejected(t *testing.T) {
 func TestPlanRepository_Update_EmptyPatchRejected(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	_, err := repo.Update(context.Background(), domain.PlanStarter, &domain.PlanPatch{RecordVersion: 1})
 	require.Error(t, err)
 	var de *domain.DomainError
@@ -245,7 +258,7 @@ func TestPlanRepository_Update_EmptyPatchRejected(t *testing.T) {
 func TestPlanRepository_Update_FeatureSetMarshalError(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	_, err := repo.Update(context.Background(), domain.PlanStarter, &domain.PlanPatch{
 		RecordVersion: 1,
 		FeatureSet:    map[string]any{"bad": make(chan int)},
@@ -258,7 +271,7 @@ func TestPlanRepository_Update_FeatureSetMarshalError(t *testing.T) {
 func TestPlanRepository_Update_AllFieldsAtOnce(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	before, err := repo.FindByCode(ctx, domain.PlanPro)
@@ -295,7 +308,7 @@ func TestPlanRepository_Update_AllFieldsAtOnce(t *testing.T) {
 func TestPlanRepository_ScanPlan_MalformedFeatureSetJSON(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	// feature_set has no CHECK restricting it to a JSON object — corrupt it
@@ -318,7 +331,7 @@ func TestPlanRepository_ScanPlan_MalformedFeatureSetJSON(t *testing.T) {
 func TestPlanRepository_FindByCode_NotFoundAfterRowRemoved(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	// plan_trial_profiles has a FK on plans(code) so profiles must be removed
@@ -338,7 +351,7 @@ func TestPlanRepository_FindByCode_NotFoundAfterRowRemoved(t *testing.T) {
 func TestPlanRepository_Update_NotFoundAfterRowRemoved(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	_, err := rawPool.Exec(ctx, `DELETE FROM plan_trial_profiles WHERE plan_code = 'starter'`)
@@ -357,7 +370,7 @@ func TestPlanRepository_Update_NotFoundAfterRowRemoved(t *testing.T) {
 func TestPlanRepository_SeededTiersAndPatch(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	all, err := repo.List(ctx)
@@ -389,7 +402,7 @@ func TestPlanRepository_SeededTiersAndPatch(t *testing.T) {
 func TestPlanRepository_TouchRowBumpsVersionAndTimestamp(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 	ctx := context.Background()
 
 	before, err := repo.FindByCode(ctx, domain.PlanPro)

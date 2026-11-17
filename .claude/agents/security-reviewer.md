@@ -11,7 +11,7 @@ Review the provided diff or files for the following threat classes:
 
 2. **Privilege escalation** — paths where `iam-system` or `commercial-system` service identities could reach operator-only write endpoints (CAT-1/CAT-2/CAT-5). Both operator gates must explicitly reject these service roles.
 
-3. **Audit integrity** — writes to `departments` or `plans` that do not call `enqueueAuditFromTx` inside the same `pgcommon.RunInTx` transaction. An audit entry omission is a compliance violation (LLD §7.6.1).
+3. **Audit integrity** — writes to `departments` or `plans` that do not call `enqueueAudit` (`postgres/audit_outbox.go`, platform-audit's `auditoutbox.Enqueuer`) inside the same `pgcommon.RunInTx` transaction. An audit entry omission is a compliance violation (LLD §7.6.1).
 
 4. **Input injection** — unsanitized strings reaching SQL (beyond pgx parameterized queries), HTTP response headers, or log sinks. Pay attention to `code` and `name` fields flowing through `ValidateDepartmentCode`/`NormalizeDisplayName`.
 
