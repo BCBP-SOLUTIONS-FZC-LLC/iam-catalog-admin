@@ -132,21 +132,10 @@ compatibility period (never deployed), like the platform libraries' own legacy n
   `platform_http_request_duration_seconds`, `platform_build_info{version}`, ...) — shared shape
   across the whole platform, `{domain, service, environment}` labelled, distinct from (and
   in addition to) the `iam_catalog_admin_*` metrics above.
-- `iam_catalog_admin_audit_delivery_total{outcome}` — AL-5 delivery attempts: `success`
-  (delivered), `failure` (rejected or invalid, row parked `failed`), `error` (retry, `skew`,
-  `not_admitted` — the row waits) — the registry's fixed `outcome` vocabulary. Fed from
-  `platform-audit`'s Runner through its `Observer` (`legacyAuditMetrics` in
-  `cmd/catalog-admin-config/audit_delivery.go`) for the library's compatibility period.
-- `iam_catalog_admin_pending_audit_entries{status}` — gauge of `pending_audit_entries` rows by
-  `status` (`pending`/`failed`), set from the Runner's backlog sample — also when delivery is
-  disabled, so a forgotten `AUDIT_LOG_BASE_URL` still shows a growing backlog. Every replica
-  reports the same count, so alerts use `max()`, not `sum()`.
-- `iam_catalog_admin_audit_delivery_enabled` — gauge, `1` when `AUDIT_LOG_BASE_URL` is set (the
-  Runner has a client), `0` when entries only accumulate.
 - `platform_audit_*` — platform-audit's own metrics (`audit.InitMetrics`, same identity and
   registerer): deliveries by outcome, pending entries and oldest pending age, invalid entries
-  skipped at enqueue, runner up/last tick, delivery enabled. New monitoring uses these; the three
-  `iam_catalog_admin_audit_*` metrics above go when the compatibility period ends.
+  skipped at enqueue, runner up/last tick, delivery enabled. They are the only audit-delivery
+  metrics; the service's own `iam_catalog_admin_audit_*` were retired in release N+1.
 - `platform_db_*` pool/query/retry instruments from `pgmetrics.InitWithIdentity` (called before
   `pgcommon.NewPool`, so the pool gauges `platform_db_pool_connections{state}` /
   `platform_db_pool_max_connections` are registered), and platform-events' `platform_*` metrics
@@ -212,16 +201,14 @@ inventory (`make metrics-inventory`) and the renamed metric names.
 | Generic 5%/20% error rate on all routes | warning/critical | `IAMCatalogAdminHighErrorRate` / `CriticalErrorRate` |
 | p99 latency over 250 ms / 1 s on all routes | warning/critical | `IAMCatalogAdminHighLatency` / `CriticalLatency` |
 | Fewer than 2 pods reporting `up` for 5 min | warning | `IAMCatalogAdminReplicasMissing` |
-| Any `pending_audit_entries` row parked `failed` for 5 min (a CAT-1/2/5 change missing from the audit trail) | warning (SEV-3) | `IAMCatalogAdminAuditEntriesRejected` |
-| `pending_audit_entries` rows still pending for 15 min (Audit Log unreachable, or delivery not configured — `iam_catalog_admin_audit_delivery_enabled == 0`; nothing lost) | warning (SEV-3) | `IAMCatalogAdminAuditDeliveryStalled` |
 | platform-audit's own rules over `platform_audit_*` (SLO burn-rate included), vendored as `deploy/helm/files/platform-audit.rules.yml`, rendered by `templates/prometheusrule-platform-audit.yaml` (raw twin `deploy/monitoring/platform-audit-rules.yml`) | per the library | the library's alert names |
 | `platform_messages_published_total{outcome="error"}` (platform-events) rate > 0 sustained for 10 min (SNS publish failures; cache consumers self-heal on TTL) | warning (SEV-3) | `IAMCatalogAdminEventPublishErrors` |
 
 `IAMCatalogAdminDown` uses scrape-absence, not a literal `/readyz` HTTP check — the same proxy
 every sibling service in this platform uses (no blackbox-exporter probe anywhere in this stack). A
 pod failing readiness is removed from Service endpoints and, if sustained, stops being scraped as
-`up`, which this catches. The two `IAMCatalogAdminAudit*` alerts stay for platform-audit's
-compatibility period alongside the library's rules. A parked (`failed`) audit row is replayed with
+`up`, which this catches. Audit delivery is alarmed only by platform-audit's rules (the
+legacy `IAMCatalogAdminAudit*` alerts were retired in release N+1). A parked (`failed`) audit row is replayed with
 `catalog-admin-config audit-admin requeue` once the cause is fixed (or closed with `discard`/`resolve`) — its
 idempotency key is unchanged, so Audit Log deduplicates any replay. **Deliberately no `prometheus-adapter` custom-metrics HPA rule** — this
 service scales on CPU/memory only (`deploy/helm/templates/hpa.yaml`); at MVP scale, request-rate

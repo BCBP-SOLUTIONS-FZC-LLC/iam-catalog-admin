@@ -47,23 +47,27 @@ func runMigrationsFrom(ctx context.Context, fsys fs.FS, subPath string, dsn stri
 	return (&pgmigrate.Runner{FS: sub, DSN: dsn, Logger: logger}).Up(ctx)
 }
 
-// AdoptAuditOutbox converts the as-built pending_audit_entries table (created
-// by 000002_pending_audit_entries) to platform-audit's outbox shape and
-// applies the library's own migrations (platform-audit iam-adopters §5.2,
-// release N, the expand). AdoptAsBuilt must come first: ApplySchema refuses
-// an as-built table it has not expanded (auditoutbox.ErrAsBuiltNotAdopted).
-// Both are idempotent, so every startup calls them; on a fresh database the
-// conversion runs on the empty table 000002 just created.
+// AdoptAuditOutbox brings pending_audit_entries to platform-audit's outbox
+// shape and applies the library's own migrations (platform-audit iam-adopters
+// §5.2, LLD §19.3). Release N+1, the contract:
+//
+//  1. AdoptAsBuilt converts the as-built table 000002_pending_audit_entries
+//     creates. Still required: a fresh database (CI, dev, a new environment)
+//     gets the as-built shape from 000002, and ApplySchema refuses it
+//     (auditoutbox.ErrAsBuiltNotAdopted). On a converted table it is a no-op.
+//  2. FinishAdoption drops release N's compatibility trigger: no pod running
+//     the pre-library drainer remains once release N has run in production
+//     without rollback. Idempotent. To roll back to pre-library code after
+//     this, run auditoutbox.ReinstallCompat first.
+//  3. ApplySchema applies the library's migrations, which no longer hold at
+//     version 1.
+//
+// Every step is idempotent, so every startup calls them; each takes a brief
+// ACCESS EXCLUSIVE lock on the table (bounded by lock_timeout).
 //
 // dsn must be the migrator role, which owns the table
 // (auditoutbox.ErrNotTableOwner otherwise). The table has no row security,
-// so BYPASSRLS is not needed. The compatibility trigger AdoptAsBuilt
-// installs keeps an older pod's inserts (no tenant_id or idempotency_key)
-// and parking valid during a rollout or rollback; ApplySchema holds at
-// version 1 while it exists. Release N+1 runs auditoutbox.FinishAdoption to
-// drop it, and drops the AdoptAsBuilt call too: once adopted it changes
-// nothing, but still takes a brief ACCESS EXCLUSIVE lock on the table
-// (bounded by lock_timeout) on every run.
+// so BYPASSRLS is not needed.
 func AdoptAuditOutbox(ctx context.Context, dsn string, logger domain.Logger) error {
 	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: dsn, MaxConns: 1, PoolName: "platform_audit_adopt"})
 	if err != nil {
@@ -72,6 +76,9 @@ func AdoptAuditOutbox(ctx context.Context, dsn string, logger domain.Logger) err
 	defer pool.Close()
 	if err := auditoutbox.AdoptAsBuilt(ctx, pool, auditoutbox.AsBuiltCatalogAdmin, auditoutbox.AdoptOptions{}); err != nil {
 		return fmt.Errorf("adopt as-built pending_audit_entries: %w", err)
+	}
+	if err := auditoutbox.FinishAdoption(ctx, pool); err != nil {
+		return fmt.Errorf("finish adoption of pending_audit_entries: %w", err)
 	}
 	return auditoutbox.ApplySchema(ctx, &pgmigrate.Runner{DSN: dsn, Logger: logger})
 }

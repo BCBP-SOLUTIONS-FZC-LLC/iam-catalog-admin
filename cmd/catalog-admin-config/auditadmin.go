@@ -38,8 +38,9 @@ Commands:
 
 Connects with DATABASE_URL (the app role: pending_audit_entries has no row
 security here, and the runner uses the same pool), in PgBouncer mode when
-PG_BOUNCER_MODE=true. While the as-built compatibility trigger exists (release N, before
-FinishAdoption), discard/resolve -waiting is refused (ErrAdoptionPending).
+PG_BOUNCER_MODE=true. If the as-built compatibility trigger exists (a database
+rolled back with ReinstallCompat), discard/resolve -waiting is refused
+(ErrAdoptionPending) until the next migrate run drops it.
 
 requeue/discard/resolve need -operator (your user UUID) and -reason
 (1..512 bytes, no personal data: the entry it writes is never redacted),

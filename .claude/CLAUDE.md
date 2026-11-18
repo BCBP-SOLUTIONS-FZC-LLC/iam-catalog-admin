@@ -37,8 +37,9 @@ Audit Log's `POST /api/v1/internal/audit-entries` — the service's one outbound
 request path. Key = `domain.AuditKey` = `uuidv5(table:id:record_version:updated_at)`, sent verbatim
 with `IDFromKey` (row id == key, as before the library); `tenant_id` = `audit.PlatformTenantID`,
 written at enqueue. **Release N (expand):** `MigrateSchema` runs `AdoptAsBuilt` + `ApplySchema`
-at startup, leaving a compatibility trigger for old pods; release N+1 must run
-`auditoutbox.FinishAdoption` and drop the `AdoptAsBuilt` call. With `AUDIT_LOG_BASE_URL` unset,
+at startup, leaving a compatibility trigger for old pods; release N+1 adds
+`auditoutbox.FinishAdoption` after `AdoptAsBuilt` (which stays: a fresh database gets the
+as-built table from `000002`). With `AUDIT_LOG_BASE_URL` unset,
 delivery is off and entries accumulate durably. `pending_audit_entries` is a delivery buffer,
 **not** an audit store. All four entry types, including CAT-5a's `config.plan.trial_profile.updated`,
 are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).
@@ -169,7 +170,7 @@ iam-catalog-admin/
 │   ├── requestctx/context.go          # RequestContext; HasRole, IsOperator, IsSystem
 │   └── pgstate/pgstate.go             # IsOperatorOrSystemError — SQLSTATE class 57/58 helper
 ├── docs/swagger/  docs/observability/  docs/architecture/
-│   └── docs/lld/iam-lld-catalog-admin-config-service.md  # authoritative LLD (v1.59)
+│   └── docs/lld/iam-lld-catalog-admin-config-service.md  # authoritative LLD (v1.60)
 ├── api/asyncapi.yaml  api/embed.go
 ├── scripts/  deploy/helm/  deploy/messaging/  deploy/monitoring/
 ├── test/unit/  test/postgres/  test/integration/  test/e2e/  test/e2ebinary/
@@ -231,8 +232,8 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
   `shutdownTracing` → `gincommon.Shutdown`. `CATALOG_TTL_SECONDS` parse failure logs a warning and
   falls back to 60 s (not silently zero). `validateRequiredEnv` runs `loadAuditConfig` early, so a
   malformed `AUDIT_*` value (or `AUDIT_SOURCE_SERVICE` ≠ `iam-catalog-admin`) fails startup.
-  `/healthz` includes `Runner.Alive()` (never `/readyz`). Legacy `iam_catalog_admin_audit_*`
-  metrics are fed from the Runner's `Observer` (`legacyAuditMetrics`) for the compatibility period.
+  `/healthz` includes `Runner.Alive()` (never `/readyz`). Audit delivery is observed only through
+  platform-audit's `platform_audit_*` (the legacy `iam_catalog_admin_audit_*` were retired in release N+1).
 
 - **`internal/adapter/inbound/http/router.go`**: Both `main.go` and `test/e2e` call the same
   `NewRouter` — route drift between prod and tests is structurally impossible. `RedirectTrailingSlash`
@@ -278,7 +279,7 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
   named `internalCallers`. Roles are trusted gateway headers, so a namespace-wide rule would let any
   pod act as `platform_operator`. New in-cluster callers must be explicitly added here.
 
-- **`docs/lld/iam-lld-catalog-admin-config-service.md`** (v1.59): Authoritative LLD. Read before
+- **`docs/lld/iam-lld-catalog-admin-config-service.md`** (v1.60): Authoritative LLD. Read before
   any contract-level change — carries decision register CAT-D1–CAT-D15 (§16) and error taxonomy
   (§17) that must stay in sync with the code.
 
