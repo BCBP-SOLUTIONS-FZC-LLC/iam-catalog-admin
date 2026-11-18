@@ -194,7 +194,7 @@ on the pending rows: `retry` = Audit Log unreachable or erroring
 `networkPolicy.auditLogEgress`); `not_admitted` = `401`/`403`, usually a mesh-principal mismatch
 (the Helm `serviceAccount.name` must be `iam-catalog-admin`); `skew` = Audit Log doesn't know the
 entry type yet (expected for deploy-ahead `config.plan.trial_profile.updated`). If the pod panics at
-startup on an `AUDIT_*` value, it is `platform-audit`'s `config.FromEnv` validation
+startup on an `AUDIT_*` value, it is `platform-audit`'s `config.FromLookup` validation
 (`AUDIT_SOURCE_SERVICE` must be `iam-catalog-admin`; `AUDIT_DELIVERY_INTERVAL` 1s–1m,
 `AUDIT_LOG_TIMEOUT` 1s–25s). For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
 `status = 'failed'` rows, fix the cause, then requeue them with `catalog-admin-config audit-admin requeue` (or
@@ -267,6 +267,6 @@ See [api-and-events.md](api-and-events.md) for the full response shape.
 
 ---
 
-**LLD version:** v1.55 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
+**LLD version:** v1.59 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
 history table before assuming any section number or claim above is still current; this service's
 own history shows the LLD gets corrected via dedicated audit passes fairly often.

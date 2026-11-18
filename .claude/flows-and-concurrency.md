@@ -97,7 +97,7 @@ ever bypassed.
 Not a request flow — nothing on the request path waits on it, so a down or slow Audit Log never
 fails or slows a write.
 
-Delivery is `platform-audit` v0.1.0's `auditoutbox.Runner` (outbox mode, iam-adopters §5.2).
+Delivery is `platform-audit` v0.1.1's `auditoutbox.Runner` (outbox mode, iam-adopters §5.2).
 
 1. `newAuditOutbox` (`cmd/catalog-admin-config/audit_delivery.go`) resolves the `AUDIT_*` config
    (`config.FromLookup`; `AUDIT_SOURCE_SERVICE` defaults to and must equal `iam-catalog-admin`),
@@ -126,7 +126,7 @@ Delivery is `platform-audit` v0.1.0's `auditoutbox.Runner` (outbox mode, iam-ado
    `iam_catalog_admin_pending_audit_entries{status}` for the compatibility period, alongside the
    library's own `platform_audit_*` metrics.
 5. `/healthz` checks `runner.Alive()` (a stalled loop, never an Audit Log outage; not in `/readyz`).
-   At shutdown `runner.Stop` (10 s) runs in parallel with the metrics server's shutdown; a cut-off
+   At shutdown `runner.Stop` (10–15 s) runs in parallel with the metrics server's shutdown; a cut-off
    delivery is retried later under the same key.
 
 ## CAT-6/CAT-7 — Public department reads

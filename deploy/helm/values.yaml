@@ -119,10 +119,11 @@ env:
   GLUE_REGISTRY_NAME: ""
   # CAT-1/CAT-2/CAT-5 audit delivery to Audit Log's AL-5 ingest (LLD §7.6.1,
   # CAT-D14) through platform-audit's outbox; every AUDIT_* value is
-  # validated by its config.FromEnv at startup. Audit Log's mesh address
-  # (Audit LLD §12/§18.2, AL-Q17, rev 0.17). Set "" to turn delivery off:
-  # entries then accumulate durably in pending_audit_entries and are
-  # delivered once it is set again. Entries carry Audit Log's platform
+  # validated by its config.FromLookup at startup. Audit Log's mesh address
+  # (Audit LLD §12/§18.2, AL-Q17, rev 0.17). Required outside dev:
+  # validateRequiredEnv fails startup if it is empty. Only a dev/local/test
+  # environment may set "" to turn delivery off; entries then accumulate
+  # durably in pending_audit_entries and are delivered once it is set again. Entries carry Audit Log's platform
   # tenant (…00b1), written at enqueue.
   AUDIT_LOG_BASE_URL: "http://iam-audit-log.iam.svc.cluster.local:8080"
   # source_service on every entry; must be iam-catalog-admin.

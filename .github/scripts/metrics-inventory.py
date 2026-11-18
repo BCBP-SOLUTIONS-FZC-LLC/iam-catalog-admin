@@ -5,7 +5,7 @@ emits, from two sources of truth.
   * The Platform Observability Registry shipped with the pinned
     platform-gincommon (internal/obsregistry/registry.json): every Tier 1
     metric owned by a platform library this service links (platform-gincommon
-    HTTP server, platform-events, platform-pgcommon), and the Tier 2 iam_*
+    HTTP server, platform-events, platform-pgcommon, platform-audit), and the Tier 2 iam_*
     entries.
   * A real /metrics scrape (TestStandard_ProductionRegistrationOrder, which
     records one sample on every collector this service owns): every Tier 3
@@ -25,7 +25,7 @@ import json
 import re
 import sys
 
-LIBRARIES = ("platform-gincommon", "platform-events", "platform-pgcommon")
+LIBRARIES = ("platform-gincommon", "platform-events", "platform-pgcommon", "platform-audit")
 # Series-level labels that are not part of a metric's own label set.
 IGNORED_LABELS = {"domain", "service", "environment", "le", "quantile"}
 SERVICE = "iam-catalog-admin"

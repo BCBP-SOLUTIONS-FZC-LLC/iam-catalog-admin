@@ -8,7 +8,7 @@ RLS-protected, or participated in Core's I-8 hot-path SQL join.
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`
 **Module:** Go 1.26.11 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
-**Design:** Refines ADR-0007's decomposition rationale; LLD **v1.55** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
+**Design:** Refines ADR-0007's decomposition rationale; LLD **v1.59** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
 
 ---
 
@@ -172,14 +172,14 @@ iam-catalog-admin/
 │       ├── inbound/
 │       │   └── http/                  # Gin handlers (CAT-*), DTOs, middleware, router.go, Swagger UI
 │       └── outbound/
-│           ├── postgres/              # Repository impls (+ in-transaction audit enqueue via platform-audit, audit_outbox.go) + migrations 000001_init_schema (full schema + all plan columns + corrected seed values), 000002_pending_audit_entries
+│           ├── postgres/              # Repository impls (+ in-transaction audit enqueue via platform-audit, audit_outbox.go) + migrations 000001_init_schema (full schema + all plan columns + corrected seed values), 000002_pending_audit_entries, 000003_plan_trial_profiles
 │           ├── valkey/                # Cache adapter (go-redis/v9) — advisory only
 │           ├── events/                # SNSEventNotifier (two publishers: dept + plan) / NoopEventNotifier, GlueCodec + ValidatingCodec, embedded schemas (department_catalog_changed.json, plan_catalog_changed.json)
 │           └── metrics/               # iam_catalog_admin_* metrics, built with gincommon's Tier 3 constructors
 ├── pkg/requestctx/                    # Typed RequestContext{UserID, TenantID, Roles}
 ├── pkg/pgstate/                       # SQLSTATE class helpers shared by the HTTP and postgres adapters
 ├── docs/
-│   ├── lld/                           # LLD v1.55 — §16 Decision Register + open-question register, §17 error taxonomy
+│   ├── lld/                           # LLD v1.59 — §16 Decision Register + open-question register, §17 error taxonomy
 │   ├── observability/                 # Observability Standard: identity/tiers/CI, generated metric inventory, renamed metrics, alert runbooks
 │   ├── architecture/                  # Mermaid diagrams inlined in ARCHITECTURE.md
 │   └── swagger/                       # Generated REST contract (make swag) — not hand-authored
@@ -228,12 +228,12 @@ cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two publi
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon/v2` | v2.1.0 | HTTP middleware (incl. the 30 s request timeout), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), metrics (`MetricsHandler`, Tier 3 constructors, `NewSharedHistogramVec`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), the observability registry and `metricslint` |
+| `platform-gincommon/v2` | v2.6.0 | HTTP middleware (incl. the 30 s request timeout), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), metrics (`MetricsHandler`, Tier 3 constructors, `NewSharedHistogramVec`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), the observability registry and `metricslint` |
 | `platform-pgcommon/v2` | v2.0.2 | pgx/v5 pool, migrations, statement/lock timeouts (`SET LOCAL` per transaction), structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsQueryCanceled`/`IsSystemError`/`IsLockNotAvailable`/`SQLState`), `platform_db_*` metrics — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
-| `platform-events/v2` | v2.2.1 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently. Owns `platform_messages_published_total` and `platform_dependency_request_seconds` |
-| `platform-audit` | v0.1.0 | AL-5 audit delivery in outbox mode: `auditoutbox.Enqueuer` (in-transaction enqueue), `auditoutbox.Runner` (leased claim, retry/backoff, parking), the `pending_audit_entries` schema adoption, `AUDIT_*` config (`config.FromEnv`), `platform_audit_*` metrics and the `audittypecheck` lint |
+| `platform-events/v2` | v2.3.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently. Owns `platform_messages_published_total` and `platform_dependency_request_seconds` |
+| `platform-audit` | v0.1.1 | AL-5 audit delivery in outbox mode: `auditoutbox.Enqueuer` (in-transaction enqueue), `auditoutbox.Runner` (leased claim, retry/backoff, parking), the `pending_audit_entries` schema adoption, `AUDIT_*` config (`config.FromLookup`), `platform_audit_*` metrics and the `audittypecheck` lint |
 
-**Direct dependency: `platform-events/v2` v2.2.1** — SNS publishing goes through
+**Direct dependency: `platform-events/v2` v2.3.0** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher`). There's no transactional outbox and no SQS
 consumer. The payload is **Glue-framed like every IAM event**: `events.WithCodec(ValidatingCodec(GlueCodec))`
 validates it against the embedded schema and prepends the Glue header, with the version resolved
@@ -441,7 +441,9 @@ cross-service-test; outbound SNS publishing is unit-tested via `mock.Publisher`,
 - **`test/e2ebinary/`** (tag `e2ebinary`) — the real compiled binary (`make build`) over HTTP against the docker-compose stack (Postgres, Valkey, floci SNS/SQS/Glue) and a fake Audit Log, `-tags=e2ebinary` — the one tier that runs `main()`: readiness, metrics port and identity, a department write end to end (Glue-framed event on `catalog-orgm-q`, audit entry delivered), the `iam-system` refusal, startup failure on missing env, graceful shutdown. Not in `test-ci`'s coverage; CI runs it as the parallel `e2e-binary` job (iam-authz-enrichment's pattern). Run locally with `make build &&
   make docker-up && make test-e2e-binary`.
 
-Every test in `test/postgres`/`test/e2e` calls `t.Parallel()` — each spins up its own fully
+Every test in `test/postgres`/`test/e2e` calls `t.Parallel()` (except the three platform-audit Runner
+tests, `TestAudit_DeliveryEndToEnd`/`TestAudit_AsBuiltAdoption`/`TestAudit_AdminTool`: one Runner per
+process) — each spins up its own fully
 isolated Postgres container (e2e also gets its own `miniredis` + `httptest.Server`), so they run
 concurrently rather than paying the ~1s container-boot cost one test at a time. `test/postgres`
 runs in ~8s and `test/e2e` in ~50s on a 10-CPU machine (down from ~31s/~220s before
@@ -501,9 +503,9 @@ The service will not start without the variables marked **required**
 | `LOG_LEVEL`/`LOG_SAMPLING` | `info`/`false` | `debug` in dev/local, else `info`/`false` | platform-gincommon logger |
 | `DOCS_ENABLED` | `true` | `false` | Toggles the Swagger UI at `/swagger/*any` (`make swag` regenerates `docs/swagger/` from handler annotations). Active by default outside `production`; in `production` it takes `DOCS_ENABLED=true` and is bearer-token-gated by `DOCS_AUTH_TOKEN` (a warning is logged if enabled there without one) |
 | `DOCS_AUTH_TOKEN` | `s3cr3t` | — | Bearer token required to reach `/swagger/*any` when `DOCS_ENABLED=true` in `production` |
-| `AUDIT_LOG_BASE_URL` | `http://localhost:8088` | `http://iam-audit-log.iam.svc.cluster.local:8080` (Helm) | Audit Log's internal API base URL (LLD §7.6.1). Unset = audit delivery off; CAT-1/2/5 entries accumulate durably in `pending_audit_entries` until it is set |
+| `AUDIT_LOG_BASE_URL` | `http://localhost:8088` | `http://iam-audit-log.iam.svc.cluster.local:8080` (Helm) | **Required outside dev** (`validateRequiredEnv`). Audit Log's internal API base URL (LLD §7.6.1). Unset (dev/local/test only) = audit delivery off; CAT-1/2/5 entries accumulate durably in `pending_audit_entries` until it is set |
 | `AUDIT_SOURCE_SERVICE` | `iam-catalog-admin` | `iam-catalog-admin` | `source_service` on every entry; must equal `iam-catalog-admin` or startup fails. Entries carry Audit Log's platform tenant (`…00b1`), written at enqueue — there is no tenant variable |
-| `AUDIT_DELIVERY_INTERVAL`/`AUDIT_DELIVERY_BATCH_SIZE`/`AUDIT_LOG_TIMEOUT` | `5s`/`50`/`5s` | `5s`/`50`/`5s` | Runner tick (1s–1m), rows claimed per tick, per-request AL-5 timeout (1s–25s). Other `AUDIT_*` knobs (`AUDIT_DELIVERY_CLAIM_LEASE`, default max(1m, timeout + 35s); `AUDIT_DELIVERY_BACKOFF_MAX`, 5m; `AUDIT_DELIVERY_MAX_ATTEMPTS`, 50) are platform-audit's. Every value is validated by `config.FromEnv`: a malformed one fails startup |
+| `AUDIT_DELIVERY_INTERVAL`/`AUDIT_DELIVERY_BATCH_SIZE`/`AUDIT_LOG_TIMEOUT` | `5s`/`50`/`5s` | `5s`/`50`/`5s` | Runner tick (1s–1m), rows claimed per tick, per-request AL-5 timeout (1s–25s). Other `AUDIT_*` knobs (`AUDIT_DELIVERY_CLAIM_LEASE`, default max(1m, timeout + 35s); `AUDIT_DELIVERY_BACKOFF_MAX`, 5m; `AUDIT_DELIVERY_MAX_ATTEMPTS`, 50) are platform-audit's. Every value is validated by `config.FromLookup`: a malformed one fails startup |
 | `CATALOG_SNS_TOPIC_ARN` | `arn:aws:sns:...:iam-catalog-events` | — | Enables `SNSEventNotifier` (`DepartmentCatalogChanged`); unset = `NoopEventNotifier`. Needs `AWS_REGION` (+ `AWS_ENDPOINT_URL` for Floci) |
 | `GLUE_REGISTRY_NAME` | `iam-catalog-events` | — | Glue-frames the event; **required with** `CATALOG_SNS_TOPIC_ARN` outside dev |
 
@@ -625,7 +627,7 @@ crashed pod fails fast with a diagnosable log line.
 
 ### platform-audit go-live and rollback (per environment)
 
-Audit entries (CAT-1, CAT-2, CAT-5, CAT-5a) are delivered by platform-audit's outbox Runner (platform-audit `docs/guides/iam-adopters.md` §5.2, §6). This release is release N of the as-built conversion (LLD §19.3).
+Audit entries (CAT-1, CAT-2, CAT-5, CAT-5a) are delivered by platform-audit's outbox Runner (platform-audit `docs/guides/iam-adopters.md` §5.2, §6). This release is release N of the as-built conversion (platform-audit LLD §19.3).
 
 Before go-live:
 - [ ] **Audit Log admits this service:** `cluster.local/ns/iam/sa/iam-catalog-admin` and the `iam-catalog-admin` pod label are in iam-audit-log's chart values; verify they are deployed here.
@@ -787,7 +789,7 @@ the same tier the equivalent existing test lives in (see **Testing** above) befo
 | [`VERSIONING.md`](VERSIONING.md) | SemVer scope, release process, compatibility matrix |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |
 | [`docs/observability/`](docs/observability/README.md) | Observability Standard implementation: identity, metric tiers, generated metric inventory, renamed metrics, alert runbooks |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.55 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.59 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
 
 ---
 

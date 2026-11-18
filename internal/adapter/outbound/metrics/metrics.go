@@ -81,13 +81,14 @@ var (
 	// AuditOutcomeRejected (failure) and AuditOutcomeRetry (error).
 	AuditDeliveryTotal *prometheus.CounterVec
 	// AuditEntries is the pending_audit_entries row count by status
-	// (pending|failed), refreshed by the drainer every tick. A growing
+	// (pending|failed), set from platform-audit's Runner Backlog sample
+	// (legacyAuditMetrics in cmd). A growing
 	// pending count means Audit Log is unreachable; any failed row means
 	// AL-5 permanently rejected an entry (AUDIT-CALLER-1's producer-side
 	// alarm, deploy/monitoring/app-alerts.yml).
 	AuditEntries *prometheus.GaugeVec
 	// AuditDeliveryEnabled is 1 when AUDIT_LOG_BASE_URL is set and the
-	// drainer is running, 0 when delivery is off (entries accumulate).
+	// Runner has a client, 0 when delivery is off (entries accumulate).
 	// AuditEntries is reported either way, so a forgotten URL in production
 	// still shows up as a growing pending count.
 	AuditDeliveryEnabled prometheus.Gauge

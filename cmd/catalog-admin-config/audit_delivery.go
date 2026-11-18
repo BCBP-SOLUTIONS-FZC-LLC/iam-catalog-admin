@@ -137,7 +137,7 @@ func (a *auditOutbox) stop(timeout time.Duration, log auditLogger) {
 }
 
 // legacyAuditMetrics feeds this service's pre-library audit metrics from the
-// Runner during platform-audit's compatibility period (LLD §19.5), so the
+// Runner during platform-audit's compatibility period (platform-audit LLD §19.5), so the
 // IAMCatalogAdminAuditEntriesRejected / …DeliveryStalled alerts and the
 // dashboard keep working. New monitoring uses platform_audit_*.
 type legacyAuditMetrics struct{}
