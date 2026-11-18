@@ -269,12 +269,12 @@ No RLS/GUC vars exist — no tenant context (LLD §9).
 | `AWS_ENDPOINT_URL` | — | Override for local dev with Floci (`http://localhost:4568`); unset in staging/production |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | — | Dummy values (`test`) for local dev with Floci; IRSA-provided in Kubernetes |
 
-**Audit Log delivery vars** (CAT-D14, LLD §7.6.1 — all optional; plain `env` in Helm values;
-read and validated by `platform-audit`'s `config.FromEnv`):
+**Audit Log delivery vars** (CAT-D14, LLD §7.6.1 — `AUDIT_LOG_BASE_URL` is required outside dev, the rest optional; plain `env` in Helm values;
+read and validated by `platform-audit`'s `config.FromLookup`):
 
 | Variable | Default | Notes |
 |---|---|---|
-| `AUDIT_LOG_BASE_URL` | `http://iam-audit-log.iam.svc.cluster.local:8080` (Helm) | Audit Log's internal API base URL. Unset = delivery off (one startup warning, `iam_catalog_admin_audit_delivery_enabled` = 0, backlog gauges still reported); entries accumulate durably in `pending_audit_entries` until it is set. Also opens the Helm NetworkPolicy egress (`networkPolicy.auditLogEgress`) |
+| `AUDIT_LOG_BASE_URL` | `http://iam-audit-log.iam.svc.cluster.local:8080` (Helm) | Audit Log's internal API base URL. Unset = delivery off (dev/local/test only — outside dev an unset value fails startup) (one startup warning, `iam_catalog_admin_audit_delivery_enabled` = 0, backlog gauges still reported); entries accumulate durably in `pending_audit_entries` until it is set. Also opens the Helm NetworkPolicy egress (`networkPolicy.auditLogEgress`) |
 | `AUDIT_SOURCE_SERVICE` | `iam-catalog-admin` | `source_service` on every entry; must equal `iam-catalog-admin` or startup fails. There is no tenant variable: entries carry Audit Log's platform tenant (`audit.PlatformTenantID`, `…00b1`), written at enqueue |
 | `AUDIT_DELIVERY_INTERVAL` | `5s` | Runner tick, 1s–1m |
 | `AUDIT_DELIVERY_BATCH_SIZE` | `50` | Rows claimed per tick |
@@ -313,7 +313,7 @@ Startup validation fails fast (panics) rather than starting in a partially-confi
   limit; change both together). No outbox/SQS-consumer drain step — there is no outbox and no
   in-process SQS consumer; SNS publishing is fire-and-forget (capped at 3 s) and completes inside
   the HTTP request lifetime.
-  The audit Runner's `Stop` (`auditStopTimeout`, 10 s) waits for its in-flight batch; a row it
+  The audit Runner's `Stop` (`auditStopTimeoutFor`, `AUDIT_LOG_TIMEOUT` + 5 s, clamped to 10–15 s) waits for its in-flight batch; a row it
   cuts off stays durable and is retried once its claim lease lapses (idempotency key makes the
   redelivery harmless). `cancelBackground` runs after it.
 - **Scaling triggers** (LLD §16.3): CPU > 70% or memory > 75% (the shipped HPA targets); a

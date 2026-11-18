@@ -106,7 +106,7 @@ CREATE TABLE public.plans (
     trial_duration_days     int                    NOT NULL,
     sso_enabled             boolean                NOT NULL DEFAULT false,
     custom_branding         public.branding_level  NOT NULL DEFAULT 'none',
-    audit_query_window_days int                    NOT NULL,      -- 000003; CHECK > 0 (CAT-D15)
+    audit_query_window_days int                    NOT NULL,      -- 000001; CHECK > 0 (CAT-D15)
     feature_set             jsonb                  NOT NULL DEFAULT '{}'::jsonb,
     record_version          bigint                 NOT NULL DEFAULT 1,
     created_at              timestamptz            NOT NULL DEFAULT now(),
@@ -117,12 +117,12 @@ CREATE TABLE public.plans (
     CONSTRAINT plans_tender_limit_nonneg     CHECK (tender_limit IS NULL OR tender_limit >= 0),
     CONSTRAINT plans_trial_days_nonneg       CHECK (trial_duration_days >= 0),
     CONSTRAINT plans_record_version_positive CHECK (record_version > 0),
-    CONSTRAINT plans_audit_query_window_days_positive CHECK (audit_query_window_days > 0)  -- 000003
+    CONSTRAINT plans_audit_query_window_days_positive CHECK (audit_query_window_days > 0)
 );
 ```
 
-Seeded with the three fixed tiers in `000001_init_schema` (`audit_query_window_days` added and
-backfilled by `000003`):
+Seeded with the three fixed tiers in `000001_init_schema` (`audit_query_window_days`
+included):
 
 | `code` | `workflow_template_limit` | `tender_limit` | `trial_duration_days` | `sso_enabled` | `custom_branding` | `audit_query_window_days` | `feature_set` |
 |---|---|---|---|---|---|---|---|
@@ -214,9 +214,11 @@ Three migrations:
   pre-production — no environment had applied it, so there was no history to preserve.
 - `000002_pending_audit_entries` — the `pending_audit_entries` buffer, its due-row partial index,
   and `catalog_admin_app`'s grant on it. Additive and forward-only; `000001` is unchanged.
-- `000003_plans_audit_query_window_days` — adds `plans.audit_query_window_days` and backfills
-  365/1095/2555 with `trg_touch_plans` disabled, so no plan's `record_version` moves (a migration is
-  not an operator edit; bumping it would turn every consumer's cached version into a 409).
+- `000003_plan_trial_profiles` (CD-51) — the `plan_trial_profiles` table (PK `(plan_code, profile)`,
+  `chk_trial_profile_name` = `trial_specific`|`reduced_plan`; nullable limits where NULL means
+  "inherit the parent plan's value", not unlimited), the `touch_plan_trial_profiles` trigger,
+  `catalog_admin_app`'s `SELECT, UPDATE` grant, and six seed rows (3 plans × 2 profiles, all-NULL
+  limits) edited via CAT-5a. `plans.audit_query_window_days` is in `000001`, not a migration of its own.
 
 Applied via `platform-pgcommon`'s `pkg/migrate.Runner` against an embedded
 `//go:embed migrations/*.sql` filesystem (`internal/adapter/outbound/postgres/migrate.go`).

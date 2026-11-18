@@ -2,7 +2,7 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-catalog-admin`.
 
-`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.55, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, `platform-audit`'s outbox Runner that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
+`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.59, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, `platform-audit`'s outbox Runner that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
 
 **Does not own:** the audit trail itself (the Audit Log Service is the system of record; this service only buffers entries in `pending_audit_entries` until delivered); the per-tenant feature-flag override delta (`tenants.feature_flags` — stays on Core's own `tenants` row; this service supplies only the baseline `plans.feature_set`, and Core merges the two at I-8 read time); pricing/billing (Billing Service); usage metering against the entitlement ceilings this service defines (Usage & Metering Service); I-8 hot-path entitlement resolution (AuthZ Enrichment, via Core — this service has no relationship with AuthZ Enrichment at all, direct or indirect); tenant-facing department/plan *management* (`GET /api/v1/tenants/:id/departments` stays in Core); credentials, MFA, JWT issuance (Keycloak, via Realm Provisioner).
 
@@ -295,7 +295,7 @@ repository port or service signature changed.
 
 ## Audit delivery
 
-Delivery is `platform-audit` v0.1.0 in outbox mode (iam-adopters §5.2). `newAuditOutbox`
+Delivery is `platform-audit` v0.1.1 in outbox mode (iam-adopters §5.2). `newAuditOutbox`
 (`cmd/catalog-admin-config/audit_delivery.go`) builds one `auditoutbox.Enqueuer`, injected into
 both repositories (`WithAuditEnqueuer`), and one `auditoutbox.Runner` per pod on the app pool —
 `pending_audit_entries` has no RLS, so that pool sees every row. The Runner delivers rows to Audit
@@ -369,12 +369,12 @@ sequenceDiagram
   entries accumulate durably, so nothing is lost if this service deploys before Audit Log. The
   backlog gauges are still reported and `iam_catalog_admin_audit_delivery_enabled` is `0`, so a
   forgotten URL still raises `IAMCatalogAdminAuditDeliveryStalled`.
-- **Fails fast on misconfiguration** — a malformed `AUDIT_*` value (`config.FromEnv`;
+- **Fails fast on misconfiguration** — a malformed `AUDIT_*` value (`config.FromLookup`;
   `AUDIT_SOURCE_SERVICE` must be `iam-catalog-admin`) fails startup in `validateRequiredEnv`, and
   `auditoutbox.CheckEnqueueAccess` fails it if the app role can't insert into the table.
 - **Liveness** — `/healthz` checks `runner.Alive()` (`RouterConfig.AuditRunner`): it fails only
   when the delivery loop itself has stalled, never on an Audit Log outage, and is not in `/readyz`.
-- **Shutdown** — after the HTTP drain, `runner.Stop` (10 s, the in-flight batch) runs in parallel
+- **Shutdown** — after the HTTP drain, `runner.Stop` (10–15 s, the in-flight batch) runs in parallel
   with the metrics server's 10 s shutdown; a delivery it cuts off is retried later under the same key.
 
 `pending_audit_entries` is a delivery buffer, not an audit store — the distinction from the local
@@ -766,7 +766,9 @@ In one line: `test/unit` (fakes, no I/O) → `internal/**/*_test.go` (white-box,
 SNS + SQS) → `test/e2e` (real Postgres + real Valkey + the actual production router, driven over
 `net/http`) → `test/e2ebinary` (the real compiled binary against the docker-compose stack and a
 fake Audit Log — the only tier that runs `main()`, CI's parallel `e2e-binary` job). Every test in the Postgres and e2e
-tiers calls `t.Parallel()` — each already provisions its own fully isolated container, so
+tiers calls `t.Parallel()` (except the three platform-audit Runner tests — `TestAudit_DeliveryEndToEnd`,
+`TestAudit_AsBuiltAdoption`, `TestAudit_AdminTool` — since only one Runner may run per process) — each
+already provisions its own fully isolated container, so
 concurrent execution is safe and turns the per-test container-boot cost from a serial tax into a
 parallel one (measured ~4x wall-time improvement on a 10-CPU box).
 
@@ -971,7 +973,7 @@ lifecycle").
 | [`.claude/operations.md`](.claude/operations.md) | Security, observability, configuration, CI/CD |
 | [`.claude/development-guide.md`](.claude/development-guide.md) | Design decisions, extending, workflow, troubleshooting, error codes |
 | [`docs/architecture/README.md`](docs/architecture/README.md) | Standalone Mermaid diagram set index (the `.mmd` files embedded above) |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.55) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.59) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
 | [`docs/observability/`](docs/observability/README.md) | Observability Standard implementation (identity, tiers, CI checks, SLOs), generated metric inventory, renamed metrics, one runbook per alert |
 | [`README.md`](README.md) | API overview, local dev, environment variables |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |

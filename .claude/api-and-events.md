@@ -79,7 +79,7 @@ ordering, retry, or idempotency-key concern on either.
 **CAT-I2 response shape** — reuses `PlanResponse` per item *and* carries a top-level
 `record_versions` map (so a consumer can check "is my cached copy of tier X stale" in one lookup
 without scanning `plans[]` first — redundant with the per-item field but harmless).
-`audit_query_window_days` (CAT-D15, migration `000003`) is read by the Audit Log Service; Core
+`audit_query_window_days` (CAT-D15, migration `000001`) is read by the Audit Log Service; Core
 ignores it — its `catalogadmin` client decodes with a plain `json.NewDecoder(...).Decode`, no
 `DisallowUnknownFields`, so the additive field is backward-compatible:
 ```jsonc

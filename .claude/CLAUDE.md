@@ -29,7 +29,7 @@ event best-effort to `iam-catalog-events` (SNS) via `SNSEventNotifier` with
 `ValidatingCodec(GlueCodec)`. When `CATALOG_SNS_TOPIC_ARN` is unset, `NoopEventNotifier` is used;
 when it's set, `GLUE_REGISTRY_NAME` is required outside dev.
 
-**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** on **`platform-audit` v0.1.0**, outbox mode
+**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** on **`platform-audit` v0.1.1**, outbox mode
 (as-built adopter, `iam-adopters.md` §5.2). Every CAT-1/CAT-2/CAT-5/CAT-5a write enqueues an AL-5
 entry through `auditoutbox.Enqueuer` into `pending_audit_entries` **in the same transaction** as
 the write; `auditoutbox.Runner` (one per pod, on the app pool — the table has no RLS) delivers to
@@ -111,7 +111,9 @@ go test ./test/e2ebinary/... -tags=e2ebinary -run TestBinary_GracefulShutdown -v
 **Coverage:** CI gate is **≥ 98%** (currently 99.1%, `make test-ci`, 2026-10-22, LLD v1.55).
 `scripts/merge_coverage.py` merges per-suite profiles (max-count strategy) into `coverage.out`.
 `cmd/` is outside the gate; only `main()` itself is untested. Every test in `test/postgres`/`test/e2e`
-calls `t.Parallel()` — each builds its own isolated container, so parallelism is safe and fast.
+calls `t.Parallel()` — each builds its own isolated container, so parallelism is safe and fast —
+except the three platform-audit Runner tests (`TestAudit_DeliveryEndToEnd`,
+`TestAudit_AsBuiltAdoption`, `TestAudit_AdminTool`): one Runner per process.
 **Every package with its own `_test.go` files must be in the Makefile's `TEST_INTERNAL_PKGS`.**
 
 ## Architecture
@@ -156,7 +158,7 @@ iam-catalog-admin/
 │           │   ├── migrate.go         # MigrateSchema = RunMigrations + AdoptAuditOutbox (AdoptAsBuilt, ApplySchema)
 │           │   ├── audit_outbox.go    # enqueueAudit → auditoutbox.Enqueuer; AuditEnqueueConfig (IDFromKey)
 │           │   └── migrations/        # 000001_init_schema, 000002_pending_audit_entries,
-│           │                          #   000003_plans_audit_query_window_days
+│           │                          #   000003_plan_trial_profiles
 │           ├── valkey/cache.go        # DepartmentsKey/PlansKey; hit/miss metrics; tight timeouts
 │           ├── metrics/metrics.go     # iam_catalog_admin_* Tier 3 constructors; nil-safe helpers
 │           └── events/
@@ -167,7 +169,7 @@ iam-catalog-admin/
 │   ├── requestctx/context.go          # RequestContext; HasRole, IsOperator, IsSystem
 │   └── pgstate/pgstate.go             # IsOperatorOrSystemError — SQLSTATE class 57/58 helper
 ├── docs/swagger/  docs/observability/  docs/architecture/
-│   └── docs/lld/iam-lld-catalog-admin-config-service.md  # authoritative LLD (v1.55)
+│   └── docs/lld/iam-lld-catalog-admin-config-service.md  # authoritative LLD (v1.59)
 ├── api/asyncapi.yaml  api/embed.go
 ├── scripts/  deploy/helm/  deploy/messaging/  deploy/monitoring/
 ├── test/unit/  test/postgres/  test/integration/  test/e2e/  test/e2ebinary/
@@ -180,14 +182,14 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.1.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.6.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.2.1
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.3.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.1
 )
 ```
 
-- **`platform-gincommon/v2` v2.1.0** — HTTP middleware, logging, tracing (OTel OTLP),
+- **`platform-gincommon/v2` v2.6.0** — HTTP middleware, logging, tracing (OTel OTLP),
   `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `MetricsRegisterer`,
   `MetricsHandler`, `NewSpanTracer`, `InjectTraceContext`, `Config.RequestTimeout`.
   Owns RFC 9457 Problem Details (`pkg/problem`): `AbortWithProblem`, `ClassifyError`,
@@ -195,11 +197,11 @@ require (
 - **`platform-pgcommon/v2` v2.0.2** — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`,
   migrations (`pkg/migrate.Runner`), `RunInTx`, constraint helpers (`IsUniqueViolation`, etc.),
   `pgmetrics.InitWithIdentity`. `pgcommon.Config.Tracer` wired via `gincommon.NewSpanTracer`.
-- **`platform-events/v2` v2.2.1** — SNS publishing via `events.NewSNSPublisher` + `events.WithCodec`.
+- **`platform-events/v2` v2.3.0** — SNS publishing via `events.NewSNSPublisher` + `events.WithCodec`.
   Two publishers per notifier (one per `EventType` attribute) so SQS filter policies can route each
   to its own queue. `aws-sdk-go-v2/service/glue` for startup schema lookup. No transactional outbox,
   no SQS consumer. `iam-keycloakclient` is not a dependency.
-- **`platform-audit` v0.1.0** — AL-5 delivery: `auditoutbox` (Enqueuer, Runner, `AdoptAsBuilt`,
+- **`platform-audit` v0.1.1** — AL-5 delivery: `auditoutbox` (Enqueuer, Runner, `AdoptAsBuilt`,
   `ApplySchema`, `CheckEnqueueAccess`, `Requeue`/`Discard`/`Resolve`), `config.FromLookup` for
   every `AUDIT_*` variable (malformed → startup fails), `audit.InitMetrics` (`platform_audit_*`),
   `audittest` in tests. `audittypecheck` is a `go.mod` tool (`make audit-typecheck`).
@@ -225,7 +227,7 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
 
 - **`cmd/main.go`**: Metrics served on a **separate port** (`METRICS_PORT` 9090) so NetworkPolicy
   can gate scrape without granting API access. Shutdown order: `SHUTDOWN_DELAY` → HTTP `Shutdown`
-  (30 s) → metrics `Shutdown` (10 s) ∥ audit Runner `Stop` (10 s) → `cancelBackground` →
+  (30 s) → metrics `Shutdown` (10 s) ∥ audit Runner `Stop` (10–15 s) → `cancelBackground` →
   `shutdownTracing` → `gincommon.Shutdown`. `CATALOG_TTL_SECONDS` parse failure logs a warning and
   falls back to 60 s (not silently zero). `validateRequiredEnv` runs `loadAuditConfig` early, so a
   malformed `AUDIT_*` value (or `AUDIT_SOURCE_SERVICE` ≠ `iam-catalog-admin`) fails startup.
@@ -276,7 +278,7 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
   named `internalCallers`. Roles are trusted gateway headers, so a namespace-wide rule would let any
   pod act as `platform_operator`. New in-cluster callers must be explicitly added here.
 
-- **`docs/lld/iam-lld-catalog-admin-config-service.md`** (v1.55): Authoritative LLD. Read before
+- **`docs/lld/iam-lld-catalog-admin-config-service.md`** (v1.59): Authoritative LLD. Read before
   any contract-level change — carries decision register CAT-D1–CAT-D15 (§16) and error taxonomy
   (§17) that must stay in sync with the code.
 

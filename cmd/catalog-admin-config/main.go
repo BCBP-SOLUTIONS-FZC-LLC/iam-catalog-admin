@@ -42,8 +42,9 @@ import (
 var buildVersion = "dev"
 
 // defaultShutdownDelay is how long the server keeps serving after SIGTERM
-// before draining (SHUTDOWN_DELAY). It plus the 30 s HTTP and 10 s metrics drains must stay
-// under the pod's terminationGracePeriodSeconds (50).
+// before draining (SHUTDOWN_DELAY). It plus the 30 s HTTP drain, the 10–15 s
+// metrics/audit-Runner stop and the 5 s flush must stay under the pod's
+// terminationGracePeriodSeconds (55).
 const defaultShutdownDelay = 5 * time.Second
 
 func main() {
@@ -524,7 +525,7 @@ func validateRequiredEnv(appEnv string) {
 	if !isDevEnv(appEnv) && strings.TrimSpace(os.Getenv("AUDIT_LOG_BASE_URL")) == "" {
 		missing = append(missing, "AUDIT_LOG_BASE_URL: required outside dev (iam-audit-log AL-5 base URL, e.g. http://iam-audit-log.iam.svc.cluster.local:8080)")
 	}
-	// AUDIT_* values are validated by platform-audit's config.FromEnv
+	// AUDIT_* values are validated by platform-audit's config.FromLookup
 	// (loadAuditConfig), which reports every malformed one; this check only
 	// runs it early, before any connection is made, so a bad value fails
 	// startup with the other env errors.

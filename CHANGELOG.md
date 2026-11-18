@@ -16,6 +16,7 @@ history (§ "Revision history").
 ### Changed — platform-audit v0.1.1 (2026-11-18)
 
 - **`platform-audit` and `cmd/audittypecheck` v0.1.0 → v0.1.1.** The PATCH fixes uuid array parameters on PgBouncer-mode pools, so `catalog-admin-config audit-admin`'s `-id`, `requeue`, `discard` and `resolve`, and the Runner's purge of disposed rows, work with `PG_BOUNCER_MODE=true` (this service's Helm default). The known-issue workaround is gone from the tool's help and the runbook; `TestAudit_AdminTool` now runs the binary in PgBouncer mode.
+- **Docs brought in line with the platform-audit adoption** (`docs-consistency-reviewer`, new in `.claude/agents/`): `AUDIT_LOG_BASE_URL` is documented as required outside dev (the Helm values comment no longer suggests `""` in prod); the audit Runner's stop budget is 10–15 s (`auditStopTimeoutFor`) within the 55 s grace period; `config.FromLookup` (not `FromEnv`) named as the `AUDIT_*` validator; migration `000003` is `plan_trial_profiles` (`audit_query_window_days` is in `000001`); library versions and LLD revision updated across README, ARCHITECTURE, VERSIONING and `.claude/`; LLD body sections still describing the hand-rolled drainer rewritten (LLD v1.59). `metric-registry.md` now lists platform-audit's `platform_audit_*` metrics (`metrics-inventory.py` includes `platform-audit` among the libraries it reads).
 
 ### Changed — Audit Log delivery on platform-audit v0.1.0 (2026-11-18)
 
