@@ -10,6 +10,7 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -353,4 +354,30 @@ func TestAudit_AsBuiltAdoption(t *testing.T) { //nolint:paralleltest // one Runn
 	}
 	assert.Equal(t, map[string]bool{pendingID.String(): true, lateID.String(): true}, sent)
 	fake.AssertNoDuplicates(t)
+}
+
+// MigrateSchema and AdoptAuditOutbox fail with the stage named: an
+// unreachable database, a broken domain migration history, and a table the
+// connecting role does not own (AdoptAsBuilt needs the owner).
+func TestAudit_MigrateSchemaErrors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	unreachable := "postgres://nobody:pw@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+	require.ErrorContains(t, pgadapter.MigrateSchema(ctx, unreachable, nil), "domain migrations")
+	require.ErrorContains(t, pgadapter.AdoptAuditOutbox(ctx, "postgres://%zz", nil), "connect")
+
+	dsn := startPostgres(t)
+	require.NoError(t, pgadapter.RunMigrations(ctx, dsn, nil))
+	_, raw := openPools(t, dsn)
+	_, err := raw.Exec(ctx, `CREATE ROLE not_owner LOGIN PASSWORD 'pw'`)
+	require.NoError(t, err)
+	_, err = raw.Exec(ctx, `GRANT CONNECT ON DATABASE catalog_admin_test TO not_owner; GRANT USAGE, CREATE ON SCHEMA public TO not_owner`)
+	require.NoError(t, err)
+	notOwner := strings.Replace(dsn, "postgres:postgres@", "not_owner:pw@", 1)
+	require.ErrorContains(t, pgadapter.AdoptAuditOutbox(ctx, notOwner, nil), "adopt as-built pending_audit_entries")
+	// With the domain migrations readable, MigrateSchema gets past them and
+	// fails in the adoption stage.
+	_, err = raw.Exec(ctx, `GRANT SELECT, INSERT, UPDATE, DELETE ON pgcommon_migrations TO not_owner`)
+	require.NoError(t, err)
+	require.ErrorContains(t, pgadapter.MigrateSchema(ctx, notOwner, nil), "platform-audit outbox")
 }
