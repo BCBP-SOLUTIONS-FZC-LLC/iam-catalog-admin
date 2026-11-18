@@ -209,7 +209,7 @@ client disconnect nor a hung SNS call affects the already-committed write; a fai
 | A CAT-1/2/5 write succeeds but the cache `DEL` fails | Logged error, post-commit | Self-heals within 60 s TTL | None |
 | Audit Log unreachable or returning `429`/`5xx` | `iam_catalog_admin_audit_delivery_total{outcome="error"}`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min | None on writes; entries stay pending with backoff, delivered on recovery (parked `failed` only once `AUDIT_DELIVERY_MAX_ATTEMPTS` is spent) | None |
 | Delivery not configured (`AUDIT_LOG_BASE_URL` unset) | `iam_catalog_admin_audit_delivery_enabled == 0`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min of pending rows | None on writes; entries accumulate durably, delivered once the URL is set | None |
-| AL-5 doesn't know the entry type yet (`422 UNKNOWN_ENTRY_TYPE`, e.g. deploy-ahead `config.plan.trial_profile.updated`) or refuses the caller (`401`/`403`) | `outcome="error"`; `platform_audit_*` (`skew`/`not_admitted`) | Row waits, not parked; delivered once Audit Log accepts it | None |
+| AL-5 doesn't know the entry type yet (`422 UNKNOWN_ENTRY_TYPE`, e.g. `config.plan.trial_profile.updated` against an Audit Log older than v0.2.0) or refuses the caller (`401`/`403`) | `outcome="error"`; `platform_audit_*` (`skew`/`not_admitted`) | Row waits, not parked; delivered once Audit Log accepts it | None |
 | AL-5 permanently rejects an entry (any other `4xx`) | `outcome="failure"`; `IAMCatalogAdminAuditEntriesRejected` | Row parked `failed` — that change is missing from the audit trail until requeued (`catalog-admin-config audit-admin requeue`) | None |
 
 # Migration History (Wave 1 — complete)

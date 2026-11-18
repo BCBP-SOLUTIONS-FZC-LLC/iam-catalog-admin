@@ -13,6 +13,10 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — platform-audit v0.1.2 (2026-11-18)
+
+- **`platform-audit` and `cmd/audittypecheck` v0.1.1 → v0.1.2.** It pins iam-audit-log v0.2.0, whose taxonomy has CAT-5a's `config.plan.trial_profile.updated`. The type is no longer declared deploy-ahead: `audittest.PendingTypes` and `make audit-typecheck`'s `-pending` flag are removed, so `RequireKnownTypes` and the analyzer check it like the other three types. Docs and the go-live checklist now say Audit Log must be at least v0.2.0.
+
 ### Changed — platform-audit v0.1.1 (2026-11-18)
 
 - **`platform-audit` and `cmd/audittypecheck` v0.1.0 → v0.1.1.** The PATCH fixes uuid array parameters on PgBouncer-mode pools, so `catalog-admin-config audit-admin`'s `-id`, `requeue`, `discard` and `resolve`, and the Runner's purge of disposed rows, work with `PG_BOUNCER_MODE=true` (this service's Helm default). The known-issue workaround is gone from the tool's help and the runbook; `TestAudit_AdminTool` now runs the binary in PgBouncer mode.

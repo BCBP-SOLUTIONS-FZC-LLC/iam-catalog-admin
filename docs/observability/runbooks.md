@@ -107,7 +107,7 @@ Never `DELETE` a `failed` row unless the change is recorded in Audit Log some ot
 
 **Triage.** LLD §20.6, *Delivery disabled or stalled*:
 1. `iam_catalog_admin_audit_delivery_enabled` (or `platform_audit_delivery_enabled`). At `0`, `AUDIT_LOG_BASE_URL` is unset (startup log `audit-entry delivery disabled`). Set it in the Helm values (which also opens the NetworkPolicy egress) and roll the pods.
-2. At `1`: `sum by (reason) (rate(platform_audit_deliveries_total{service="iam-catalog-admin"}[5m]))`. `retry` → Audit Log is unreachable or answering 429/5xx, or egress is blocked; `not_admitted` → Audit Log answers 401/403: this service's principal (`serviceAccount.name: iam-catalog-admin`) is not in Audit Log's `internalCallerPrincipals`; `skew` → Audit Log does not know the entry type yet (`config.plan.trial_profile.updated` until Audit Log ships it). The AL-5 client span shows the status and latency of each attempt.
+2. At `1`: `sum by (reason) (rate(platform_audit_deliveries_total{service="iam-catalog-admin"}[5m]))`. `retry` → Audit Log is unreachable or answering 429/5xx, or egress is blocked; `not_admitted` → Audit Log answers 401/403: this service's principal (`serviceAccount.name: iam-catalog-admin`) is not in Audit Log's `internalCallerPrincipals`; `skew` → Audit Log does not know the entry type yet (`config.plan.trial_profile.updated` on an Audit Log older than v0.2.0). The AL-5 client span shows the status and latency of each attempt.
 
 **Mitigate.** Restore Audit Log, the egress or the admission. Once it answers, the backlog clears without intervention.
 

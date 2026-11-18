@@ -633,7 +633,7 @@ Before go-live:
 - [ ] **Audit Log admits this service:** `cluster.local/ns/iam/sa/iam-catalog-admin` and the `iam-catalog-admin` pod label are in iam-audit-log's chart values; verify they are deployed here.
 - [ ] **Admission verified from a pod:** the Runner logs its `Client.Probe` result at start; it must be `ProbeAdmitted`. Otherwise every delivery waits as `not_admitted` and `PlatformAuditNotAdmitted` fires.
 - [ ] **`AUDIT_LOG_BASE_URL`** points at Audit Log (Helm default `http://iam-audit-log.iam.svc.cluster.local:8080`; required outside dev).
-- [ ] **CAT-5a's type is in Audit Log:** `config.plan.trial_profile.updated` is not in Audit Log's taxonomy yet. Until Audit Log ships it, every CAT-5a entry waits as `skew` and `PlatformAuditUnknownEntryType` and `IAMCatalogAdminAuditDeliveryStalled` fire; the entries deliver on their own once it ships. Agree the date with Audit Log's owners, or accept and route those alerts.
+- [ ] **Audit Log is at least v0.2.0** in this environment: `config.plan.trial_profile.updated` (CAT-5a) is in its taxonomy only from v0.2.0. On an older Audit Log, CAT-5a entries wait as `skew` (`PlatformAuditUnknownEntryType`) and deliver once it is upgraded.
 - [ ] **The migrator owns `pending_audit_entries`** in this environment (`MIGRATION_DATABASE_URL`), so `AdoptAsBuilt` can convert it.
 - [ ] **Monitoring:**
   - the chart's `<fullname>-platform-audit` `PrometheusRule` is loaded;

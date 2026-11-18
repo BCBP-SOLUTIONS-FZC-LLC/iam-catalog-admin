@@ -358,9 +358,9 @@ sequenceDiagram
   (skew — Audit Log doesn't know the type yet) and `401`/`403` (`not_admitted`) wait without being
   parked; any other `4xx` parks it `failed`. Parked rows are requeued, discarded or resolved with
   `catalog-admin-config audit-admin` (requeue / discard / resolve over `auditoutbox`'s audited helpers).
-- **Deploy-ahead type** — `config.plan.trial_profile.updated` (CAT-5a) is not in Audit Log's
-  taxonomy yet: it is declared pending (`audittest.PendingTypes`, `test/unit/audit_types_test.go`;
-  `make audit-typecheck`) and its rows wait as skew until Audit Log ships it.
+- **Taxonomy** — all four entry types, including CAT-5a's `config.plan.trial_profile.updated`
+  (iam-audit-log v0.2.0), are in Audit Log's taxonomy; `test/unit/audit_types_test.go` and
+  `make audit-typecheck` check them against the copy platform-audit v0.1.2 pins.
 - **Metadata cap** — `capMetadata` keeps each entry's `metadata` within AL-5's 8 KiB limit: an
   oversized entry (a large `feature_set` replacement, a very long name) records `truncated: true`
   plus the sorted `changed_fields` (or only `changed_field_count`) instead of before/after values,

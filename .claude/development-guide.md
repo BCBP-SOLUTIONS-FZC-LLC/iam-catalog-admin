@@ -193,7 +193,7 @@ on the pending rows: `retry` = Audit Log unreachable or erroring
 (`iam_catalog_admin_audit_delivery_total{outcome="error"}`; check the NetworkPolicy egress,
 `networkPolicy.auditLogEgress`); `not_admitted` = `401`/`403`, usually a mesh-principal mismatch
 (the Helm `serviceAccount.name` must be `iam-catalog-admin`); `skew` = Audit Log doesn't know the
-entry type yet (expected for deploy-ahead `config.plan.trial_profile.updated`). If the pod panics at
+entry type yet (Audit Log older than v0.2.0 for `config.plan.trial_profile.updated`). If the pod panics at
 startup on an `AUDIT_*` value, it is `platform-audit`'s `config.FromLookup` validation
 (`AUDIT_SOURCE_SERVICE` must be `iam-catalog-admin`; `AUDIT_DELIVERY_INTERVAL` 1s–1m,
 `AUDIT_LOG_TIMEOUT` 1s–25s). For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
