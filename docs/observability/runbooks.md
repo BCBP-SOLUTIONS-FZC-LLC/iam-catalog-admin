@@ -94,7 +94,7 @@ Delivery runs on platform-audit's outbox Runner (v0.1.1, `cmd/catalog-admin-conf
    ```
 
    Each row keeps its `idempotency_key`, so a replay Audit Log already holds is answered `200` and not duplicated.
-   - **During release N** (before `FinishAdoption`), `discard -waiting` / `resolve -waiting` (rows waiting on skew or not_admitted, e.g. CAT-5a until Audit Log ships its type) are refused with `ErrAdoptionPending`; parked (`failed`) rows can be handled.
+   - `discard -waiting` / `resolve -waiting` (rows waiting on skew or not_admitted) work from release N+1. They are refused with `ErrAdoptionPending` only while the compatibility trigger exists (release N, or after a `ReinstallCompat` rollback); parked (`failed`) rows can always be handled.
    - A hand-written `UPDATE … SET status = 'pending'` must also clear `failed_at` (CHECK `pending_audit_entries_failed_at`) and is not audited; use it only if the tool is unavailable.
 
 **Owner.** The IAM platform team owns parked rows (`PlatformAuditEntriesParked`, this alert); Alertmanager routes `alertname=~"PlatformAudit.*", service="iam-catalog-admin"` to it (the library's governed alerts carry no `team` label).

@@ -37,8 +37,9 @@ Audit Log's `POST /api/v1/internal/audit-entries` — the service's one outbound
 request path. Key = `domain.AuditKey` = `uuidv5(table:id:record_version:updated_at)`, sent verbatim
 with `IDFromKey` (row id == key, as before the library); `tenant_id` = `audit.PlatformTenantID`,
 written at enqueue. **Release N (expand):** `MigrateSchema` runs `AdoptAsBuilt` + `ApplySchema`
-at startup, leaving a compatibility trigger for old pods; release N+1 must run
-`auditoutbox.FinishAdoption` and drop the `AdoptAsBuilt` call. With `AUDIT_LOG_BASE_URL` unset,
+at startup, leaving a compatibility trigger for old pods; release N+1 adds
+`auditoutbox.FinishAdoption` after `AdoptAsBuilt` (which stays: a fresh database gets the
+as-built table from `000002`). With `AUDIT_LOG_BASE_URL` unset,
 delivery is off and entries accumulate durably. `pending_audit_entries` is a delivery buffer,
 **not** an audit store. All four entry types, including CAT-5a's `config.plan.trial_profile.updated`,
 are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).

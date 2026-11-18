@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audittest"
@@ -20,10 +19,10 @@ import (
 )
 
 // TestAudit_AdminTool runs the real binary's `audit-admin` on an adopted
-// table (release N: the compatibility trigger exists): a CAT-5 entry Audit
+// table (release N+1: FinishAdoption has run): a CAT-5 entry Audit
 // Log rejected is parked; `list` shows it; `requeue` replays it and writes
-// its own config.audit_delivery.requeued entry; `discard -waiting` is
-// refused while the compatibility trigger exists (ErrAdoptionPending).
+// its own config.audit_delivery.requeued entry; `discard -waiting` works
+// once FinishAdoption has run (release N+1).
 func TestAudit_AdminTool(t *testing.T) { //nolint:paralleltest // one Runner per process
 	ctx := context.Background()
 	bin := filepath.Join(t.TempDir(), "catalog-admin-config")
@@ -74,7 +73,8 @@ func TestAudit_AdminTool(t *testing.T) { //nolint:paralleltest // one Runner per
 	require.NoError(t, raw.QueryRow(ctx, `SELECT count(*) FROM pending_audit_entries WHERE entry->>'entry_type' = 'config.audit_delivery.requeued'`).Scan(&requeued))
 	assert.Equal(t, 1, requeued, "requeue writes its own audit entry")
 
-	out = run(false, "discard", "-waiting", "-entry-type", domain.AuditEntryTrialProfileUpdated, "-operator", operator, "-reason", "test")
-	assert.True(t, strings.Contains(out, "adoption") || strings.Contains(out, "FinishAdoption") || strings.Contains(out, "compat"),
-		"discard -waiting is refused during release N: %s", out)
+	// Release N+1 has run FinishAdoption, so waiting-row disposal is allowed
+	// (release N refused it with ErrAdoptionPending).
+	out = run(true, "discard", "-waiting", "-entry-type", domain.AuditEntryTrialProfileUpdated, "-operator", operator, "-reason", "test")
+	assert.Contains(t, out, "discard: 0 row(s)")
 }

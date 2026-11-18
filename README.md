@@ -644,7 +644,7 @@ Before go-live:
 Compatibility period: the legacy `iam_catalog_admin_audit_delivery_total`, `…_pending_audit_entries`, `…_audit_delivery_enabled` and the two `IAMCatalogAdminAudit*` alerts are fed by the Runner (`Observer`) alongside `platform_audit_*`. They are removed in release N+1.
 
 Release N+1 (the contract), once release N has run in every environment with no rollback:
-1. Call `auditoutbox.FinishAdoption` (drops the compatibility trigger), then `auditoutbox.ApplySchema` (the library's later migrations), and remove the `AdoptAsBuilt` call from `AdoptAuditOutbox` (it takes an `ACCESS EXCLUSIVE` lock on every run).
+1. `AdoptAuditOutbox` calls `auditoutbox.FinishAdoption` (drops the compatibility trigger) between `AdoptAsBuilt` and `auditoutbox.ApplySchema`. `AdoptAsBuilt` stays: a fresh database gets the as-built table from `000002`, and `ApplySchema` refuses it unconverted.
 2. Remove the legacy metrics and alerts.
 
 Rollback:

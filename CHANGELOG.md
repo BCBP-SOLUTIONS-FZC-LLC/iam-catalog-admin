@@ -13,6 +13,16 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — platform-audit release N+1, the contract (2026-11-18)
+
+> **Merge only after release N (the platform-audit adoption) has run in production without rollback** (platform-audit LLD §19.3).
+
+- **`AdoptAuditOutbox` runs `auditoutbox.FinishAdoption` between `AdoptAsBuilt` and `ApplySchema`.** It drops release N's compatibility trigger, so a pre-library pod's insert is now refused. **Rollback to pre-library code needs `auditoutbox.ReinstallCompat` first.** `AdoptAsBuilt` stays: a fresh database gets the as-built shape from `000002_pending_audit_entries`, and `ApplySchema` refuses it unconverted; on a converted table it is a no-op.
+- **Correction:** release N's README, `.claude/CLAUDE.md` and LLD v1.58 said this release removes the `AdoptAsBuilt` call. It cannot, for the reason above.
+- **`audit-admin discard|resolve -waiting` now works** (release N refused it with `ErrAdoptionPending`).
+- **Tests:** `TestAudit_AdoptedSchema` asserts the trigger is gone; `TestAudit_AsBuiltAdoption` runs release N's expand directly, then this release's `AdoptAuditOutbox` (old insert refused), `ReinstallCompat` (accepted again) and a further run (dropped again); `TestAudit_AdminTool` expects `discard -waiting` to succeed.
+- **Not in this release:** the legacy `iam_catalog_admin_audit_*` metrics and the two `IAMCatalogAdminAudit*` alerts stay until the compatibility period ends (30 days after deprecation or two production releases, whichever is longer).
+
 ### Changed — platform-audit v0.1.2 (2026-11-18)
 
 - **`platform-audit` and `cmd/audittypecheck` v0.1.1 → v0.1.2.** It pins iam-audit-log v0.2.0, whose taxonomy has CAT-5a's `config.plan.trial_profile.updated`. The type is no longer declared deploy-ahead: `audittest.PendingTypes` and `make audit-typecheck`'s `-pending` flag are removed, so `RequireKnownTypes` and the analyzer check it like the other three types. Docs and the go-live checklist now say Audit Log must be at least v0.2.0.
