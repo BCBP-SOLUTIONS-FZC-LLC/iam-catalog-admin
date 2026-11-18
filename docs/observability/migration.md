@@ -1,6 +1,6 @@
 # Renamed and removed metric names
 
-iam-catalog-admin moved to the Enterprise Platform Observability Standard in three steps. The service has never been deployed to any environment, so no dashboard, alert or stored series depended on the old names. Every old name was **renamed or removed outright, with no compatibility period**, and the alerts, recording rules, SLOs, release health gate and dashboards in this repo were rewritten in the same change. `metricslint refs` (in CI) rejects any removed library name that comes back in a rule, dashboard or Helm template, and `scripts/validate_metrics.py` rejects the removed `catalog_admin_*` prefix.
+iam-catalog-admin moved to the Enterprise Platform Observability Standard in the steps below. The service has never been deployed to any environment, so no dashboard, alert or stored series depended on the old names. Every old name was **renamed or removed outright, with no compatibility period**, and the alerts, recording rules, SLOs, release health gate and dashboards in this repo were rewritten in the same change. `metricslint refs` (in CI) rejects any removed library name that comes back in a rule, dashboard or Helm template, and `scripts/validate_metrics.py` rejects the removed `catalog_admin_*` prefix.
 
 ## 1. Three-tier naming (Tier 3 prefix)
 
@@ -49,14 +49,25 @@ Two collectors `main` had added at LLD v1.45 duplicated metrics platform-events 
 
 The second also fixes a real fault: the service registered the name first with a label set that disagreed with the registry, so platform-events' own SNS and codec series on it were disabled (a registration warning). `IAMCatalogAdminEventPublishErrors` and the dashboard panels were moved to the library metrics.
 
+## 5. Legacy audit-delivery metrics retired (platform-audit release N+1, 2026-11-18)
+
+The service's own audit-delivery metrics were fed from platform-audit's Runner (`Observer`) for the library's compatibility period. No environment ran this service in production, so they were removed with release N+1, together with their alerts:
+
+| Was | Now |
+|---|---|
+| `iam_catalog_admin_audit_delivery_total{outcome}` | `platform_audit_deliveries_total{outcome, reason}` (`reason` distinguishes `retry`, `skew`, `not_admitted`, `rejected`, `invalid`) |
+| `iam_catalog_admin_pending_audit_entries{status}` | `platform_audit_pending_entries`, `platform_audit_waiting_entries`, `platform_audit_failed_entries` |
+| `iam_catalog_admin_audit_delivery_enabled` | `platform_audit_delivery_enabled` |
+| alerts `IAMCatalogAdminAuditEntriesRejected` / `IAMCatalogAdminAuditDeliveryStalled` | platform-audit's `PlatformAuditEntriesParked` / `PlatformAuditDeliveryStalled` |
+
 ## Querying after the migration
 
 ```promql
-# AL-5 delivery attempts by outcome (was outcome="delivered|rejected|retry")
-sum by (environment, outcome) (rate(iam_catalog_admin_audit_delivery_total{service="iam-catalog-admin"}[5m]))
+# AL-5 delivery attempts by outcome (was iam_catalog_admin_audit_delivery_total)
+sum by (environment, outcome, reason) (rate(platform_audit_deliveries_total{service="iam-catalog-admin"}[5m]))
 
-# Transient delivery failures (was outcome="retry")
-sum(rate(iam_catalog_admin_audit_delivery_total{service="iam-catalog-admin",outcome="error"}[5m]))
+# Deliveries that wait and retry (was iam_catalog_admin_audit_delivery_total{outcome="error"})
+sum(rate(platform_audit_deliveries_total{service="iam-catalog-admin",outcome="error"}[5m]))
 
 # 5xx ratio across every route (was http_requests_total)
 sum by (environment) (rate(platform_http_requests_total{service="iam-catalog-admin",status_class="5xx"}[5m]))

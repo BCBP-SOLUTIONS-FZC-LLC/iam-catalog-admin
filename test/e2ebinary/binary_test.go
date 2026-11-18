@@ -85,7 +85,7 @@ func TestBinary_MetricsOnSeparatePortWithIdentity(t *testing.T) {
 		`environment="test"`,
 		`service="iam-catalog-admin"`,
 		`version="` + buildVersion + `"`,
-		`iam_catalog_admin_audit_delivery_enabled{`,
+		`platform_audit_delivery_enabled{`,
 		`platform_db_pool_max_connections{`,
 	} {
 		assert.Contains(t, metrics, want)

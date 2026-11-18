@@ -17,6 +17,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audittest"
+	pgmigrate "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/migrate"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -233,7 +234,7 @@ func TestAudit_AdoptedSchema(t *testing.T) {
 	assert.False(t, dirty)
 	var trig int
 	require.NoError(t, raw.QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname = 'platform_audit_compat'`).Scan(&trig))
-	assert.Equal(t, 1, trig, "compatibility trigger until FinishAdoption (release N+1)")
+	assert.Equal(t, 0, trig, "release N+1 drops the compatibility trigger (FinishAdoption)")
 }
 
 func TestAudit_AppRoleGrants(t *testing.T) {
@@ -325,8 +326,11 @@ func TestAudit_AsBuiltAdoption(t *testing.T) { //nolint:paralleltest // one Runn
 	_, err = raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry, status, last_error) VALUES ($1, $2, 'failed', 'audit entry rejected by audit log: 422')`, parkedID, oldEntry("OLD_PARKED"))
 	require.NoError(t, err)
 
-	require.NoError(t, pgadapter.AdoptAuditOutbox(ctx, dsn, nil))
-	require.NoError(t, pgadapter.AdoptAuditOutbox(ctx, dsn, nil), "idempotent: every startup runs it")
+	// Release N (the expand) as it ran: AdoptAsBuilt then ApplySchema, which
+	// leaves the compatibility trigger for old pods.
+	require.NoError(t, auditoutbox.AdoptAsBuilt(ctx, pool, auditoutbox.AsBuiltCatalogAdmin, auditoutbox.AdoptOptions{}))
+	require.NoError(t, auditoutbox.AdoptAsBuilt(ctx, pool, auditoutbox.AsBuiltCatalogAdmin, auditoutbox.AdoptOptions{}), "idempotent")
+	require.NoError(t, auditoutbox.ApplySchema(ctx, &pgmigrate.Runner{DSN: dsn}))
 
 	// An old pod, still running during the rollout, inserts the old way.
 	_, err = raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry) VALUES ($1, $2)`, lateID, oldEntry("OLD_LATE"))
@@ -354,6 +358,20 @@ func TestAudit_AsBuiltAdoption(t *testing.T) { //nolint:paralleltest // one Runn
 	}
 	assert.Equal(t, map[string]bool{pendingID.String(): true, lateID.String(): true}, sent)
 	fake.AssertNoDuplicates(t)
+
+	// Release N+1 (this code): AdoptAuditOutbox finishes the adoption, so an
+	// old-style insert is refused; ReinstallCompat (the rollback path to
+	// pre-library code) restores the trigger, and the next run drops it.
+	require.NoError(t, pgadapter.AdoptAuditOutbox(ctx, dsn, nil))
+	_, err = raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry) VALUES ($1, $2)`, uuid.New(), oldEntry("OLD_AFTER_FINISH"))
+	require.Error(t, err, "no compatibility trigger after FinishAdoption")
+	require.NoError(t, auditoutbox.ReinstallCompat(ctx, pool, auditoutbox.AsBuiltCatalogAdmin))
+	_, err = raw.Exec(ctx, `INSERT INTO pending_audit_entries (id, entry) VALUES ($1, $2)`, uuid.New(), oldEntry("OLD_AFTER_ROLLBACK"))
+	require.NoError(t, err, "ReinstallCompat accepts pre-library inserts again")
+	require.NoError(t, pgadapter.AdoptAuditOutbox(ctx, dsn, nil))
+	var trig int
+	require.NoError(t, raw.QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname = 'platform_audit_compat'`).Scan(&trig))
+	assert.Equal(t, 0, trig, "the next migrate run drops it again")
 }
 
 // MigrateSchema and AdoptAuditOutbox fail with the stage named: an

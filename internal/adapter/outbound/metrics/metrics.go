@@ -75,35 +75,6 @@ var (
 	// Bucket boundaries land exactly on §11.1's SLO thresholds (15ms/30ms/40ms/
 	// 100ms) so burn-rate `le` selectors are exact, not interpolated.
 	RequestDuration *prometheus.HistogramVec
-	// AuditDeliveryTotal counts AL-5 delivery attempts by outcome, LLD
-	// §7.6.1/§11.2. outcome is a registry-controlled label, so its values are
-	// the registry's fixed set: AuditOutcomeDelivered (success),
-	// AuditOutcomeRejected (failure) and AuditOutcomeRetry (error).
-	AuditDeliveryTotal *prometheus.CounterVec
-	// AuditEntries is the pending_audit_entries row count by status
-	// (pending|failed), set from platform-audit's Runner Backlog sample
-	// (legacyAuditMetrics in cmd). A growing
-	// pending count means Audit Log is unreachable; any failed row means
-	// AL-5 permanently rejected an entry (AUDIT-CALLER-1's producer-side
-	// alarm, deploy/monitoring/app-alerts.yml).
-	AuditEntries *prometheus.GaugeVec
-	// AuditDeliveryEnabled is 1 when AUDIT_LOG_BASE_URL is set and the
-	// Runner has a client, 0 when delivery is off (entries accumulate).
-	// AuditEntries is reported either way, so a forgotten URL in production
-	// still shows up as a growing pending count.
-	AuditDeliveryEnabled prometheus.Gauge
-)
-
-// AuditDeliveryTotal outcome values, from the observability registry's
-// fixed `outcome` vocabulary (success | failure | error).
-const (
-	// AuditOutcomeDelivered: AL-5 accepted the entry (201/200); row deleted.
-	AuditOutcomeDelivered = "success"
-	// AuditOutcomeRejected: AL-5 rejected it with a non-retryable 4xx; row
-	// parked failed.
-	AuditOutcomeRejected = "failure"
-	// AuditOutcomeRetry: transport error, 429 or 5xx; row retried with backoff.
-	AuditOutcomeRetry = "error"
 )
 
 // build creates every collector above on reg with gincommon's Tier 3
@@ -135,14 +106,6 @@ func build(reg prometheus.Registerer) {
 		"CAT-1 through CAT-I2 request latency in seconds, labelled by route. Feeds the §11.1 SLOs.",
 		[]float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
 		"route"))
-	AuditDeliveryTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_audit_delivery_total",
-		"AL-5 audit-entry delivery attempts by outcome: success (delivered), failure (rejected by Audit Log, parked failed), error (transient, retried).",
-		"outcome"))
-	AuditEntries = must(gincommon.NewGaugeVec(reg, "iam_catalog_admin_pending_audit_entries",
-		"pending_audit_entries rows awaiting AL-5 delivery, labelled by status (pending|failed).",
-		"status"))
-	AuditDeliveryEnabled = must(gincommon.NewGauge(reg, "iam_catalog_admin_audit_delivery_enabled",
-		"1 when AL-5 audit delivery is configured (AUDIT_LOG_BASE_URL set), 0 when entries only accumulate."))
 }
 
 // must returns c, or panics like MustRegister: a construction or
@@ -208,12 +171,6 @@ func registerOnto(reg prometheus.Registerer) {
 	for _, table := range []string{"departments", "plans", "plan_trial_profiles"} {
 		OptimisticLockConflicts.WithLabelValues(table)
 	}
-	for _, outcome := range []string{AuditOutcomeDelivered, AuditOutcomeRejected, AuditOutcomeRetry} {
-		AuditDeliveryTotal.WithLabelValues(outcome)
-	}
-	for _, status := range []string{"pending", "failed"} {
-		AuditEntries.WithLabelValues(status)
-	}
 	WritesTotal.WithLabelValues("departments", "insert")
 	WritesTotal.WithLabelValues("departments", "update")
 	WritesTotal.WithLabelValues("plans", "update")
@@ -261,21 +218,6 @@ func ObserveRequest(route, status string, seconds float64) {
 	}
 }
 
-// AddAuditDelivery adds n AL-5 delivery attempts with outcome
-// (AuditOutcomeDelivered / AuditOutcomeRejected / AuditOutcomeRetry).
-func AddAuditDelivery(outcome string, n int) {
-	if AuditDeliveryTotal != nil {
-		AuditDeliveryTotal.WithLabelValues(outcome).Add(float64(n))
-	}
-}
-
-// SetPendingAuditEntries sets the pending_audit_entries row count for status.
-func SetPendingAuditEntries(status string, n int64) {
-	if AuditEntries != nil {
-		AuditEntries.WithLabelValues(status).Set(float64(n))
-	}
-}
-
 // Dependency call outcomes on platform_dependency_request_seconds, from the
 // registry's fixed `outcome` vocabulary.
 const (
@@ -296,16 +238,4 @@ func ObserveDependencyCall(dependency, operation, outcome string, seconds float6
 	if DependencyRequestSeconds != nil {
 		DependencyRequestSeconds.WithLabelValues(dependency, operation, outcome).Observe(seconds)
 	}
-}
-
-// SetAuditDeliveryEnabled reports whether AL-5 delivery is configured.
-func SetAuditDeliveryEnabled(enabled bool) {
-	if AuditDeliveryEnabled == nil {
-		return
-	}
-	if enabled {
-		AuditDeliveryEnabled.Set(1)
-		return
-	}
-	AuditDeliveryEnabled.Set(0)
 }

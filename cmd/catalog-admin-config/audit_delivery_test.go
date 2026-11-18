@@ -8,9 +8,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audit"
 	auditconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/config"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 )
 
@@ -69,36 +67,6 @@ func TestValidateRequiredEnv_MalformedAuditConfigPanics(t *testing.T) {
 	mustPanic(t, func() { validateRequiredEnv("dev") })
 	t.Setenv(auditconfig.EnvBaseURL, "http://audit-log:8080")
 	mustNotPanic(t, func() { validateRequiredEnv("dev") })
-}
-
-func TestLegacyAuditMetrics(t *testing.T) {
-	m := legacyAuditMetrics{}
-	for _, tc := range []struct {
-		reason audit.Outcome
-		want   string
-	}{
-		{audit.OutcomeDelivered, catmetrics.AuditOutcomeDelivered},
-		{audit.OutcomeRejected, catmetrics.AuditOutcomeRejected},
-		{audit.OutcomeInvalid, catmetrics.AuditOutcomeRejected},
-		{audit.OutcomeRetry, catmetrics.AuditOutcomeRetry},
-		{audit.OutcomeSkew, catmetrics.AuditOutcomeRetry},
-		{audit.OutcomeNotAdmitted, catmetrics.AuditOutcomeRetry},
-	} {
-		c := catmetrics.AuditDeliveryTotal.WithLabelValues(tc.want)
-		before := testutil.ToFloat64(c)
-		m.Delivered(domain.AuditEntryDepartmentCreated, tc.reason)
-		if got := testutil.ToFloat64(c) - before; got != 1 {
-			t.Fatalf("%s → %s: delta %v", tc.reason, tc.want, got)
-		}
-	}
-
-	m.Backlog(7, 2, time.Minute)
-	if got := testutil.ToFloat64(catmetrics.AuditEntries.WithLabelValues("pending")); got != 7 {
-		t.Fatalf("pending gauge = %v", got)
-	}
-	if got := testutil.ToFloat64(catmetrics.AuditEntries.WithLabelValues("failed")); got != 2 {
-		t.Fatalf("failed gauge = %v", got)
-	}
 }
 
 func TestEnvDuration(t *testing.T) {

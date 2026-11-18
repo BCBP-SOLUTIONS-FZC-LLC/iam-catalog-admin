@@ -30,9 +30,6 @@ func TestRegister_PreInitializesKnownLabels(t *testing.T) {
 	require.NotNil(t, CacheHits)
 	before := testutil.ToFloat64(CacheHits.WithLabelValues("cat:departments"))
 	assert.GreaterOrEqual(t, testutil.CollectAndCount(OptimisticLockConflicts), 2, "departments and plans pre-initialised")
-	for _, status := range []string{"pending", "failed"} {
-		assert.InDelta(t, 0, testutil.ToFloat64(AuditEntries.WithLabelValues(status)), 0)
-	}
 
 	IncCacheHit("cat:departments")
 	assert.InDelta(t, before+1, testutil.ToFloat64(CacheHits.WithLabelValues("cat:departments")), 0)
@@ -58,24 +55,15 @@ func TestHelpers_RecordOnCollectors(t *testing.T) {
 	assert.InDelta(t, 1, delta(WritesTotal.WithLabelValues("plans", "update"), func() { IncWrite("plans", "update") }), 0)
 	assert.InDelta(t, 1, delta(OptimisticLockConflicts.WithLabelValues("departments"), func() { IncOptimisticLockConflict("departments") }), 0)
 	assert.InDelta(t, 1, delta(RequestsTotal.WithLabelValues("/helpers", "200"), func() { ObserveRequest("/helpers", "200", 0.01) }), 0)
-	assert.InDelta(t, 3, delta(AuditDeliveryTotal.WithLabelValues(AuditOutcomeRetry), func() { AddAuditDelivery(AuditOutcomeRetry, 3) }), 0)
-
-	SetPendingAuditEntries("failed", 4)
-	assert.InDelta(t, 4, testutil.ToFloat64(AuditEntries.WithLabelValues("failed")), 0)
-	SetPendingAuditEntries("failed", 0)
-	SetAuditDeliveryEnabled(true)
-	assert.InDelta(t, 1, testutil.ToFloat64(AuditDeliveryEnabled), 0)
-	SetAuditDeliveryEnabled(false)
-	assert.InDelta(t, 0, testutil.ToFloat64(AuditDeliveryEnabled), 0)
 }
 
 // TestHelpers_NilSafeBeforeRegister: before Register every collector is nil
 // and the helpers record nothing instead of panicking (code paths and test
 // binaries that never initialise gincommon's identity).
 func TestHelpers_NilSafeBeforeRegister(t *testing.T) {
-	saved := []any{CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts, RequestsTotal, RequestDuration, AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled}
+	saved := []any{CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts, RequestsTotal, RequestDuration}
 	CacheHits, CacheMisses, WritesTotal, OptimisticLockConflicts, RequestsTotal = nil, nil, nil, nil, nil
-	RequestDuration, AuditDeliveryTotal, AuditEntries, AuditDeliveryEnabled = nil, nil, nil, nil
+	RequestDuration = nil
 	t.Cleanup(func() {
 		CacheHits = saved[0].(*prometheus.CounterVec)
 		CacheMisses = saved[1].(*prometheus.CounterVec)
@@ -83,9 +71,6 @@ func TestHelpers_NilSafeBeforeRegister(t *testing.T) {
 		OptimisticLockConflicts = saved[3].(*prometheus.CounterVec)
 		RequestsTotal = saved[4].(*prometheus.CounterVec)
 		RequestDuration = saved[5].(*prometheus.HistogramVec)
-		AuditDeliveryTotal = saved[6].(*prometheus.CounterVec)
-		AuditEntries = saved[7].(*prometheus.GaugeVec)
-		AuditDeliveryEnabled = saved[8].(prometheus.Gauge)
 	})
 	assert.NotPanics(t, func() {
 		IncCacheHit("cat:departments")
@@ -93,9 +78,6 @@ func TestHelpers_NilSafeBeforeRegister(t *testing.T) {
 		IncWrite("departments", "insert")
 		IncOptimisticLockConflict("plans")
 		ObserveRequest("/x", "200", 0.01)
-		AddAuditDelivery(AuditOutcomeDelivered, 1)
-		SetPendingAuditEntries("pending", 1)
-		SetAuditDeliveryEnabled(true)
 	})
 }
 

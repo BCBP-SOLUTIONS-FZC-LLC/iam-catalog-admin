@@ -13,6 +13,16 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — platform-audit release N+1, the contract; legacy audit metrics retired (2026-11-18)
+
+No environment has run this service in production, so release N+1 follows release N without the usual wait (platform-audit LLD §19.3), and the compatibility period protects nothing.
+
+- **`AdoptAuditOutbox` runs `auditoutbox.FinishAdoption` between `AdoptAsBuilt` and `ApplySchema`.** It drops release N's compatibility trigger, so a pre-library pod's insert is now refused. **Rollback to pre-library code needs `auditoutbox.ReinstallCompat` first.** `AdoptAsBuilt` stays: a fresh database gets the as-built shape from `000002_pending_audit_entries`, and `ApplySchema` refuses it unconverted; on a converted table it is a no-op.
+- **Correction:** release N's README, `.claude/CLAUDE.md` and LLD v1.58 said this release removes the `AdoptAsBuilt` call. It cannot, for the reason above.
+- **`audit-admin discard|resolve -waiting` now works** (release N refused it with `ErrAdoptionPending`).
+- **Tests:** `TestAudit_AdoptedSchema` asserts the trigger is gone; `TestAudit_AsBuiltAdoption` runs release N's expand directly, then this release's `AdoptAuditOutbox` (old insert refused), `ReinstallCompat` (accepted again) and a further run (dropped again); `TestAudit_AdminTool` expects `discard -waiting` to succeed.
+- **Legacy audit metrics and alerts removed:** `iam_catalog_admin_audit_delivery_total`, `iam_catalog_admin_pending_audit_entries` and `iam_catalog_admin_audit_delivery_enabled`, the Runner `Observer` that fed them (`legacyAuditMetrics`), and the `IAMCatalogAdminAuditEntriesRejected` / `IAMCatalogAdminAuditDeliveryStalled` alerts (raw rules and Helm `PrometheusRule`). The library's `platform_audit_*` metrics and `PlatformAudit*` alerts are the only signal; the runbook keeps this service's steps under `PlatformAuditEntriesParked` and `PlatformAuditDeliveryStalled`. `metric-registry.md` regenerated; the e2e binary test now expects `platform_audit_delivery_enabled`.
+
 ### Changed — platform-audit v0.1.2 (2026-11-18)
 
 - **`platform-audit` and `cmd/audittypecheck` v0.1.1 → v0.1.2.** It pins iam-audit-log v0.2.0, whose taxonomy has CAT-5a's `config.plan.trial_profile.updated`. The type is no longer declared deploy-ahead: `audittest.PendingTypes` and `make audit-typecheck`'s `-pending` flag are removed, so `RequireKnownTypes` and the analyzer check it like the other three types. Docs and the go-live checklist now say Audit Log must be at least v0.2.0.

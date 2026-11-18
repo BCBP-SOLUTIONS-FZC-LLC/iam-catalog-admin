@@ -8,7 +8,7 @@ How this service implements the standard defined and enforced by [platform-ginco
 | Identity (`domain`, `service`, `environment`) | `cmd/catalog-admin-config/main.go` → `gincommon.Config`, `TracingConfig`, `pgmetrics.Identity`, `events.MetricsIdentity`; `audit.MetricsIdentity` in `audit_delivery.go` |
 | Collector construction and registration | `internal/adapter/outbound/metrics/metrics.go` (`build`, `Register`) |
 | Request metrics middleware | `internal/adapter/inbound/http/router.go` (`requestMetricsMiddleware`) |
-| Audit-delivery metrics | platform-audit's `platform_audit_*` (`audit.InitMetrics` in `newAuditOutbox`); the legacy `iam_catalog_admin_audit_*` are fed from its Runner by `legacyAuditMetrics` (`Observer`) in `cmd/catalog-admin-config/audit_delivery.go` for the compatibility period |
+| Audit-delivery metrics | platform-audit's `platform_audit_*` (`audit.InitMetrics` in `newAuditOutbox`); the legacy `iam_catalog_admin_audit_*` were retired in platform-audit release N+1 ([migration](migration.md#5-legacy-audit-delivery-metrics-retired-platform-audit-release-n1-2026-11-18)) |
 | Compliance checks in CI | `scripts/validate_metrics.py`, `.github/scripts/metricslint.sh`, `.github/scripts/check-alert-runbooks.py` |
 | Alerts, recording rules, SLOs | `deploy/monitoring/app-alerts.yml`, `slo-rules.yml`, `schema-registry-alerts.yml`, `deploy/helm/templates/prometheusrule.yaml`; platform-audit's vendored rules `deploy/helm/files/platform-audit.rules.yml` (rendered by `prometheusrule-platform-audit.yaml`; raw twin `deploy/monitoring/platform-audit-rules.yml`) |
 | Dashboards, HPA | `deploy/monitoring/dashboards/` (incl. platform-audit's `platform-audit.json`), `deploy/helm/templates/hpa.yaml` |
@@ -47,13 +47,12 @@ Traces carry the same identity (`service.name`, `service.version`, `service.name
 | 2 — IAM domain-shared | `iam_*` | — | 0 |
 | 3 — service-specific | `iam_catalog_admin_*` | `gincommon.NewCounterVec` / `NewGaugeVec` / `NewGauge` / `NewHistogramVec` (`metrics.go`, `build`), which validate the `iam_catalog_admin_` prefix, suffixes and prohibited labels and inject the identity | 9 |
 
-As in iam-org-membership, the collectors are nil until `Register`, which does nothing until `ObservabilityMiddlewares` has fixed the identity (gincommon's constructors need it to derive the allowed prefix). Call sites record through nil-safe helpers (`IncCacheHit`, `IncWrite`, `ObserveRequest`, `AddAuditDelivery`, ...), so a code path or test binary that never initialises gincommon records nothing instead of panicking. Every test binary that reads metric values initialises gincommon with the production identity (`service="iam-catalog-admin"`) in `TestMain` first.
+As in iam-org-membership, the collectors are nil until `Register`, which does nothing until `ObservabilityMiddlewares` has fixed the identity (gincommon's constructors need it to derive the allowed prefix). Call sites record through nil-safe helpers (`IncCacheHit`, `IncWrite`, `ObserveRequest`, `ObserveDependencyCall`, ...), so a code path or test binary that never initialises gincommon records nothing instead of panicking. Every test binary that reads metric values initialises gincommon with the production identity (`service="iam-catalog-admin"`) in `TestMain` first.
 
 Label **values** stay inside the registry vocabulary:
 
-- `iam_catalog_admin_audit_delivery_total{outcome}` uses the registry's fixed `outcome` set, mapped from platform-audit's outcomes: `success` (delivered), `failure` (rejected by Audit Log with a non-retryable 4xx, or an invalid stored row; parked `failed`), `error` (retry — transport, 429 or 5xx — plus `skew` and `not_admitted`; the row waits). Constants `AuditOutcomeDelivered` / `AuditOutcomeRejected` / `AuditOutcomeRetry`.
 - `route` is the Gin route template (`c.FullPath()`), never a raw path with an ID in it.
-- `key` ∈ `cat:departments`, `cat:plans`; `table` ∈ `departments`, `plans`; `op` ∈ `insert`, `update`; `status` (pending audit entries) ∈ `pending`, `failed`.
+- `key` ∈ `cat:departments`, `cat:plans`; `table` ∈ `departments`, `plans`; `op` ∈ `insert`, `update`.
 
 No metric carries a high-cardinality label (`tenant_id`, `user_id`, `event_id`, ...). Known label values are pre-initialised in `Register`, so dashboards show 0 rather than no data before the first event.
 
@@ -61,8 +60,7 @@ No metric carries a high-cardinality label (`tenant_id`, `user_id`, `event_id`, 
 
 - `platform_http_requests_total` / `platform_http_request_duration_seconds` are counted by gincommon for **every** route, with `status_class` and the registry's `request_duration` buckets. `iam_catalog_admin_requests_total{route,status}` / `iam_catalog_admin_request_duration_seconds{route}` are this service's own rollup for the `/api/v1` group only, with the exact status code and buckets on the LLD §11.1 SLO thresholds (15/30/40/100 ms), so the SLO `le` selectors are exact. Generic HTTP alerts use the former; the SLOs and the CAT-I1/CAT-I2 error-rate alert use the latter.
 - `platform_http_request_timeouts_total` is counted by gincommon's timeout middleware (`GinConfig.RequestTimeout`, 30 s). `HandleError` leaves a request-deadline 503 to it rather than writing its own; a client disconnect is recorded as 499.
-- `iam_catalog_admin_pending_audit_entries` is the same table count reported from every replica: aggregate it with `max()`, never `sum()`.
-- `iam_catalog_admin_audit_delivery_total` is recorded only from platform-audit's Runner (`Observer.Delivered`), once per entry per attempt; `platform_audit_*` counts the same attempts under the library's own names (a parallel series for the compatibility period, not a double count of one metric).
+- platform-audit's backlog gauges (`platform_audit_pending_entries`, `…_failed_entries`, …) are the same table count reported from every replica: aggregate them with `max()`, never `sum()`.
 
 ## Adding a metric
 
