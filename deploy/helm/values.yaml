@@ -20,8 +20,10 @@ imagePullSecrets: []
 
 serviceAccount:
   create: true
-  # Leave empty to default to the release's fullname.
-  name: ""
+  # Set explicitly (platform-audit iam-adopters §3): Audit Log admits this
+  # service by its mesh principal, whose name is this account's. A name
+  # derived from a fullnameOverride would get 403 on every AL-5 call.
+  name: iam-catalog-admin
   annotations: {}
   # IRSA role needed only once event publishing is enabled
   # (env.CATALOG_SNS_TOPIC_ARN): sns:Publish on iam-catalog-events plus
@@ -64,7 +66,7 @@ env:
   OBSERVABILITY_DOMAIN: iam
   APP_PORT: "8081"
   # Serve this long after SIGTERM before draining, so the endpoint removal
-  # reaches kube-proxy / the gateway first. Delay + 30s API + 10s metrics drain must fit in
+  # reaches kube-proxy / the gateway first. Delay + 30s API + 15s audit Runner stop + 5s flush must fit in
   # terminationGracePeriodSeconds.
   SHUTDOWN_DELAY: 5s
   # Go GC soft memory limit, ~90% of resources.limits.memory (256Mi), so
@@ -116,15 +118,15 @@ env:
   CATALOG_SNS_TOPIC_ARN: ""
   GLUE_REGISTRY_NAME: ""
   # CAT-1/CAT-2/CAT-5 audit delivery to Audit Log's AL-5 ingest (LLD §7.6.1,
-  # CAT-D14). Audit Log's mesh address (Audit LLD §12/§18.2, AL-Q17, rev
-  # 0.17). Set "" to turn delivery off: entries then accumulate durably in
-  # pending_audit_entries and are delivered once it is set again. When set,
-  # AUDIT_PLATFORM_TENANT_ID is required or the pod fails startup.
+  # CAT-D14) through platform-audit's outbox; every AUDIT_* value is
+  # validated by its config.FromEnv at startup. Audit Log's mesh address
+  # (Audit LLD §12/§18.2, AL-Q17, rev 0.17). Set "" to turn delivery off:
+  # entries then accumulate durably in pending_audit_entries and are
+  # delivered once it is set again. Entries carry Audit Log's platform
+  # tenant (…00b1), written at enqueue.
   AUDIT_LOG_BASE_URL: "http://iam-audit-log.iam.svc.cluster.local:8080"
-  # Audit Log's reserved platform_tenant sentinel (Audit LLD §10.3, AL-D14).
-  # Platform-wide and frozen: set for every environment, validated only
-  # once AUDIT_LOG_BASE_URL is set.
-  AUDIT_PLATFORM_TENANT_ID: "00000000-0000-0000-0000-0000000000b1"
+  # source_service on every entry; must be iam-catalog-admin.
+  AUDIT_SOURCE_SERVICE: iam-catalog-admin
   AUDIT_DELIVERY_INTERVAL: 5s
   AUDIT_DELIVERY_BATCH_SIZE: "50"
   AUDIT_LOG_TIMEOUT: 5s
@@ -163,12 +165,13 @@ secretValues:
   VALKEY_URL: ""
   DOCS_AUTH_TOKEN: ""
 
-# 5s SHUTDOWN_DELAY + 30s API drain + 10s metrics drain (main.go's sequential
-# shutdown timeouts) + 5s buffer for the tracer/logger flush. The metrics
-# server's ReadHeaderTimeout is 5s so it rarely holds for the full 10s; the API
-# serves short operator writes only. No outbox/SQS consumer to drain — this
-# service has neither (LLD §7, CAT-EVT-1/2).
-terminationGracePeriodSeconds: 50
+# 5s SHUTDOWN_DELAY + 30s API drain + max(10s metrics drain, platform-audit
+# Runner stop: AUDIT_LOG_TIMEOUT + 5s, 10–15s) (main.go's shutdown timeouts)
+# + 5s for the tracer/logger flush = 55s. The Runner keeps delivering through
+# the API drain and stops after it; rows it leaves are delivered by the next
+# pod under the same keys. No event outbox or SQS consumer (LLD §7,
+# CAT-EVT-1/2).
+terminationGracePeriodSeconds: 55
 
 podDisruptionBudget:
   enabled: true

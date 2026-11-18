@@ -2,7 +2,7 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-catalog-admin`.
 
-`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.55, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, the audit drainer that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
+`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.55, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, `platform-audit`'s outbox Runner that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
 
 **Does not own:** the audit trail itself (the Audit Log Service is the system of record; this service only buffers entries in `pending_audit_entries` until delivered); the per-tenant feature-flag override delta (`tenants.feature_flags` — stays on Core's own `tenants` row; this service supplies only the baseline `plans.feature_set`, and Core merges the two at I-8 read time); pricing/billing (Billing Service); usage metering against the entitlement ceilings this service defines (Usage & Metering Service); I-8 hot-path entitlement resolution (AuthZ Enrichment, via Core — this service has no relationship with AuthZ Enrichment at all, direct or indirect); tenant-facing department/plan *management* (`GET /api/v1/tenants/:id/departments` stays in Core); credentials, MFA, JWT issuance (Keycloak, via Realm Provisioner).
 
@@ -18,20 +18,22 @@ Clean/hexagonal architecture, same convention as `iam-org-membership`, scaled do
 graph TD
     subgraph cmd["Composition Root — cmd/catalog-admin-config/"]
         main["main.go\nwire pool + cache + repos + services + handlers\nrouter registration · graceful shutdown"]
-        drainer["audit_delivery.go\nstartAuditDelivery · runAuditDelivery\nAL-5 drainer goroutine + backlog gauge"]
+        auditwire["audit_delivery.go\nnewAuditOutbox · platform-audit Enqueuer + Runner\nlegacy audit metrics (Observer)"]
     end
     subgraph core["Core — internal/core/"]
-        service["service/\nDepartmentService · PlanService · AuditDeliveryService\nbusiness rules + cat:* cache read-through · DrainOnce"]
-        port["port/\nDepartmentRepository · PlanRepository · Cache · EventNotifier\nAuditLogClient · PendingAuditEntryRepository · WithAuditRequest"]
+        service["service/\nDepartmentService · PlanService\nbusiness rules + cat:* cache read-through"]
+        port["port/\nDepartmentRepository · PlanRepository · Cache · EventNotifier\nWithAuditRequest"]
         domain["domain/\nDepartment · Plan · BrandingLevel · TenantPlan\nAuditEntry · AuditKey · DomainError catalogue"]
     end
     subgraph adapter["Adapters — internal/adapter/"]
         http["inbound/http/\nGin handlers · DTOs · middleware\nerror-model translation"]
-        pg["outbound/postgres/\nrepositories · pending_audit_entries enqueue + drain\nmigrations · RunMigrations"]
+        pg["outbound/postgres/\nrepositories · in-transaction audit enqueue (audit_outbox.go)\nmigrations · MigrateSchema"]
         valkey["outbound/valkey/\nCache implementation"]
         events["outbound/events/\nSNSEventNotifier · NoopEventNotifier\nGlueCodec · ValidatingCodec"]
-        auditlog["outbound/auditlog/\nAL-5 client (Audit Log)"]
         metrics["outbound/metrics/\niam_catalog_admin_* Prometheus metrics"]
+    end
+    subgraph lib["Shared library — platform-audit"]
+        platformaudit["auditoutbox\nEnqueuer · Runner (AL-5 delivery)\nAdoptAsBuilt · ApplySchema"]
     end
     subgraph pkg["Shared Packages — pkg/"]
         requestctx["requestctx/\nRequestContext{UserID, TenantID, Roles}\nHasRole · IsOperator · IsSystem"]
@@ -42,11 +44,10 @@ graph TD
     main --> valkey
     main --> events
     main --> service
-    main --> drainer
-    drainer --> service
-    drainer --> pg
-    drainer --> auditlog
-    drainer --> metrics
+    main --> auditwire
+    auditwire --> pg
+    auditwire --> metrics
+    auditwire --> platformaudit
     http --> service
     http --> requestctx
     http --> metrics
@@ -55,7 +56,7 @@ graph TD
     pg -.implements.-> port
     valkey -.implements.-> port
     events -.implements.-> port
-    auditlog -.implements.-> port
+    pg --> platformaudit
     pg --> metrics
     valkey --> metrics
 ```
@@ -69,7 +70,7 @@ work at that one seam, not a defect. Eleven components in total: `domain`, `port
 `observability` (`adapter/outbound/metrics` — cross-cutting), `pgstate` (`pkg/pgstate` — SQLSTATE
 class 57/58 helper shared by both adapter layers, which cannot import each other),
 `adapters_inbound` (may import `service`/`port`/`domain`/`requestctx`/`observability`/`pgstate`),
-`adapters_outbound` (`postgres`, `valkey`, `events`, `auditlog` — may import `port`/`domain`/
+`adapters_outbound` (`postgres`, `valkey`, `events` — may import `port`/`domain`/
 `observability`/`pgstate`), `docs_swagger`, `api_embed`, `cmd`.
 
 ---
@@ -89,12 +90,10 @@ graph LR
     pg(["adapter/outbound/postgres"])
     valkey(["adapter/outbound/valkey"])
     events(["adapter/outbound/events"])
-    auditlog(["adapter/outbound/auditlog"])
     metrics(["adapter/outbound/metrics\n(observability)"])
 
     dept_svc(["core/service — DepartmentService"])
     plan_svc(["core/service — PlanService"])
-    audit_svc(["core/service — AuditDeliveryService"])
 
     port(["core/port"])
     domain(["core/domain"])
@@ -104,12 +103,10 @@ graph LR
     main --> pg
     main --> valkey
     main --> events
-    main --> auditlog
     main --> metrics
     main --> port
     main --> dept_svc
     main --> plan_svc
-    main --> audit_svc
 
     http --> dept_svc
     http --> plan_svc
@@ -122,7 +119,6 @@ graph LR
     dept_svc --> domain
     plan_svc --> port
     plan_svc --> domain
-    audit_svc --> port
 
     pg --> port
     pg --> domain
@@ -130,8 +126,6 @@ graph LR
     valkey --> port
     valkey --> metrics
     events --> port
-    auditlog --> port
-    auditlog --> domain
 
     port --> domain
 ```
@@ -204,7 +198,8 @@ Route table, exactly as registered in `router.go`'s `NewRouter` (the single sour
 `main.go` and `test/e2e`'s harness call into):
 
 ```
-GET    /healthz                          (unconditional 200, gincommon.HealthHandler())
+GET    /healthz                          (liveness: gincommon.HealthHandler(), 503 only if the
+                                           platform-audit Runner has stalled — never on a dependency)
 GET    /readyz                           (checks Postgres + Valkey health)
 GET    /swagger/*any                     (Swagger UI; active outside `production`, opt-in +
                                            bearer-token-gated via DOCS_ENABLED/DOCS_AUTH_TOKEN
@@ -289,7 +284,8 @@ code path are structurally identical, not two copies that could silently diverge
 
 Inside that one transaction (LLD §7.6.1), the pre-image `SELECT ... FOR UPDATE` is the "before"
 half of the audit diff, locked so no other write lands in between (a missing row `404`s there);
-after the `UPDATE`, `enqueueAuditFromTx` inserts the `config.department.updated` entry
+after the `UPDATE`, `enqueueAudit` (`audit_outbox.go`, through `platform-audit`'s
+`auditoutbox.Enqueuer`) inserts the `config.department.updated` entry
 (`domain.DepartmentUpdatedAudit`'s before/after diff) under `domain.AuditKey`. CAT-1's `Insert()`
 and CAT-5's `PlanRepository.Update()` enqueue theirs the same way (CAT-5's audit diff covers every plan
 column, including `audit_query_window_days`, `llm_token_quota_monthly`, `api_request_budget_monthly`, and `api_rate_limit_rps`, plus each `feature_set.<key>`). A no-op PATCH bumps no
@@ -299,77 +295,87 @@ repository port or service signature changed.
 
 ## Audit delivery
 
-A drainer goroutine in every pod (`cmd/catalog-admin-config/audit_delivery.go` →
-`AuditDeliveryService.DrainOnce` → `internal/adapter/outbound/auditlog`) delivers
-`pending_audit_entries` rows to Audit Log's AL-5 direct-write ingest
-(`POST /api/v1/internal/audit-entries`) every `AUDIT_DELIVERY_INTERVAL` (5s), up to
-`AUDIT_DELIVERY_BATCH_SIZE` (50) rows per claim:
+Delivery is `platform-audit` v0.1.0 in outbox mode (iam-adopters §5.2). `newAuditOutbox`
+(`cmd/catalog-admin-config/audit_delivery.go`) builds one `auditoutbox.Enqueuer`, injected into
+both repositories (`WithAuditEnqueuer`), and one `auditoutbox.Runner` per pod on the app pool —
+`pending_audit_entries` has no RLS, so that pool sees every row. The Runner delivers rows to Audit
+Log's AL-5 direct-write ingest (`POST /api/v1/internal/audit-entries`) every
+`AUDIT_DELIVERY_INTERVAL` (5s), up to `AUDIT_DELIVERY_BATCH_SIZE` (50) rows per claim:
 
 > Source: [`docs/architecture/mermaid/audit-delivery.mmd`](docs/architecture/mermaid/audit-delivery.mmd)
 
 ```mermaid
 sequenceDiagram
-    participant D as Drainer goroutine<br/>(audit_delivery.go)
-    participant S as AuditDeliveryService
-    participant R as PendingAuditEntryRepository
+    participant W as Write transaction<br/>(department/plan repository)
     participant DB as Postgres (pending_audit_entries)
+    participant RN as platform-audit Runner<br/>(one per pod, app pool)
     participant AL as Audit Log AL-5<br/>POST /api/v1/internal/audit-entries
+    participant O as legacyAuditMetrics<br/>(Observer, audit_delivery.go)
+
+    W->>DB: enqueueAudit → Enqueuer.Enqueue (same tx)<br/>id = Idempotency-Key = AuditKey, tenant_id = PlatformTenantID
+    Note over W,DB: invalid entry: logged, counted, skipped — the write commits<br/>other DB error: the write rolls back
 
     loop every AUDIT_DELIVERY_INTERVAL (5s)
-        D->>S: DrainOnce(ctx, batch)
-        S->>R: ClaimDue(ctx, batch)
-        R->>DB: UPDATE ... attempts+1, next_attempt_at = now() + lease<br/>WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)
-        Note over R,DB: lease = batch × AUDIT_LOG_TIMEOUT + 30s<br/>undecodable rows parked 'failed' here
-        DB-->>R: claimed rows
-        R-->>S: []PendingAuditEntry
+        RN->>DB: claim up to AUDIT_DELIVERY_BATCH_SIZE due rows under a lease<br/>(AUDIT_DELIVERY_CLAIM_LEASE, default max(1m, timeout + 35s))
+        DB-->>RN: claimed rows
         loop each claimed row
-            S->>AL: WriteEntry(Idempotency-Key = row id, entry + platform tenant)
+            RN->>AL: Idempotency-Key, x-tenant-roles: iam-system,<br/>x-user-id: …00a1, x-tenant-id: platform tenant
             alt 201 / 200 (replay)
-                AL-->>S: ok
-                S->>R: MarkDelivered (DELETE)
+                AL-->>RN: ok
+                RN->>DB: DELETE row
+                RN->>O: Delivered(delivered) → outcome=success
             else 429 / 5xx / transport error
-                AL-->>S: transient
-                S->>R: MarkRetry (backoff min(2^attempts s, 5 min))
+                AL-->>RN: transient
+                RN->>DB: retry with backoff (≤ AUDIT_DELIVERY_BACKOFF_MAX, 5m);<br/>parked 'failed' after AUDIT_DELIVERY_MAX_ATTEMPTS (50)
+                RN->>O: Delivered(retry) → outcome=error
+            else 422 UNKNOWN_ENTRY_TYPE (skew) / 401 / 403 (not_admitted)
+                AL-->>RN: not yet accepted
+                RN->>DB: row waits (not parked)
+                RN->>O: Delivered(skew / not_admitted) → outcome=error
             else other 4xx
-                AL-->>S: ErrAuditEntryRejected
-                S->>R: MarkFailed (status = 'failed')
+                AL-->>RN: rejected
+                RN->>DB: park row 'failed'
+                RN->>O: Delivered(rejected) → outcome=failure
             end
         end
-        S-->>D: DrainResult{Delivered, Rejected, Retried}
-        D->>D: iam_catalog_admin_audit_delivery_total{outcome} += counts
-        alt Delivered == batch
-            D->>S: DrainOnce again at once
-        else any failure or short batch
-            D->>S: Backlog(ctx)
-            D->>D: iam_catalog_admin_pending_audit_entries{status} = counts
-            D->>D: wait for next tick
-        end
+        RN->>O: Backlog(pending, failed) → iam_catalog_admin_pending_audit_entries{status}
     end
 ```
 
-- **Claim** — `FOR UPDATE SKIP LOCKED`, so replicas never double-claim. The claim bumps `attempts`
-  and **leases** each row for batch × `AUDIT_LOG_TIMEOUT` + 30 s (280 s by default,
-  `PendingAuditEntryRepository.WithClaimLease`): rows are delivered one after another, so the lease
-  must outlast the whole batch or another replica would re-claim and re-send a row still waiting
-  its turn. An undecodable row is parked `failed` inside the claim rather than blocking the rows
-  behind it.
-- **Deliver** — as the `iam-system` principal, with Audit Log's platform-scope tenant sentinel
-  (`AUDIT_PLATFORM_TENANT_ID`) as `tenant_id`, since every entry here is global. `201`/`200`
-  deletes the row; `429`/`5xx`/transport errors leave it pending, and `MarkRetry` replaces the
-  lease with the backoff `min(2^attempts s, 5 min)`; any other `4xx` parks it `failed`. The row id
-  is the AL-5 `Idempotency-Key` (`domain.AuditKey` =
-  `uuidv5(<table>:<id or code>:<record_version>:<updated_at µs>)`, unique even after a restore
-  rolls `record_version` back), so a redelivery never double-records.
-- **Re-drain** — only a fully delivered batch drains again at once; a batch with any failure waits
-  for the next tick, so an Audit Log outage isn't hammered with the whole backlog back to back.
+- **Enqueue** — inside the write's transaction. `tenant_id` is `audit.PlatformTenantID` (Audit
+  Log's platform-scope tenant), written at enqueue since every entry here is global. The key is
+  `domain.AuditKey` = `uuidv5(<table>:<id or code>:<record_version>:<updated_at µs>)` (unique even
+  after a restore rolls `record_version` back), passed verbatim with `EnqueueConfig.IDFromKey`, so
+  row id = `Idempotency-Key` exactly as the pre-library code wrote it and a redelivery never
+  double-records. An entry the library rejects as invalid is logged, counted and skipped — the
+  write still commits (PA-INV-1); any other DB error rolls the write back.
+- **Claim** — the Runner **leases** each claimed row (`AUDIT_DELIVERY_CLAIM_LEASE`, default
+  max(1m, `AUDIT_LOG_TIMEOUT` + 35s)), so replicas never double-claim or re-send a row mid-batch.
+- **Deliver** — as the `iam-system` principal (`x-tenant-roles: iam-system`, `x-user-id: …00a1`,
+  `x-tenant-id` = the platform tenant, `Idempotency-Key`). `201`/`200` deletes the row;
+  `429`/`5xx`/transport errors retry with backoff up to `AUDIT_DELIVERY_BACKOFF_MAX` (5m), and the
+  row is parked `failed` once `AUDIT_DELIVERY_MAX_ATTEMPTS` (50) is spent; `422 UNKNOWN_ENTRY_TYPE`
+  (skew — Audit Log doesn't know the type yet) and `401`/`403` (`not_admitted`) wait without being
+  parked; any other `4xx` parks it `failed`. Parked rows are requeued, discarded or resolved with
+  `catalog-admin-config audit-admin` (requeue / discard / resolve over `auditoutbox`'s audited helpers).
+- **Deploy-ahead type** — `config.plan.trial_profile.updated` (CAT-5a) is not in Audit Log's
+  taxonomy yet: it is declared pending (`audittest.PendingTypes`, `test/unit/audit_types_test.go`;
+  `make audit-typecheck`) and its rows wait as skew until Audit Log ships it.
 - **Metadata cap** — `capMetadata` keeps each entry's `metadata` within AL-5's 8 KiB limit: an
   oversized entry (a large `feature_set` replacement, a very long name) records `truncated: true`
   plus the sorted `changed_fields` (or only `changed_field_count`) instead of before/after values,
   rather than being permanently rejected with `422 metadata_too_large`.
-- **Off until configured** — with `AUDIT_LOG_BASE_URL` unset the drainer doesn't start and
+- **Off until configured** — with `AUDIT_LOG_BASE_URL` unset the Runner has no client and
   entries accumulate durably, so nothing is lost if this service deploys before Audit Log. The
-  backlog gauge is still reported (`runAuditBacklog`) and `iam_catalog_admin_audit_delivery_enabled`
-  is `0`, so a forgotten URL still raises `IAMCatalogAdminAuditDeliveryStalled`.
+  backlog gauges are still reported and `iam_catalog_admin_audit_delivery_enabled` is `0`, so a
+  forgotten URL still raises `IAMCatalogAdminAuditDeliveryStalled`.
+- **Fails fast on misconfiguration** — a malformed `AUDIT_*` value (`config.FromEnv`;
+  `AUDIT_SOURCE_SERVICE` must be `iam-catalog-admin`) fails startup in `validateRequiredEnv`, and
+  `auditoutbox.CheckEnqueueAccess` fails it if the app role can't insert into the table.
+- **Liveness** — `/healthz` checks `runner.Alive()` (`RouterConfig.AuditRunner`): it fails only
+  when the delivery loop itself has stalled, never on an Audit Log outage, and is not in `/readyz`.
+- **Shutdown** — after the HTTP drain, `runner.Stop` (10 s, the in-flight batch) runs in parallel
+  with the metrics server's 10 s shutdown; a delivery it cuts off is retried later under the same key.
 
 `pending_audit_entries` is a delivery buffer, not an audit store — the distinction from the local
 `audit_log` table CAT-D10 rejected. Nothing on the request path calls Audit Log, so a down or slow
@@ -570,7 +576,12 @@ pg collectors together.
   Audit delivery adds `iam_catalog_admin_audit_delivery_total{outcome}`
   (`success` delivered / `failure` rejected / `error` retried), the `iam_catalog_admin_pending_audit_entries{status}`
   backlog gauge (reported even while delivery is disabled) and the
-  `iam_catalog_admin_audit_delivery_enabled` gauge, all recorded by the drainer loop.
+  `iam_catalog_admin_audit_delivery_enabled` gauge, fed from `platform-audit`'s Runner
+  (`Observer` = `legacyAuditMetrics`) during the library's compatibility period. The library adds
+  its own `platform_audit_*` metrics and `platform_dependency_request_seconds{dependency="auditlog",
+  operation="write_entry"}` (the same series as before); its alert rules are vendored as
+  `deploy/helm/files/platform-audit.rules.yml` (raw twin `deploy/monitoring/platform-audit-rules.yml`)
+  with the dashboard `deploy/monitoring/dashboards/platform-audit.json`.
 - **Tracing** — OTel via `gincommon.InitTracingWithConfig` (always installed, with the same
   service/version/domain/environment identity as metrics; OTLP export is a no-op until
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and `OTEL_TRACES_EXPORTER=none` turns it off), plus a
@@ -650,8 +661,8 @@ retry-storm or a tooling bug, not expected contention (LLD §9.1).
   published best-effort via `platform-events.Publisher` after the DB commit, capped at 3 s; a
   publish failure is logged and the write still succeeds (cache TTL is the correctness backstop —
   CAT-D7). The one durable-delivery
-  path is `pending_audit_entries` → AL-5: a crash mid-delivery re-delivers the row once its claim
-  lease lapses, and the stable idempotency key makes that harmless.
+  path is `pending_audit_entries` → AL-5 (`platform-audit`'s Runner): a crash mid-delivery
+  re-delivers the row once its claim lease lapses, and the stable idempotency key makes that harmless.
 - **`/readyz` fails on a Valkey-only outage** (CAT-D11) even though the cache is otherwise
   advisory — a *sustained* outage, unmonitored, would otherwise silently amplify load onto
   Postgres with no external signal until it too degrades; `readyz` failing fast surfaces the
@@ -679,7 +690,7 @@ call *to* this service:
 |---|---|
 | Cache is never the source of truth (CAT-FAIL-1) | Every read path falls through to Postgres on a miss/timeout/outage |
 | Every write changes one business row, with its audit entry in the same transaction (CAT-FAIL-3) | No partial-write failure mode beyond standard Postgres semantics; a committed CAT-1/2/5 write always has its `pending_audit_entries` row |
-| Audit delivery never fails or slows a write (CAT-D14) | Only the background drainer calls AL-5; nothing on the request path waits on Audit Log |
+| Audit delivery never fails or slows a write (CAT-D14) | Only the background `platform-audit` Runner calls AL-5; nothing on the request path waits on Audit Log |
 | `DepartmentCatalogChanged` published best-effort after CAT-1/CAT-2 (CAT-EVT-1) | Fire-and-forget via `platform-events.Publisher` (`SNSEventNotifier`); publish error never fails the write; cache TTL is the correctness backstop (see "Event and outbox flow") |
 | No events consumed (CAT-EVT-2) | No SQS consumer, no `processed_events` table. Uses `platform-events.Publisher` for SNS publishing only (no outbox, no consumer); the payload is Glue-framed (CAT-EVT-3). |
 | Department `code` is globally unique and immutable after creation (D-2/D-10) | Enforced by DB trigger (`prevent_department_code_change`), not Go |
@@ -697,7 +708,7 @@ call *to* this service:
 ### Container image
 
 Single binary (`bin/catalog-admin-config`), one process, no second process to give a background
-job to (there is nothing here to reconcile; the audit drainer is an in-process goroutine). Distroless final stage (`Dockerfile`, non-root UID
+job to (there is nothing here to reconcile; the `platform-audit` Runner is an in-process goroutine). Distroless final stage (`Dockerfile`, non-root UID
 65532), same base-image-pinning convention as `iam-org-membership`. `docker-compose.yml` is
 local-dev-only: Postgres + Valkey + Floci (`floci/floci:2.1.0-compat` — SNS/SQS emulator for the
 `iam-catalog-events` topic, the `catalog-orgm-q`/`catalog-groupmap-q` queues, and the
@@ -711,15 +722,19 @@ topology on container start via Floci's ready-hook mount.
 seven. HPA: `minReplicas: 2` / `maxReplicas: 4`, CPU 70% / memory 75% (no custom RPS metric —
 checked directly against `iam-user-profile`'s own `prometheus-adapter-rule.yaml` and found this
 service's read-heavy/write-rare MVP scale doesn't warrant one). PDB `minAvailable: 1`.
-`terminationGracePeriodSeconds: 50` (5s `SHUTDOWN_DELAY` — the app keeps serving while the
+`terminationGracePeriodSeconds: 55` (5s `SHUTDOWN_DELAY` — the app keeps serving while the
 endpoint removal propagates, since the distroless image has no `sleep` for a `preStop` hook — then
-the 30s API and 10s metrics drains, + 5s buffer; no outbox to drain, unlike `iam-org-membership`'s 75s).
+the 30s API drain, then the 10s metrics shutdown in parallel with the audit Runner's `Stop`
+(`AUDIT_LOG_TIMEOUT` + 5s, 10–15s), + 5s for the tracer/logger flush; no event outbox to drain, unlike `iam-org-membership`'s 75s).
 `GOMEMLIMIT: 230MiB`, ~90% of the 256Mi limit. A writable `/tmp` `emptyDir` is mounted despite
 `readOnlyRootFilesystem: true`, since anything in the process or its dependencies that assumes a
 writable temp dir would otherwise fail at the syscall. NetworkPolicy admits the API port from the ingress
 controller's namespace and the named callers in `networkPolicy.internalCallers` (org-membership,
 group-mapping, audit-log, delegation by `app.kubernetes.io/name` — not the whole namespace, since roles are
 trusted gateway headers), plus an `observability`-namespace `prometheus` scrape on the metrics port.
+`serviceAccount.name` is set explicitly to `iam-catalog-admin`: Audit Log admits AL-5 callers by
+mesh principal, so a name derived from a `fullnameOverride` would get `403` on every call. The
+chart also renders `platform-audit`'s alert rules (`templates/prometheusrule-platform-audit.yaml`).
 Egress to another IAM service exists only for Audit Log (`networkPolicy.auditLogEgress`, port
 8080), rendered only when `env.AUDIT_LOG_BASE_URL` is set (the chart default, `http://iam-audit-log.iam.svc.cluster.local:8080`);
 Audit Log shares this namespace, so the peer has no `namespaceSelector` (same namespace only) and an empty `podSelector` until Audit Log's pod labels are published.
@@ -729,10 +744,15 @@ Audit Log shares this namespace, so the peer has no `namespaceSelector` (same na
 Since this service had never been deployed, its original schema was consolidated into one
 `000001_init_schema` migration rather than an incremental history with dead expand/contract steps
 to carry forward. `000002_pending_audit_entries` is additive and forward-only on top of it.
-Only two migrations exist now.
+Startup runs `postgres.MigrateSchema`: the domain migrations, then `AdoptAuditOutbox` on the
+migrator DSN — `auditoutbox.AdoptAsBuilt(AsBuiltCatalogAdmin)` converts the as-built table to
+`platform-audit`'s shape, then `auditoutbox.ApplySchema` applies the library's own migrations
+(tracked in `platform_audit_schema_migrations`). This release is the expand: a compatibility
+trigger keeps an older pod's inserts valid during rollout or rollback, and the library schema
+holds at version 1 until the next release runs `auditoutbox.FinishAdoption`.
 `MIGRATION_DATABASE_URL` (a direct, non-PgBouncer DSN) is required whenever `PG_BOUNCER_MODE=true`,
 because the migration runner's `pg_advisory_lock` is session-scoped and breaks under transaction
-pooling. `RunMigrations` runs under its own 60s timeout (not the process's unbounded background
+pooling. `MigrateSchema` runs under its own 60s timeout (not the process's unbounded background
 context) so a wedged advisory lock from a prior crashed pod fails fast with a diagnosable log line
 rather than hanging until Kubernetes' startup-probe budget eventually kills the pod.
 
@@ -840,7 +860,7 @@ call on the request path (its one outbound call, Audit Log AL-5, is background-o
 | **Spoofing** | A gateway-injected identity header is forged to impersonate an operator | `IdentityBridgeMiddleware` / `RequireOperatorRole` | The gateway strips client-supplied identity headers before mesh entry, and the NetworkPolicy limits which in-cluster pods can send them at all; operator routes refuse the `iam-system` service identity, so a write can never be audited without an actor. This service validates header shape and role membership but does not itself re-authenticate — a compromised gateway is out of this service's blast-radius control, consistent with the platform-wide mesh-mTLS model |
 | **Tampering** | A write updates a row concurrently with another, silently discarding one change | `record_version` optimistic locking | `UPDATE ... WHERE record_version=$N` returns 0 rows on a stale write → `409 optimistic_lock_conflict`, never a silent last-write-wins |
 | **Tampering** | A system department's `code`/`name`/lifecycle state is mutated outside its immutability contract | DB triggers + service-layer checks | `prevent_department_code_change`/`prevent_system_department_name_change` triggers plus `chk_system_department_active` CHECK are DB-level backstops for the same rule the handler already enforces at the request-shape level (raw-JSON pre-check on `code`/`is_system`) |
-| **Repudiation** | An operator write with no auditable actor | CAT-1/CAT-2/CAT-5 writes | Every CAT-1/CAT-2/CAT-5 write enqueues an audit entry (actor, IP, user agent, trace ID, before/after diff) in its own transaction, delivered to the Audit Log Service's AL-5 ingest by the background drainer (CAT-D14, CAT-Q7 resolved) — a committed write can't lose its entry, and a permanently rejected one raises `IAMCatalogAdminAuditEntriesRejected`. Structured request logging (`gincommon.ObservabilityMiddlewares`, `trace_id`/`request_id`/the operator's `sub`) remains alongside it |
+| **Repudiation** | An operator write with no auditable actor | CAT-1/CAT-2/CAT-5 writes | Every CAT-1/CAT-2/CAT-5 write enqueues an audit entry (actor, IP, user agent, trace ID, before/after diff) in its own transaction, delivered to the Audit Log Service's AL-5 ingest by the background `platform-audit` Runner (CAT-D14, CAT-Q7 resolved) — a committed write can't lose its entry, and a permanently rejected one raises `IAMCatalogAdminAuditEntriesRejected`. Structured request logging (`gincommon.ObservabilityMiddlewares`, `trace_id`/`request_id`/the operator's `sub`) remains alongside it |
 | **Information Disclosure** | Cache poisoning — a compromised `cat:departments`/`cat:plans` entry serves fabricated data | Valkey (`cat:*`) | Advisory-only (CAT-FAIL-1): every consumer already treats this service's data as a cached snapshot bounded by TTL, and a fabricated cache entry here would propagate no further than any other stale-data scenario this service's design already tolerates |
 | **Information Disclosure** | Neither catalog table holds PII, so there is no cross-tenant or cross-user leakage surface there | N/A / `pending_audit_entries` | Confirmed structurally: neither `departments` nor `plans` carries a `tenant_id` or a `user_id` column. The one exception is transient: an undelivered `pending_audit_entries` row carries the operator's user ID, IP and user agent (LLD §15.1), deleted once Audit Log accepts it |
 | **Denial of Service** | A caller floods CAT-1/CAT-2/CAT-5 writes | `RequireOperatorRole` + the platform's rate limiting upstream | Writes are operator-only and rare by design; a sustained nonzero `iam_catalog_admin_optimistic_lock_conflicts_total` rate is itself the early-warning signal for this pattern (LLD §9.1) |

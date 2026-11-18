@@ -11,7 +11,7 @@ Editor) without pulling the whole markdown file apart — same convention as
 | `mermaid/package-dependencies.mmd` | "Package dependency graph" |
 | `mermaid/request-flow.mmd` | "Request flow" |
 | `mermaid/write-flow.mmd` | "Write flow" (CAT-2, incl. the `FOR UPDATE` pre-image + audit enqueue) |
-| `mermaid/audit-delivery.mmd` | "Audit delivery" (the AL-5 drainer loop) |
+| `mermaid/audit-delivery.mmd` | "Audit delivery" (in-transaction enqueue + the `platform-audit` Runner loop) |
 | `mermaid/cache-strategy.mmd` | "Cache strategy" |
 
 To regenerate the embedded copies after editing a `.mmd` file, paste its contents into the

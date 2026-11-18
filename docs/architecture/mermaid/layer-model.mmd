@@ -1,20 +1,22 @@
 graph TD
     subgraph cmd["Composition Root — cmd/catalog-admin-config/"]
         main["main.go\nwire pool + cache + repos + services + handlers\nrouter registration · graceful shutdown"]
-        drainer["audit_delivery.go\nstartAuditDelivery · runAuditDelivery\nAL-5 drainer goroutine + backlog gauge"]
+        auditwire["audit_delivery.go\nnewAuditOutbox · platform-audit Enqueuer + Runner\nlegacy audit metrics (Observer)"]
     end
     subgraph core["Core — internal/core/"]
-        service["service/\nDepartmentService · PlanService · AuditDeliveryService\nbusiness rules + cat:* cache read-through · DrainOnce"]
-        port["port/\nDepartmentRepository · PlanRepository · Cache · EventNotifier\nAuditLogClient · PendingAuditEntryRepository · WithAuditRequest"]
+        service["service/\nDepartmentService · PlanService\nbusiness rules + cat:* cache read-through"]
+        port["port/\nDepartmentRepository · PlanRepository · Cache · EventNotifier\nWithAuditRequest"]
         domain["domain/\nDepartment · Plan · BrandingLevel · TenantPlan\nAuditEntry · AuditKey · DomainError catalogue"]
     end
     subgraph adapter["Adapters — internal/adapter/"]
         http["inbound/http/\nGin handlers · DTOs · middleware\nerror-model translation"]
-        pg["outbound/postgres/\nrepositories · pending_audit_entries enqueue + drain\nmigrations · RunMigrations"]
+        pg["outbound/postgres/\nrepositories · in-transaction audit enqueue (audit_outbox.go)\nmigrations · MigrateSchema"]
         valkey["outbound/valkey/\nCache implementation"]
         events["outbound/events/\nSNSEventNotifier · NoopEventNotifier\nGlueCodec · ValidatingCodec"]
-        auditlog["outbound/auditlog/\nAL-5 client (Audit Log)"]
         metrics["outbound/metrics/\niam_catalog_admin_* Prometheus metrics"]
+    end
+    subgraph lib["Shared library — platform-audit"]
+        platformaudit["auditoutbox\nEnqueuer · Runner (AL-5 delivery)\nAdoptAsBuilt · ApplySchema"]
     end
     subgraph pkg["Shared Packages — pkg/"]
         requestctx["requestctx/\nRequestContext{UserID, TenantID, Roles}\nHasRole · IsOperator · IsSystem"]
@@ -25,11 +27,10 @@ graph TD
     main --> valkey
     main --> events
     main --> service
-    main --> drainer
-    drainer --> service
-    drainer --> pg
-    drainer --> auditlog
-    drainer --> metrics
+    main --> auditwire
+    auditwire --> pg
+    auditwire --> metrics
+    auditwire --> platformaudit
     http --> service
     http --> requestctx
     http --> metrics
@@ -38,6 +39,6 @@ graph TD
     pg -.implements.-> port
     valkey -.implements.-> port
     events -.implements.-> port
-    auditlog -.implements.-> port
+    pg --> platformaudit
     pg --> metrics
     valkey --> metrics

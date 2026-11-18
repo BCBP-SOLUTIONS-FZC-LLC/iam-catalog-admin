@@ -48,6 +48,7 @@ func TestValidateRequiredEnv_ProdRequiresRedissURL(t *testing.T) {
 
 func TestValidateRequiredEnv_ProdAcceptsRedissURL(t *testing.T) {
 	t.Setenv("VALKEY_URL", "rediss://localhost:6379")
+	t.Setenv("AUDIT_LOG_BASE_URL", "http://iam-audit-log.iam.svc.cluster.local:8080")
 	t.Setenv("DATABASE_URL", "postgres://localhost/catalog_admin?sslmode=require")
 	mustNotPanic(t, func() { validateRequiredEnv("prod") })
 }
@@ -107,6 +108,7 @@ func TestValidatePostgresConfig_ProdIgnoresUnrelatedWarnings(t *testing.T) {
 // plain JSON; startup refuses. The chart's APP_ENV=prod must be covered.
 func TestValidateRequiredEnv_TopicWithoutGlueRegistry(t *testing.T) {
 	t.Setenv("VALKEY_URL", "rediss://localhost:6379")
+	t.Setenv("AUDIT_LOG_BASE_URL", "http://iam-audit-log.iam.svc.cluster.local:8080")
 	t.Setenv("CATALOG_SNS_TOPIC_ARN", "arn:aws:sns:ap-south-1:000000000000:iam-catalog-events")
 	t.Setenv("GLUE_REGISTRY_NAME", "")
 	for _, env := range []string{"prod", "staging"} {
@@ -149,4 +151,17 @@ func TestBuildEventCodec_NoRegistryValidatesPlainJSON(t *testing.T) {
 	if _, _, err := codec.Encode(context.Background(), "DepartmentCatalogChanged", json.RawMessage(`{"code":"X"}`)); err == nil {
 		t.Fatal("an invalid payload must be rejected even without a registry")
 	}
+}
+
+// Outside dev an empty AUDIT_LOG_BASE_URL would start the Runner with
+// delivery disabled; startup refuses. Dev keeps allowing it.
+func TestValidateRequiredEnv_AuditLogURLRequiredOutsideDev(t *testing.T) {
+	t.Setenv("VALKEY_URL", "rediss://localhost:6379")
+	t.Setenv("DATABASE_URL", "postgres://localhost/catalog_admin?sslmode=require")
+	t.Setenv("AUDIT_LOG_BASE_URL", " ")
+	for _, env := range []string{"prod", "staging"} {
+		mustPanic(t, func() { validateRequiredEnv(env) })
+	}
+	t.Setenv("AUDIT_LOG_BASE_URL", "")
+	mustNotPanic(t, func() { validateRequiredEnv("dev") })
 }

@@ -347,7 +347,7 @@
       "id": 10,
       "title": "AL-5 Dependency Call Duration (p50/p95/p99)",
       "type": "timeseries",
-      "description": "Outbound AL-5 audit-entry delivery call latency via platform_dependency_request_seconds{dependency=auditlog}. Tier 1 platform-shared metric.",
+      "description": "Outbound AL-5 audit-entry delivery call latency via platform_dependency_request_seconds{dependency=auditlog}, observed by platform-audit's client. Tier 1 platform-shared metric. Delivery health (backlog, lag, outcomes) is on the platform-audit dashboard (dashboards/platform-audit.json).",
       "gridPos": {
         "x": 0,
         "y": 27,

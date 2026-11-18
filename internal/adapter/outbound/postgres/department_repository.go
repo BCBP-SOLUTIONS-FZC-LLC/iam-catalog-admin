@@ -8,19 +8,31 @@ import (
 	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
 type DepartmentRepository struct {
-	pool *pgcommon.Pool
+	pool  *pgcommon.Pool
+	audit *auditoutbox.Enqueuer
 }
 
 var _ port.DepartmentRepository = (*DepartmentRepository)(nil)
 
 func NewDepartmentRepository(pool *pgcommon.Pool) *DepartmentRepository {
-	return &DepartmentRepository{pool: pool}
+	return &DepartmentRepository{pool: pool, audit: defaultAuditEnqueuer}
+}
+
+// WithAuditEnqueuer sets the platform-audit Enqueuer the audited writes
+// enqueue through (the composition root's, built from AUDIT_*). Ignored if
+// enq is nil.
+func (r *DepartmentRepository) WithAuditEnqueuer(enq *auditoutbox.Enqueuer) *DepartmentRepository {
+	if enq != nil {
+		r.audit = enq
+	}
+	return r
 }
 
 const departmentSelectColumns = `id, code, name, is_system, is_active, record_version, created_at, updated_at`
@@ -122,7 +134,7 @@ func (r *DepartmentRepository) Insert(ctx context.Context, d *domain.Department)
 		}
 		// CAT-1's AL-5 audit entry, in this same transaction (LLD §7.6.1).
 		entry := domain.DepartmentCreatedAudit(created, port.AuditRequestFromContext(ctx))
-		if err := enqueueAuditFromTx(ctx, tx, domain.AuditKey("departments", created.ID.String(), created.RecordVersion, created.UpdatedAt), entry); err != nil {
+		if err := enqueueAudit(ctx, tx, r.audit, domain.AuditKey("departments", created.ID.String(), created.RecordVersion, created.UpdatedAt), entry); err != nil {
 			return err
 		}
 		out = created
@@ -168,7 +180,7 @@ func (r *DepartmentRepository) Update(ctx context.Context, id uuid.UUID, name *s
 			return err
 		}
 		entry := domain.DepartmentUpdatedAudit(before, updated, port.AuditRequestFromContext(ctx))
-		if err := enqueueAuditFromTx(ctx, tx, domain.AuditKey("departments", updated.ID.String(), updated.RecordVersion, updated.UpdatedAt), entry); err != nil {
+		if err := enqueueAudit(ctx, tx, r.audit, domain.AuditKey("departments", updated.ID.String(), updated.RecordVersion, updated.UpdatedAt), entry); err != nil {
 			return err
 		}
 		out = updated

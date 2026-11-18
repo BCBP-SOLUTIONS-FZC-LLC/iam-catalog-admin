@@ -55,8 +55,10 @@ var auditNamespace = uuid.NewSHA1(uuid.NameSpaceURL, []byte("urn:bcbp:iam-catalo
 
 // AuditKey returns the AL-5 Idempotency-Key for the write that left row
 // (table, id) at recordVersion, committed at at (the row's updated_at).
-// The key is minted once, at enqueue, and stored as the buffer row's id, so
-// every delivery retry reuses it.
+// The key is minted once, at enqueue, and stored as the buffer row's id and
+// idempotency_key (platform-audit IDFromKey), so every delivery retry reuses
+// it. Its format predates platform-audit and is kept verbatim so old and new
+// pods agree on it during the as-built adoption (iam-adopters §5.2).
 //
 // recordVersion alone is not enough. It is unique per change only while
 // history moves forward: after a database restore to an older backup, the
@@ -93,8 +95,8 @@ type AuditRequest struct {
 
 // AuditEntry is one AL-5 request body, minus tenant_id. Every entry this
 // service produces is platform-owned (a global catalog change, not a
-// tenant's), so tenant_id is the platform-scope tenant sentinel, which the
-// delivery client stamps at send time instead of storing it here.
+// tenant's), so the postgres adapter writes tenant_id as platform-audit's
+// PlatformTenantID when it enqueues the entry.
 type AuditEntry struct {
 	EntryType       string          `json:"entry_type"`
 	Action          string          `json:"action"`
@@ -107,15 +109,6 @@ type AuditEntry struct {
 	UserAgent       string          `json:"user_agent,omitempty"`
 	TraceID         string          `json:"trace_id,omitempty"`
 	Metadata        json.RawMessage `json:"metadata,omitempty"`
-}
-
-// PendingAuditEntry is one claimed pending_audit_entries row. ID is the
-// AL-5 Idempotency-Key (AuditKey), so every delivery retry is deduplicated
-// by Audit Log.
-type PendingAuditEntry struct {
-	ID       uuid.UUID
-	Entry    AuditEntry
-	Attempts int
 }
 
 // change is one field's before/after pair in an entry's metadata.

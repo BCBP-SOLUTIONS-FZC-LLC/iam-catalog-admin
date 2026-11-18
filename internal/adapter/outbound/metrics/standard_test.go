@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
@@ -17,7 +18,7 @@ import (
 
 // TestStandard_ProductionRegistrationOrder runs cmd/catalog-admin-config's
 // registration order (ObservabilityMiddlewares → Register → pgmetrics
-// InitWithIdentity → events.InitMetrics) on gincommon's registry with the
+// InitWithIdentity → events.InitMetrics → audit.InitMetrics) on gincommon's registry with the
 // production identity, and asserts no library metric is disabled and that
 // `version` appears only on platform_build_info. With METRICS_SCRAPE_OUT set
 // it writes the production /metrics scrape for `metricslint check`
@@ -34,6 +35,14 @@ func TestStandard_ProductionRegistrationOrder(t *testing.T) {
 	evWarnings, err := events.InitMetrics(events.MetricsIdentityFromLabels(identity), gincommon.MetricsRegisterer())
 	require.NoError(t, err)
 	assert.Empty(t, evWarnings, "no platform-events metric may be disabled")
+	// platform-audit's collectors, registered as newAuditOutbox
+	// (cmd/catalog-admin-config/audit_delivery.go) does, so metricslint
+	// checks them too.
+	auWarnings, err := audit.InitMetrics(audit.MetricsIdentity{
+		Domain: identity["domain"], Service: identity["service"], Environment: identity["environment"],
+	}, gincommon.MetricsRegisterer())
+	require.NoError(t, err)
+	assert.Empty(t, auWarnings, "no platform-audit metric may be disabled")
 
 	exerciseEveryCollector()
 

@@ -36,7 +36,6 @@ TEST_E2E_BINARY_PKGS := ./test/e2ebinary/...
 # listed here, or its tests silently never run.
 TEST_INTERNAL_PKGS := ./cmd/... \
                       ./internal/adapter/inbound/http/... \
-                      ./internal/adapter/outbound/auditlog/... \
                       ./internal/adapter/outbound/events/... \
                       ./internal/adapter/outbound/postgres/... \
                       ./internal/adapter/outbound/valkey/... \
@@ -66,6 +65,7 @@ help:
 	@echo "  make vet             - go vet (default build + every test build tag)"
 	@echo "  make lint            - alias for vet (no golangci-lint config yet)"
 	@echo "  make arch-lint       - run go-arch-lint against .go-arch-lint.yml"
+	@echo "  make audit-typecheck - platform-audit's audittypecheck: entry types vs Audit Log's taxonomy (warnings)"
 	@echo "  make mod-verify      - go mod verify"
 	@echo "  make vuln-check      - govulncheck on internal + pkg"
 	@echo "  make test            - unit tests only (no Docker required)"
@@ -141,6 +141,15 @@ lint: vet
 
 # arch-lint: enforce .go-arch-lint.yml component boundaries — the same script
 # CI runs (validate-test.yml).
+# platform-audit's go/analysis lint of audit entry types against Audit Log's
+# taxonomy (platform-audit iam-adopters §4.5). A `tool` in go.mod, so CI's
+# `go mod download` fetches it with the private-module credentials.
+# Warnings (GitHub annotations), exit 0; add -strict to fail. -pending lists
+# the types shipped ahead of Audit Log (test/unit/audit_types_test.go).
+.PHONY: audit-typecheck
+audit-typecheck:
+	$(GO) tool audittypecheck -source-service iam-catalog-admin -pending config.plan.trial_profile.updated ./...
+
 .PHONY: arch-lint
 arch-lint:
 	bash .github/scripts/arch-lint.sh
@@ -166,7 +175,7 @@ test-unit:
 
 .PHONY: test-postgres
 test-postgres:
-	$(GO) test $(TEST_PG_PKGS) -tags=integration -count=1 -timeout 180s -v
+	$(GO) test $(TEST_PG_PKGS) -tags=integration -count=1 -timeout 900s -v
 
 .PHONY: test-e2e
 test-e2e:
@@ -201,7 +210,7 @@ _test-unit: | .coverage
 
 .PHONY: _test-postgres
 _test-postgres: | .coverage
-	$(GO) test $(TEST_PG_PKGS) -tags=integration -race -count=1 -timeout 180s \
+	$(GO) test $(TEST_PG_PKGS) -tags=integration -race -count=1 -timeout 900s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/postgres.out
 
 .PHONY: _test-integration

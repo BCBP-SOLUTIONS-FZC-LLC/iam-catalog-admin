@@ -136,6 +136,11 @@ jobs:
       - name: Architecture lint
         run: bash .github/scripts/arch-lint.sh
 
+      # platform-audit's entry-type lint against Audit Log's taxonomy
+      # (iam-adopters §4.5). Warnings only (GitHub annotations).
+      - name: Audit entry-type check (audittypecheck)
+        run: make audit-typecheck
+
       # Regenerates Swagger docs from handler annotations and fails if the
       # committed artefacts (docs/swagger/) are stale.
       - name: Swagger staleness check

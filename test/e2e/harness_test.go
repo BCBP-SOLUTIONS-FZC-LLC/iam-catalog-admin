@@ -30,6 +30,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp" //nolint:depguard // e2e harness only — main.go uses gincommon.MetricsHandler()
 	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -82,9 +84,13 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	// suite times out after ~300 s from goroutine accumulation.
 	t.Cleanup(func() { _ = cache.Close() })
 
-	// Repositories — same constructors main.go calls.
-	deptRepo := pgadapter.NewDepartmentRepository(pool)
-	planRepo := pgadapter.NewPlanRepository(pool)
+	// Repositories — same constructors main.go calls, on a Strict Enqueuer
+	// (main injects its configured one the same way): an entry platform-audit
+	// would reject fails the test instead of being skipped.
+	strictEnq, err := auditoutbox.NewEnqueuer(pgadapter.AuditEnqueueConfig(auditoutbox.EnqueueConfig{Strict: true}))
+	require.NoError(t, err)
+	deptRepo := pgadapter.NewDepartmentRepository(pool).WithAuditEnqueuer(strictEnq)
+	planRepo := pgadapter.NewPlanRepository(pool).WithAuditEnqueuer(strictEnq)
 
 	// Services.
 	deptSvc := service.NewDepartmentService(deptRepo, cache)
@@ -142,7 +148,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 }
 
 // setupE2EDB spins up a Postgres testcontainer, runs the service's own
-// migrations against it (the same RunMigrations cmd/catalog-admin-config
+// migrations against it (the same MigrateSchema cmd/catalog-admin-config
 // calls at startup), and returns a pgcommon.Pool + a dbseed.Pool for
 // direct-SQL assertions. dbseed wraps pgcommon so tests never open a
 // raw pgxpool — matching iam-org-membership / iam-realm-provisioner.
@@ -163,7 +169,7 @@ func setupE2EDB(t *testing.T, ctx context.Context) (*pgcommon.Pool, *dbseed.Pool
 	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
 
-	require.NoError(t, pgadapter.RunMigrations(ctx, dsn, nil))
+	require.NoError(t, pgadapter.MigrateSchema(ctx, dsn, nil))
 
 	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{
 		DSN:      dsn,

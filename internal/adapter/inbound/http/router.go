@@ -71,6 +71,10 @@ type RouterConfig struct {
 	Postgres     Pinger
 	Cache        Pinger
 	AsyncAPISpec []byte
+	// AuditRunner is platform-audit's Runner.Alive (optional): /healthz
+	// fails when the delivery loop itself has stalled, never when Audit Log
+	// is down. It is deliberately not part of /readyz (iam-adopters §4.5).
+	AuditRunner Pinger
 }
 
 // DefaultRequestTimeout is the per-request deadline when RouterConfig's
@@ -147,16 +151,14 @@ func NewRouter(cfg RouterConfig) *Router {
 // ── Infra routes (unauthenticated) ──────────────────────────────────────
 
 type healthHandlers struct {
-	postgres Pinger
-	cache    Pinger
+	postgres    Pinger
+	cache       Pinger
+	auditRunner Pinger
 }
 
 func registerInfraRoutes(r *gin.Engine, cfg RouterConfig) {
-	h := &healthHandlers{postgres: cfg.Postgres, cache: cfg.Cache}
-	// healthz is gincommon.HealthHandler() itself, not a local
-	// reimplementation — a shared-library reuse audit found this route
-	// used to reproduce that handler's exact {"status":"ok"} body by hand.
-	r.GET("/healthz", gincommon.HealthHandler())
+	h := &healthHandlers{postgres: cfg.Postgres, cache: cfg.Cache, auditRunner: cfg.AuditRunner}
+	r.GET("/healthz", h.healthz)
 	r.GET("/readyz", h.readyz)
 	// /asyncapi.yaml and /asyncapi serve the embedded event contract.
 	// Both are unauthenticated — the spec contains no sensitive data.
@@ -175,6 +177,21 @@ func registerInfraRoutes(r *gin.Engine, cfg RouterConfig) {
 	// router — so scraping never shares a listener with tenant-facing/
 	// gateway traffic. Mirrors iam-org-membership's/iam-tender-acl's/
 	// iam-user-profile's identical split.
+}
+
+// healthz is the liveness check. It never inspects a dependency: with no
+// AuditRunner it is gincommon.HealthHandler() itself; the one in-process
+// check is platform-audit's Runner heartbeat, which fails only when the
+// delivery loop has stalled, not when Audit Log is unreachable (an outage
+// must never restart the pod).
+func (h *healthHandlers) healthz(c *gin.Context) {
+	if h.auditRunner != nil {
+		if err := h.auditRunner.Health(c.Request.Context()); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unhealthy", "audit_runner": "stalled"})
+			return
+		}
+	}
+	gincommon.HealthHandler()(c)
 }
 
 // readyz checks Postgres and Valkey, and reports 503 if either is not

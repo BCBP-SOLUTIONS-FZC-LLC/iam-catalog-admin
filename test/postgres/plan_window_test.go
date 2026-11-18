@@ -7,7 +7,6 @@ import (
 	"context"
 	"testing"
 
-	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,7 +15,7 @@ import (
 func TestPlanWindow_SeededToHLDValuesWithoutBumpingVersions(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	plans, err := pgadapter.NewPlanRepository(pool).List(context.Background())
+	plans, err := newPlanRepo(pool).List(context.Background())
 	require.NoError(t, err)
 
 	want := map[domain.TenantPlan]int{domain.PlanStarter: 365, domain.PlanPro: 1095, domain.PlanEnterprise: 2555}
@@ -31,7 +30,7 @@ func TestPlanWindow_PatchAndAuditEntry(t *testing.T) {
 	t.Parallel()
 	pool, raw := setupTestDB(t)
 	days := 1825
-	p, err := pgadapter.NewPlanRepository(pool).Update(operatorCtx(), domain.PlanPro,
+	p, err := newPlanRepo(pool).Update(operatorCtx(), domain.PlanPro,
 		&domain.PlanPatch{AuditQueryWindowDays: &days, RecordVersion: 1})
 	require.NoError(t, err)
 	assert.Equal(t, 1825, p.AuditQueryWindowDays)
@@ -55,7 +54,7 @@ func TestPlanWindow_CheckRejectsNonPositive(t *testing.T) {
 func TestPlanQuotas_SeededToHLDValuesWithoutBumpingVersions(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	plans, err := pgadapter.NewPlanRepository(pool).List(context.Background())
+	plans, err := newPlanRepo(pool).List(context.Background())
 	require.NoError(t, err)
 
 	wantLLM := map[domain.TenantPlan]int64{domain.PlanStarter: 500000, domain.PlanPro: 5000000, domain.PlanEnterprise: 25000000}
@@ -76,7 +75,7 @@ func TestPlanQuotas_SeededToHLDValuesWithoutBumpingVersions(t *testing.T) {
 func TestPlanQuotas_SeedCorrections_StarterTrialAndProSSO(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	plans, err := pgadapter.NewPlanRepository(pool).List(context.Background())
+	plans, err := newPlanRepo(pool).List(context.Background())
 	require.NoError(t, err)
 
 	for _, p := range plans {
@@ -95,7 +94,7 @@ func TestPlanQuotas_SeedCorrections_StarterTrialAndProSSO(t *testing.T) {
 func TestPlanQuotas_BigintRoundTrip(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	bigVal := int64(5_000_000_000) // > 2^31-1, fits in bigint
 	bvp := &bigVal
@@ -125,7 +124,7 @@ func TestPlanQuotas_RPSConstraints(t *testing.T) {
 func TestPlanSeeds_MatchHLD(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
-	plans, err := pgadapter.NewPlanRepository(pool).List(context.Background())
+	plans, err := newPlanRepo(pool).List(context.Background())
 	require.NoError(t, err)
 	require.Len(t, plans, 3)
 

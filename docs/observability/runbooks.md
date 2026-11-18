@@ -17,7 +17,7 @@ Common starting points:
 
 **Triage.**
 1. `kubectl get pods -l app.kubernetes.io/name=iam-catalog-admin` and `kubectl describe pod` for crash loops and probe failures.
-2. Startup panics are deliberate for bad configuration, and the message names the variable: `VALKEY_URL` missing (or not `rediss://` in prod/staging); `MIGRATION_DATABASE_URL` missing with `PG_BOUNCER_MODE=true`; no Postgres DSN, or an insecure SSL mode in prod/staging; `GLUE_REGISTRY_NAME` missing with `CATALOG_SNS_TOPIC_ARN` outside dev; `AUDIT_PLATFORM_TENANT_ID` missing or nil with `AUDIT_LOG_BASE_URL`; an `APP_ENV` outside `local|dev|test|staging|prod`; a `DepartmentCatalogChanged` schema definition not registered in Glue.
+2. Startup panics are deliberate for bad configuration, and the message names the variable: `VALKEY_URL` missing (or not `rediss://` in prod/staging); `MIGRATION_DATABASE_URL` missing with `PG_BOUNCER_MODE=true`; no Postgres DSN, or an insecure SSL mode in prod/staging; `GLUE_REGISTRY_NAME` missing with `CATALOG_SNS_TOPIC_ARN` outside dev; a malformed `AUDIT_*` value or an `AUDIT_SOURCE_SERVICE` other than `iam-catalog-admin` (platform-audit `config.FromEnv`); an app role without `INSERT` on `pending_audit_entries` (`CheckEnqueueAccess`); `AdoptAsBuilt` refusing the table (e.g. the migrator role is not its owner); an `APP_ENV` outside `local|dev|test|staging|prod`; a `DepartmentCatalogChanged` schema definition not registered in Glue.
 3. Migrations run at startup with a 60 s timeout: look for `domain migrations:` (a stuck `pg_advisory_lock` from a crashed pod, or a dirty migration).
 4. Pods running but not ready: `/readyz` fails on Postgres **or** Valkey. Check both (LLD §20.1).
 
@@ -75,14 +75,30 @@ Common starting points:
 
 ## Audit delivery
 
+Delivery runs on platform-audit's outbox Runner (v0.1.0, `cmd/catalog-admin-config/audit_delivery.go`). The two alerts below run on this service's legacy metrics, fed by the Runner through the compatibility period (platform-audit LLD §19.5); the library's own `PlatformAudit*` alerts (`deploy/monitoring/platform-audit-rules.yml`, Helm `prometheusrule-platform-audit.yaml`) cover the same ground on `platform_audit_*` and link to [platform-audit's runbooks](https://github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/blob/v0.1.0/docs/observability/runbook.md). The legacy pair is removed once the period ends.
+
 ### IAMCatalogAdminAuditEntriesRejected
 
-**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx), or the stored entry could not be decoded. Those CAT-1/CAT-2/CAT-5/CAT-5a changes are missing from the audit trail. Rejections show on `iam_catalog_admin_audit_delivery_total{outcome="failure"}`.
+**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx other than 401/403), the stored entry was invalid, or the retry budget (`AUDIT_DELIVERY_MAX_ATTEMPTS`, about 4 h of an outage) was spent. Those CAT-1/CAT-2/CAT-5/CAT-5a changes are missing from the audit trail. Rejections show on `iam_catalog_admin_audit_delivery_total{outcome="failure"}`; a 422 `UNKNOWN_ENTRY_TYPE` (skew) and 401/403 (not admitted) are **not** parked, they wait and retry.
 
 **Triage and mitigate.** LLD §20.6, *Replaying `failed` entries*:
-1. `SELECT id, attempts, last_error, created_at FROM pending_audit_entries WHERE status = 'failed';` (`last_error` holds AL-5's status and the start of its body).
-2. Fix the cause on whichever side it lies (an entry type Audit Log does not know yet, a wrong `AUDIT_PLATFORM_TENANT_ID`; a `last_error` starting `decode entry:` means the stored `entry` JSON must be repaired first).
-3. Requeue: `UPDATE pending_audit_entries SET status = 'pending', next_attempt_at = now() WHERE status = 'failed' AND id IN (…);`. Each row keeps its `id`, its `Idempotency-Key`, so a replay Audit Log already holds is answered `200` and not duplicated.
+1. `SELECT id, attempts, last_outcome, last_error, failed_at FROM pending_audit_entries WHERE status = 'failed';` — `last_outcome` is `rejected`, `invalid` or `retry` (budget spent).
+2. Fix the cause on whichever side it lies (an entry Audit Log refuses, an outage that outlasted the budget). Rows parked by the pre-library drainer were converted by `AdoptAsBuilt`: `decode entry:` rows became `invalid`, all others `rejected`.
+3. Requeue with the binary's operator tool, run from a pod (it uses the pod's `DATABASE_URL` and `PG_BOUNCER_MODE`); every change writes its own `config.audit_delivery.*` audit entry, attributed to `-operator`:
+
+   ```
+   catalog-admin-config audit-admin list
+   catalog-admin-config audit-admin list-waiting
+   catalog-admin-config audit-admin requeue -id <row-id> -operator <your-user-uuid> -reason "<why, no personal data>"
+   catalog-admin-config audit-admin discard|resolve -id <row-id> -operator … -reason …   # rows that must not be resent
+   ```
+
+   Each row keeps its `idempotency_key`, so a replay Audit Log already holds is answered `200` and not duplicated.
+   - **Known issue (platform-audit v0.1.0):** `-id`, `requeue`, `discard` and `resolve` fail with `PG_BOUNCER_MODE=true` ("unable to encode []uuid.UUID"). Until the service is on v0.1.1, run them with `PG_BOUNCER_MODE=false` and `DATABASE_URL` set to a direct Postgres DSN (the `MIGRATION_DATABASE_URL` host).
+   - **During release N** (before `FinishAdoption`), `discard -waiting` / `resolve -waiting` (rows waiting on skew or not_admitted, e.g. CAT-5a until Audit Log ships its type) are refused with `ErrAdoptionPending`; parked (`failed`) rows can be handled.
+   - A hand-written `UPDATE … SET status = 'pending'` must also clear `failed_at` (CHECK `pending_audit_entries_failed_at`) and is not audited; use it only if the tool is unavailable.
+
+**Owner.** The IAM platform team owns parked rows (`PlatformAuditEntriesParked`, this alert); Alertmanager routes `alertname=~"PlatformAudit.*", service="iam-catalog-admin"` to it (the library's governed alerts carry no `team` label).
 
 Never `DELETE` a `failed` row unless the change is recorded in Audit Log some other way.
 
@@ -91,10 +107,10 @@ Never `DELETE` a `failed` row unless the change is recorded in Audit Log some ot
 **Meaning.** Audit entries have been pending for 15 minutes. Nothing is lost: entries stay durable until delivered.
 
 **Triage.** LLD §20.6, *Delivery disabled or stalled*:
-1. `iam_catalog_admin_audit_delivery_enabled`. At `0`, `AUDIT_LOG_BASE_URL` is unset (startup log `audit-entry delivery disabled`). Set it and `AUDIT_PLATFORM_TENANT_ID` in the Helm values (which also opens the NetworkPolicy egress) and roll the pods.
-2. At `1`: `sum(rate(iam_catalog_admin_audit_delivery_total{outcome="error"}[5m]))` and the drainer's WARN lines (`entry_id`, error). Audit Log is unreachable or answering 429/5xx, or egress is blocked. The AL-5 client span (`otelhttp`) shows the status and latency of each attempt.
+1. `iam_catalog_admin_audit_delivery_enabled` (or `platform_audit_delivery_enabled`). At `0`, `AUDIT_LOG_BASE_URL` is unset (startup log `audit-entry delivery disabled`). Set it in the Helm values (which also opens the NetworkPolicy egress) and roll the pods.
+2. At `1`: `sum by (reason) (rate(platform_audit_deliveries_total{service="iam-catalog-admin"}[5m]))`. `retry` → Audit Log is unreachable or answering 429/5xx, or egress is blocked; `not_admitted` → Audit Log answers 401/403: this service's principal (`serviceAccount.name: iam-catalog-admin`) is not in Audit Log's `internalCallerPrincipals`; `skew` → Audit Log does not know the entry type yet (`config.plan.trial_profile.updated` until Audit Log ships it). The AL-5 client span shows the status and latency of each attempt.
 
-**Mitigate.** Restore Audit Log or the egress. Once it answers, full batches drain back to back and the backlog clears without intervention.
+**Mitigate.** Restore Audit Log, the egress or the admission. Once it answers, the backlog clears without intervention.
 
 ## Event publishing
 

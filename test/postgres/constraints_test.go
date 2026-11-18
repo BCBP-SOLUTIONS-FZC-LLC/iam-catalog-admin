@@ -8,7 +8,6 @@ import (
 	"context"
 	"testing"
 
-	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,7 +20,7 @@ func TestDepartmentRepository_SystemDeptName_Immutable(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 
 	// IsActive must be true — chk_system_department_active blocks inactive system depts.
 	d, err := repo.Insert(ctx, &domain.Department{Code: "sys-pg01", Name: "Original", IsSystem: true, IsActive: true})
@@ -39,7 +38,7 @@ func TestDepartmentRepository_RecordVersion_AlwaysGT0(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 
 	d, err := repo.Insert(ctx, &domain.Department{Code: "rv-pg02", Name: "RV Check"})
 	require.NoError(t, err)
@@ -55,7 +54,7 @@ func TestDepartmentRepository_DataChangePatch_VersionIncrements(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 
 	d, err := repo.Insert(ctx, &domain.Department{Code: "chng-pg03", Name: "Original Name", IsActive: true})
 	require.NoError(t, err)
@@ -75,7 +74,7 @@ func TestDepartmentRepository_HardDelete_BlockedByTrigger(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 
 	d, err := repo.Insert(ctx, &domain.Department{Code: "del-pg04", Name: "Delete Blocked"})
 	require.NoError(t, err)
@@ -92,7 +91,7 @@ func TestDepartmentRepository_RetiredCode_StillUniqueConstrained(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewDepartmentRepository(pool)
+	repo := newDeptRepo(pool)
 
 	d, err := repo.Insert(ctx, &domain.Department{Code: "retired-pg05", Name: "First"})
 	require.NoError(t, err)
@@ -114,7 +113,7 @@ func TestPlanRepository_ZeroLimit_StoredAsZeroNotNull(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	limit := 0
 	limitPtr := &limit
@@ -140,7 +139,7 @@ func TestPlanRepository_NullLimit_StoredAsNull(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	var nilPtr *int // nil = unlimited
 	patch := &domain.PlanPatch{
@@ -164,7 +163,7 @@ func TestPlanRepository_MaxIntLimit_Stored(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	maxVal := 2147483647
 	maxPtr := &maxVal
@@ -188,7 +187,7 @@ func TestPlanRepository_FeatureSetNullValue_AcceptedAsScalar(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	fs := map[string]any{"nullable_flag": nil}
 	patch := &domain.PlanPatch{
@@ -267,7 +266,7 @@ func TestPlanTrialProfileRepository_TouchTrigger_BumpsVersionAndTimestamp(t *tes
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	var beforeVersion int64
 	var beforeUpdatedAt string
@@ -300,7 +299,7 @@ func TestPlanTrialProfileRepository_NullLimit_StoredAsNull(t *testing.T) {
 	t.Parallel()
 	pool, rawPool := setupTestDB(t)
 	ctx := context.Background()
-	repo := pgadapter.NewPlanRepository(pool)
+	repo := newPlanRepo(pool)
 
 	wfl := 10
 	wflp := &wfl

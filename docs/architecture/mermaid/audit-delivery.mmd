@@ -1,37 +1,35 @@
 sequenceDiagram
-    participant D as Drainer goroutine<br/>(audit_delivery.go)
-    participant S as AuditDeliveryService
-    participant R as PendingAuditEntryRepository
+    participant W as Write transaction<br/>(department/plan repository)
     participant DB as Postgres (pending_audit_entries)
+    participant RN as platform-audit Runner<br/>(one per pod, app pool)
     participant AL as Audit Log AL-5<br/>POST /api/v1/internal/audit-entries
+    participant O as legacyAuditMetrics<br/>(Observer, audit_delivery.go)
+
+    W->>DB: enqueueAudit → Enqueuer.Enqueue (same tx)<br/>id = Idempotency-Key = AuditKey, tenant_id = PlatformTenantID
+    Note over W,DB: invalid entry: logged, counted, skipped — the write commits<br/>other DB error: the write rolls back
 
     loop every AUDIT_DELIVERY_INTERVAL (5s)
-        D->>S: DrainOnce(ctx, batch)
-        S->>R: ClaimDue(ctx, batch)
-        R->>DB: UPDATE ... attempts+1, next_attempt_at = now() + lease<br/>WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED)
-        Note over R,DB: lease = batch × AUDIT_LOG_TIMEOUT + 30s<br/>undecodable rows parked 'failed' here
-        DB-->>R: claimed rows
-        R-->>S: []PendingAuditEntry
+        RN->>DB: claim up to AUDIT_DELIVERY_BATCH_SIZE due rows under a lease<br/>(AUDIT_DELIVERY_CLAIM_LEASE, default max(1m, timeout + 35s))
+        DB-->>RN: claimed rows
         loop each claimed row
-            S->>AL: WriteEntry(Idempotency-Key = row id, entry + platform tenant)
+            RN->>AL: Idempotency-Key, x-tenant-roles: iam-system,<br/>x-user-id: …00a1, x-tenant-id: platform tenant
             alt 201 / 200 (replay)
-                AL-->>S: ok
-                S->>R: MarkDelivered (DELETE)
+                AL-->>RN: ok
+                RN->>DB: DELETE row
+                RN->>O: Delivered(delivered) → outcome=success
             else 429 / 5xx / transport error
-                AL-->>S: transient
-                S->>R: MarkRetry (backoff min(2^attempts s, 5 min))
+                AL-->>RN: transient
+                RN->>DB: retry with backoff (≤ AUDIT_DELIVERY_BACKOFF_MAX, 5m);<br/>parked 'failed' after AUDIT_DELIVERY_MAX_ATTEMPTS (50)
+                RN->>O: Delivered(retry) → outcome=error
+            else 422 UNKNOWN_ENTRY_TYPE (skew) / 401 / 403 (not_admitted)
+                AL-->>RN: not yet accepted
+                RN->>DB: row waits (not parked)
+                RN->>O: Delivered(skew / not_admitted) → outcome=error
             else other 4xx
-                AL-->>S: ErrAuditEntryRejected
-                S->>R: MarkFailed (status = 'failed')
+                AL-->>RN: rejected
+                RN->>DB: park row 'failed'
+                RN->>O: Delivered(rejected) → outcome=failure
             end
         end
-        S-->>D: DrainResult{Delivered, Rejected, Retried}
-        D->>D: iam_catalog_admin_audit_delivery_total{outcome} += counts
-        alt Delivered == batch
-            D->>S: DrainOnce again at once
-        else any failure or short batch
-            D->>S: Backlog(ctx)
-            D->>D: iam_catalog_admin_pending_audit_entries{status} = counts
-            D->>D: wait for next tick
-        end
+        RN->>O: Backlog(pending, failed) → iam_catalog_admin_pending_audit_entries{status}
     end
