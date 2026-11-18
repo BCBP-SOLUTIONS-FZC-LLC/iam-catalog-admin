@@ -8,7 +8,7 @@ RLS-protected, or participated in Core's I-8 hot-path SQL join.
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`
 **Module:** Go 1.26.11 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
-**Design:** Refines ADR-0007's decomposition rationale; LLD **v1.59** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
+**Design:** Refines ADR-0007's decomposition rationale; LLD **v1.60** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
 
 ---
 
@@ -179,7 +179,7 @@ iam-catalog-admin/
 ├── pkg/requestctx/                    # Typed RequestContext{UserID, TenantID, Roles}
 ├── pkg/pgstate/                       # SQLSTATE class helpers shared by the HTTP and postgres adapters
 ├── docs/
-│   ├── lld/                           # LLD v1.59 — §16 Decision Register + open-question register, §17 error taxonomy
+│   ├── lld/                           # LLD v1.60 — §16 Decision Register + open-question register, §17 error taxonomy
 │   ├── observability/                 # Observability Standard: identity/tiers/CI, generated metric inventory, renamed metrics, alert runbooks
 │   ├── architecture/                  # Mermaid diagrams inlined in ARCHITECTURE.md
 │   └── swagger/                       # Generated REST contract (make swag) — not hand-authored
@@ -551,16 +551,10 @@ feeding both the §11.1 SLOs above and `deploy/monitoring/slo-rules.yml`'s burn-
 (feeds the §11.5 alert), `iam_catalog_admin_cache_hits_total{key}` /
 `iam_catalog_admin_cache_misses_total{key}`, plus the Tier 1 HTTP request metrics
 (`platform_http_requests_total`/`platform_http_request_duration_seconds`) `platform-gincommon` registers
-automatically for every route, and the `platform_db_*` pool/query instruments (platform-pgcommon). Audit delivery adds
-`iam_catalog_admin_audit_delivery_total{outcome}` (`success` delivered / `failure` rejected / `error` retried), the
-`iam_catalog_admin_pending_audit_entries{status}` backlog gauge (reported even while delivery is
-disabled) and `iam_catalog_admin_audit_delivery_enabled` (`0` when `AUDIT_LOG_BASE_URL` is unset).
-The gauge drives the `IAMCatalogAdminAuditEntriesRejected` (any row parked `failed`, 5m) and
-`IAMCatalogAdminAuditDeliveryStalled` (rows pending 15m — Audit Log unreachable, or delivery not
-configured) alerts. These three are fed from `platform-audit`'s Runner (its `Observer`) for the
-library's compatibility period; the library's own `platform_audit_*` metrics, its alert rules
-(`deploy/helm/files/platform-audit.rules.yml`, raw twin `deploy/monitoring/platform-audit-rules.yml`)
-and dashboard (`deploy/monitoring/dashboards/platform-audit.json`) are the long-term signal.
+automatically for every route, and the `platform_db_*` pool/query instruments (platform-pgcommon). Audit delivery
+is observed only through `platform-audit`'s own `platform_audit_*` metrics, its alert rules and its dashboard
+(`deploy/monitoring/dashboards/platform-audit.json`); the legacy `iam_catalog_admin_audit_*` metrics and
+`IAMCatalogAdminAudit*` alerts were retired with platform-audit release N+1.
 
 The collectors are built with platform-gincommon's Tier 3 constructors, which inject the identity
 and reject a non-standard name or label at startup. `docs/observability/` holds the full
@@ -620,14 +614,14 @@ history with dead expand/contract steps to carry forward. `000002_pending_audit_
 `MigrateSchema`: the domain migrations, then `AdoptAuditOutbox` — `platform-audit`'s
 `auditoutbox.AdoptAsBuilt(AsBuiltCatalogAdmin)` converts the as-built table to the library's shape
 and `auditoutbox.ApplySchema` applies the library's own migrations (tracked in
-`platform_audit_schema_migrations`). This release is the expand: a compatibility trigger keeps an
-older pod's inserts valid during rollout/rollback, and the library schema holds at version 1 until
-the next release runs `auditoutbox.FinishAdoption`. The whole step runs under its own 60s timeout so a wedged advisory lock from a prior
+`platform_audit_schema_migrations`). `auditoutbox.FinishAdoption` runs between the two (release N+1,
+the contract): it drops the compatibility trigger release N installed, so the library schema moves
+past version 1 and a pre-library pod's insert is refused. The whole step runs under its own 60s timeout so a wedged advisory lock from a prior
 crashed pod fails fast with a diagnosable log line.
 
 ### platform-audit go-live and rollback (per environment)
 
-Audit entries (CAT-1, CAT-2, CAT-5, CAT-5a) are delivered by platform-audit's outbox Runner (platform-audit `docs/guides/iam-adopters.md` §5.2, §6). This release is release N of the as-built conversion (platform-audit LLD §19.3).
+Audit entries (CAT-1, CAT-2, CAT-5, CAT-5a) are delivered by platform-audit's outbox Runner (platform-audit `docs/guides/iam-adopters.md` §5.2, §6). This release is release N+1 of the as-built conversion (platform-audit LLD §19.3): no environment ran release N in production, so the contract followed without a wait.
 
 Before go-live:
 - [ ] **Audit Log admits this service:** `cluster.local/ns/iam/sa/iam-catalog-admin` and the `iam-catalog-admin` pod label are in iam-audit-log's chart values; verify they are deployed here.
@@ -639,13 +633,11 @@ Before go-live:
   - the chart's `<fullname>-platform-audit` `PrometheusRule` is loaded;
   - Alertmanager routes `alertname=~"PlatformAudit.*", service="iam-catalog-admin"` to the IAM platform team (the governed alerts carry no `team` label);
   - `deploy/monitoring/dashboards/platform-audit.json` is imported like the service dashboard (`deploy/monitoring/dashboards/README.md`).
-- [ ] **Parked rows have an owner:** the IAM platform team, with `catalog-admin-config audit-admin` ([runbook](docs/observability/runbooks.md#iamcatalogadminauditentriesrejected)).
+- [ ] **Parked rows have an owner:** the IAM platform team, with `catalog-admin-config audit-admin` ([runbook](docs/observability/runbooks.md#platformauditentriesparked-this-service)).
 
-Compatibility period: the legacy `iam_catalog_admin_audit_delivery_total`, `…_pending_audit_entries`, `…_audit_delivery_enabled` and the two `IAMCatalogAdminAudit*` alerts are fed by the Runner (`Observer`) alongside `platform_audit_*`. They are removed in release N+1.
-
-Release N+1 (the contract), once release N has run in every environment with no rollback:
+Release N+1 (the contract), in this release:
 1. `AdoptAuditOutbox` calls `auditoutbox.FinishAdoption` (drops the compatibility trigger) between `AdoptAsBuilt` and `auditoutbox.ApplySchema`. `AdoptAsBuilt` stays: a fresh database gets the as-built table from `000002`, and `ApplySchema` refuses it unconverted.
-2. Remove the legacy metrics and alerts.
+2. The legacy `iam_catalog_admin_audit_*` metrics and the two `IAMCatalogAdminAudit*` alerts are removed; `platform_audit_*` and the `PlatformAudit*` alerts are the only signal.
 
 Rollback:
 - **From release N to the pre-library build:** allowed; the compatibility trigger keeps the old drainer's inserts and parking valid on the converted table.
@@ -789,7 +781,7 @@ the same tier the equivalent existing test lives in (see **Testing** above) befo
 | [`VERSIONING.md`](VERSIONING.md) | SemVer scope, release process, compatibility matrix |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |
 | [`docs/observability/`](docs/observability/README.md) | Observability Standard implementation: identity, metric tiers, generated metric inventory, renamed metrics, alert runbooks |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.59 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.60 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
 
 ---
 

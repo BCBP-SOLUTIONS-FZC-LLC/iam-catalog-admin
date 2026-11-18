@@ -185,18 +185,18 @@ startup log for a `"invalid CATALOG_TTL_SECONDS, falling back to 60s default"` w
 malformed value (non-integer, or `WithCacheTTL`'s own `d <= 0` guard) silently falls back rather
 than crashing, since cache TTL misconfiguration is low-stakes. Fix the env var and restart.
 
-**`IAMCatalogAdminAuditDeliveryStalled` / audit entries not reaching Audit Log:** Check the
+**`PlatformAuditDeliveryStalled` / audit entries not reaching Audit Log:** Check the
 startup log — `"audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset"` means the Runner has no
 client (entries are safe; they accumulate until the URL is set, and
-`iam_catalog_admin_audit_delivery_enabled` reads `0`). Otherwise read `last_outcome`/`last_error`
+`platform_audit_delivery_enabled` reads `0`). Otherwise read `last_outcome`/`last_error`
 on the pending rows: `retry` = Audit Log unreachable or erroring
-(`iam_catalog_admin_audit_delivery_total{outcome="error"}`; check the NetworkPolicy egress,
+(`platform_audit_deliveries_total{outcome="error"}`; check the NetworkPolicy egress,
 `networkPolicy.auditLogEgress`); `not_admitted` = `401`/`403`, usually a mesh-principal mismatch
 (the Helm `serviceAccount.name` must be `iam-catalog-admin`); `skew` = Audit Log doesn't know the
 entry type yet (Audit Log older than v0.2.0 for `config.plan.trial_profile.updated`). If the pod panics at
 startup on an `AUDIT_*` value, it is `platform-audit`'s `config.FromLookup` validation
 (`AUDIT_SOURCE_SERVICE` must be `iam-catalog-admin`; `AUDIT_DELIVERY_INTERVAL` 1s–1m,
-`AUDIT_LOG_TIMEOUT` 1s–25s). For `IAMCatalogAdminAuditEntriesRejected`, read `last_error` on the
+`AUDIT_LOG_TIMEOUT` 1s–25s). For `PlatformAuditEntriesParked`, read `last_error` on the
 `status = 'failed'` rows, fix the cause, then requeue them with `catalog-admin-config audit-admin requeue` (or
 `discard`/`resolve` if they won't be sent) — the idempotency key is unchanged, so Audit Log
 deduplicates the replay.
@@ -267,6 +267,6 @@ See [api-and-events.md](api-and-events.md) for the full response shape.
 
 ---
 
-**LLD version:** v1.59 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
+**LLD version:** v1.60 (`docs/lld/iam-lld-catalog-admin-config-service.md`) — check its revision
 history table before assuming any section number or claim above is still current; this service's
 own history shows the LLD gets corrected via dedicated audit passes fairly often.

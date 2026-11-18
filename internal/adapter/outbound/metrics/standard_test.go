@@ -66,7 +66,7 @@ func TestStandard_ProductionRegistrationOrder(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"platform_build_info", "platform_library_info", "iam_catalog_admin_requests_total", "iam_catalog_admin_pending_audit_entries", "platform_dependency_request_seconds"} {
+	for _, want := range []string{"platform_build_info", "platform_library_info", "iam_catalog_admin_requests_total", "platform_dependency_request_seconds"} {
 		assert.True(t, names[want], "%s must be exported", want)
 	}
 
@@ -90,11 +90,6 @@ func exerciseEveryCollector() {
 	OptimisticLockConflicts.WithLabelValues("plans").Inc()
 	RequestsTotal.WithLabelValues("/api/v1/internal/departments", "200").Inc()
 	RequestDuration.WithLabelValues("/api/v1/internal/departments").Observe(0.012)
-	for _, outcome := range []string{AuditOutcomeDelivered, AuditOutcomeRejected, AuditOutcomeRetry} {
-		AuditDeliveryTotal.WithLabelValues(outcome).Inc()
-	}
-	AuditEntries.WithLabelValues("pending").Set(0)
-	AuditDeliveryEnabled.Set(1)
 	for _, outcome := range []string{DependencyOutcomeSuccess, DependencyOutcomeFailure, DependencyOutcomeError} {
 		ObserveDependencyCall("auditlog", "write_entry", outcome, 0.02)
 	}

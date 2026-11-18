@@ -3,7 +3,7 @@ sequenceDiagram
     participant DB as Postgres (pending_audit_entries)
     participant RN as platform-audit Runner<br/>(one per pod, app pool)
     participant AL as Audit Log AL-5<br/>POST /api/v1/internal/audit-entries
-    participant O as legacyAuditMetrics<br/>(Observer, audit_delivery.go)
+    participant O as platform_audit_* metrics<br/>(recorded by the library)
 
     W->>DB: enqueueAudit → Enqueuer.Enqueue (same tx)<br/>id = Idempotency-Key = AuditKey, tenant_id = PlatformTenantID
     Note over W,DB: invalid entry: logged, counted, skipped — the write commits<br/>other DB error: the write rolls back
@@ -16,20 +16,20 @@ sequenceDiagram
             alt 201 / 200 (replay)
                 AL-->>RN: ok
                 RN->>DB: DELETE row
-                RN->>O: Delivered(delivered) → outcome=success
+                RN->>O: deliveries_total{outcome=success, reason=delivered}
             else 429 / 5xx / transport error
                 AL-->>RN: transient
                 RN->>DB: retry with backoff (≤ AUDIT_DELIVERY_BACKOFF_MAX, 5m);<br/>parked 'failed' after AUDIT_DELIVERY_MAX_ATTEMPTS (50)
-                RN->>O: Delivered(retry) → outcome=error
+                RN->>O: deliveries_total{outcome=error, reason=retry}
             else 422 UNKNOWN_ENTRY_TYPE (skew) / 401 / 403 (not_admitted)
                 AL-->>RN: not yet accepted
                 RN->>DB: row waits (not parked)
-                RN->>O: Delivered(skew / not_admitted) → outcome=error
+                RN->>O: deliveries_total{outcome=error, reason=skew / not_admitted}
             else other 4xx
                 AL-->>RN: rejected
                 RN->>DB: park row 'failed'
-                RN->>O: Delivered(rejected) → outcome=failure
+                RN->>O: deliveries_total{outcome=failure, reason=rejected}
             end
         end
-        RN->>O: Backlog(pending, failed) → iam_catalog_admin_pending_audit_entries{status}
+        RN->>O: backlog sample → pending / waiting / failed entries
     end

@@ -19,7 +19,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
-	catmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/metrics"
 	pgadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 )
@@ -101,13 +100,10 @@ func newAuditOutbox(ctx context.Context, pool *pgcommon.Pool, log auditLogger) (
 	if err != nil {
 		return nil, err
 	}
-	catmetrics.SetAuditDeliveryEnabled(client != nil)
 	if client == nil {
 		log.Warn("audit-entry delivery disabled: AUDIT_LOG_BASE_URL unset; CAT-1/CAT-2/CAT-5 audit entries accumulate in pending_audit_entries until it is set", nil)
 	}
-	rc := cfg.RunnerConfig(pool, client, enq, log)
-	rc.Observer = legacyAuditMetrics{}
-	runner, err := auditoutbox.NewRunner(rc)
+	runner, err := auditoutbox.NewRunner(cfg.RunnerConfig(pool, client, enq, log))
 	if err != nil {
 		return nil, err
 	}
@@ -134,32 +130,4 @@ func (a *auditOutbox) stop(timeout time.Duration, log auditLogger) {
 	if err := a.runner.Stop(ctx); err != nil {
 		log.Error("platform-audit runner stop error", map[string]interface{}{"error": err.Error()})
 	}
-}
-
-// legacyAuditMetrics feeds this service's pre-library audit metrics from the
-// Runner during platform-audit's compatibility period (platform-audit LLD §19.5), so the
-// IAMCatalogAdminAuditEntriesRejected / …DeliveryStalled alerts and the
-// dashboard keep working. New monitoring uses platform_audit_*.
-type legacyAuditMetrics struct{}
-
-// Delivered maps the library outcome onto the registry's fixed outcome set:
-// delivered → success; a permanent rejection or an invalid stored row →
-// failure; everything that waits and retries (retry, skew, not_admitted) →
-// error.
-func (legacyAuditMetrics) Delivered(_ string, reason audit.Outcome) {
-	outcome := catmetrics.AuditOutcomeRetry
-	switch reason {
-	case audit.OutcomeDelivered:
-		outcome = catmetrics.AuditOutcomeDelivered
-	case audit.OutcomeRejected, audit.OutcomeInvalid:
-		outcome = catmetrics.AuditOutcomeRejected
-	}
-	catmetrics.AddAuditDelivery(outcome, 1)
-}
-
-// Backlog sets iam_catalog_admin_pending_audit_entries{status} from the
-// Runner's sample.
-func (legacyAuditMetrics) Backlog(pending, failed int, _ time.Duration) {
-	catmetrics.SetPendingAuditEntries("pending", int64(pending))
-	catmetrics.SetPendingAuditEntries("failed", int64(failed))
 }

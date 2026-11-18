@@ -105,9 +105,9 @@ Delivery is `platform-audit` v0.1.1's `auditoutbox.Runner` (outbox mode, iam-ado
    (`auditoutbox.CheckEnqueueAccess`), and builds the `Enqueuer` (injected into both repositories
    via `WithAuditEnqueuer`) and one `Runner` per pod on the app pool (the table has no RLS, so it
    sees every row). With `AUDIT_LOG_BASE_URL` unset the client is nil: delivery is off,
-   `iam_catalog_admin_audit_delivery_enabled` is `0`, one startup warning is logged, and rows
+   `platform_audit_delivery_enabled` is `0`, one startup warning is logged, and rows
    accumulate durably while the backlog gauges keep reporting them (so
-   `IAMCatalogAdminAuditDeliveryStalled` still fires).
+   `PlatformAuditDeliveryStalled` still fires).
 2. Enqueue (in the write's transaction): key = `domain.AuditKey` (`uuidv5` of
    `table:id:record_version:updated_at`) passed verbatim with `IDFromKey`, so row id =
    `Idempotency-Key` as before the library; `tenant_id` = `audit.PlatformTenantID`, written at
@@ -121,10 +121,8 @@ Delivery is `platform-audit` v0.1.1's `auditoutbox.Runner` (outbox mode, iam-ado
    `failed` after `AUDIT_DELIVERY_MAX_ATTEMPTS` (50); `422 UNKNOWN_ENTRY_TYPE` (`skew`) and
    `401`/`403` (`not_admitted`) wait without being parked; any other `4xx` → parked `failed`.
    Parked rows are handled with `catalog-admin-config audit-admin` (`auditoutbox.Requeue`/`Discard`/`Resolve`).
-4. The Runner's `Observer` (`legacyAuditMetrics`) feeds `iam_catalog_admin_audit_delivery_total{outcome}`
-   (`success`/`failure`/`error`; skew and not_admitted count as `error`) and
-   `iam_catalog_admin_pending_audit_entries{status}` for the compatibility period, alongside the
-   library's own `platform_audit_*` metrics.
+4. The Runner records the library's own `platform_audit_*` metrics (deliveries by outcome and
+   reason, pending/waiting/failed backlog, lag); the service registers no audit metrics of its own.
 5. `/healthz` checks `runner.Alive()` (a stalled loop, never an Audit Log outage; not in `/readyz`).
    At shutdown `runner.Stop` (10–15 s) runs in parallel with the metrics server's shutdown; a cut-off
    delivery is retried later under the same key.
@@ -207,10 +205,10 @@ client disconnect nor a hung SNS call affects the already-committed write; a fai
 | CAT-I1/CAT-I2 call times out | Caller-side timeout (50 ms budget) | No effect | Caller falls through to its `:stale` key; if that's *also* empty (e.g. a brand-new Core replica on first boot), the caller's admin/JIT write path returns `503 catalog_unavailable` — never a silently wrong answer |
 | Optimistic-lock conflict on CAT-2/CAT-5 | `record_version` mismatch | `409 optimistic_lock_conflict` | Caller re-fetches and retries |
 | A CAT-1/2/5 write succeeds but the cache `DEL` fails | Logged error, post-commit | Self-heals within 60 s TTL | None |
-| Audit Log unreachable or returning `429`/`5xx` | `iam_catalog_admin_audit_delivery_total{outcome="error"}`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min | None on writes; entries stay pending with backoff, delivered on recovery (parked `failed` only once `AUDIT_DELIVERY_MAX_ATTEMPTS` is spent) | None |
-| Delivery not configured (`AUDIT_LOG_BASE_URL` unset) | `iam_catalog_admin_audit_delivery_enabled == 0`; `IAMCatalogAdminAuditDeliveryStalled` after 15 min of pending rows | None on writes; entries accumulate durably, delivered once the URL is set | None |
-| AL-5 doesn't know the entry type yet (`422 UNKNOWN_ENTRY_TYPE`, e.g. `config.plan.trial_profile.updated` against an Audit Log older than v0.2.0) or refuses the caller (`401`/`403`) | `outcome="error"`; `platform_audit_*` (`skew`/`not_admitted`) | Row waits, not parked; delivered once Audit Log accepts it | None |
-| AL-5 permanently rejects an entry (any other `4xx`) | `outcome="failure"`; `IAMCatalogAdminAuditEntriesRejected` | Row parked `failed` — that change is missing from the audit trail until requeued (`catalog-admin-config audit-admin requeue`) | None |
+| Audit Log unreachable or returning `429`/`5xx` | `platform_audit_deliveries_total{outcome="error"}`; `PlatformAuditDeliveryStalled` | None on writes; entries stay pending with backoff, delivered on recovery (parked `failed` only once `AUDIT_DELIVERY_MAX_ATTEMPTS` is spent) | None |
+| Delivery not configured (`AUDIT_LOG_BASE_URL` unset) | `platform_audit_delivery_enabled == 0`; `PlatformAuditDeliveryStalled` | None on writes; entries accumulate durably, delivered once the URL is set | None |
+| AL-5 doesn't know the entry type yet (`422 UNKNOWN_ENTRY_TYPE`, e.g. `config.plan.trial_profile.updated` against an Audit Log older than v0.2.0) or refuses the caller (`401`/`403`) | `platform_audit_deliveries_total{reason="skew"\|"not_admitted"}`; `PlatformAuditUnknownEntryType` / `PlatformAuditNotAdmitted` | Row waits, not parked; delivered once Audit Log accepts it | None |
+| AL-5 permanently rejects an entry (any other `4xx`) | `platform_audit_deliveries_total{outcome="failure"}`; `PlatformAuditEntriesParked` | Row parked `failed` — that change is missing from the audit trail until requeued (`catalog-admin-config audit-admin requeue`) | None |
 
 # Migration History (Wave 1 — complete)
 

@@ -190,45 +190,8 @@ spec:
               (LLD §2) that a sustained rate points at a caller retry-storm or tooling
               bug, not expected contention.
 
-    - name: catalog_admin_audit_delivery
+    - name: catalog_admin_event_publish
       rules:
-        # LLD §7.6.1 / Audit LLD AUDIT-CALLER-1: audit capture never fails a
-        # write, so a delivery problem must be alarmed here, on the producer
-        # side. The gauge is the same pending_audit_entries count seen from
-        # every replica, hence max(), not sum().
-        - alert: IAMCatalogAdminAuditEntriesRejected
-          expr: |
-            max(iam_catalog_admin_pending_audit_entries{job={{ include "iam-catalog-admin.fullname" . | quote }}, status="failed"}) > 0
-          for: 5m
-          labels:
-            severity: warning
-            team: platform
-          annotations:
-            runbook: "docs/observability/runbooks.md#iamcatalogadminauditentriesrejected"
-            summary: Audit Log permanently rejected {{ "{{ $value }}" }} iam-catalog-admin audit entries
-            description: >-
-              pending_audit_entries holds rows parked as failed (AL-5 rejection, an invalid
-              entry, or the retry budget spent; last_outcome says which). These
-              CAT-1/CAT-2/CAT-5/CAT-5a changes are not in the audit trail. Fix the cause, then
-              requeue them with `catalog-admin-config audit-admin requeue` (runbook).
-
-        - alert: IAMCatalogAdminAuditDeliveryStalled
-          expr: |
-            max(iam_catalog_admin_pending_audit_entries{job={{ include "iam-catalog-admin.fullname" . | quote }}, status="pending"}) > 0
-          for: 15m
-          labels:
-            severity: warning
-            team: platform
-          annotations:
-            runbook: "docs/observability/runbooks.md#iamcatalogadminauditdeliverystalled"
-            summary: iam-catalog-admin audit entries undelivered for 15 minutes
-            description: >-
-              {{ "{{ $value }}" }} audit entries have been waiting for over 15 minutes; the platform-audit
-              Runner retries with backoff, so Audit Log (AUDIT_LOG_BASE_URL) is unreachable,
-              this service is not admitted (401/403), Audit Log does not know the entry type
-              yet (422, skew), or delivery is not configured
-              (iam_catalog_admin_audit_delivery_enabled == 0). Nothing is lost: entries stay durable until delivered.
-
         # A missed DepartmentCatalogChanged/PlanCatalogChanged self-heals on the
         # cat:* TTL; a sustained error rate means consumers serve stale catalog
         # data for longer. platform-events counts every publish attempt.

@@ -75,11 +75,11 @@ Common starting points:
 
 ## Audit delivery
 
-Delivery runs on platform-audit's outbox Runner (v0.1.1, `cmd/catalog-admin-config/audit_delivery.go`). The two alerts below run on this service's legacy metrics, fed by the Runner through the compatibility period (platform-audit LLD §19.5); the library's own `PlatformAudit*` alerts (`deploy/monitoring/platform-audit-rules.yml`, Helm `prometheusrule-platform-audit.yaml`) cover the same ground on `platform_audit_*` and link to [platform-audit's runbooks](https://github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/blob/v0.1.0/docs/observability/runbook.md). The legacy pair is removed once the period ends.
+Delivery runs on platform-audit's outbox Runner (`cmd/catalog-admin-config/audit_delivery.go`). It is alarmed only by the library's governed `PlatformAudit*` alerts on `platform_audit_*` (`deploy/monitoring/platform-audit-rules.yml`, Helm `prometheusrule-platform-audit.yaml`), whose runbooks are [platform-audit's](https://github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/blob/v0.1.2/docs/observability/runbook.md). This service's legacy `IAMCatalogAdminAudit*` alerts and `iam_catalog_admin_audit_delivery_*` / `iam_catalog_admin_pending_audit_entries` metrics were retired with release N+1 (no environment ran release N in production). The service-specific steps follow.
 
-### IAMCatalogAdminAuditEntriesRejected
+### PlatformAuditEntriesParked (this service)
 
-**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx other than 401/403), the stored entry was invalid, or the retry budget (`AUDIT_DELIVERY_MAX_ATTEMPTS`, about 4 h of an outage) was spent. Those CAT-1/CAT-2/CAT-5/CAT-5a changes are missing from the audit trail. Rejections show on `iam_catalog_admin_audit_delivery_total{outcome="failure"}`; a 422 `UNKNOWN_ENTRY_TYPE` (skew) and 401/403 (not admitted) are **not** parked, they wait and retry.
+**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx other than 401/403), the stored entry was invalid, or the retry budget (`AUDIT_DELIVERY_MAX_ATTEMPTS`, about 4 h of an outage) was spent. Those CAT-1/CAT-2/CAT-5/CAT-5a changes are missing from the audit trail. A 422 `UNKNOWN_ENTRY_TYPE` (skew) and 401/403 (not admitted) are **not** parked, they wait and retry.
 
 **Triage and mitigate.** LLD §20.6, *Replaying `failed` entries*:
 1. `SELECT id, attempts, last_outcome, last_error, failed_at FROM pending_audit_entries WHERE status = 'failed';` — `last_outcome` is `rejected`, `invalid` or `retry` (budget spent).
@@ -91,22 +91,23 @@ Delivery runs on platform-audit's outbox Runner (v0.1.1, `cmd/catalog-admin-conf
    catalog-admin-config audit-admin list-waiting
    catalog-admin-config audit-admin requeue -id <row-id> -operator <your-user-uuid> -reason "<why, no personal data>"
    catalog-admin-config audit-admin discard|resolve -id <row-id> -operator … -reason …   # rows that must not be resent
+   catalog-admin-config audit-admin discard|resolve -waiting …                         # rows waiting on skew or not_admitted
    ```
 
    Each row keeps its `idempotency_key`, so a replay Audit Log already holds is answered `200` and not duplicated.
-   - `discard -waiting` / `resolve -waiting` (rows waiting on skew or not_admitted) work from release N+1. They are refused with `ErrAdoptionPending` only while the compatibility trigger exists (release N, or after a `ReinstallCompat` rollback); parked (`failed`) rows can always be handled.
+   - `-waiting` is refused with `ErrAdoptionPending` only while the compatibility trigger exists (after a `ReinstallCompat` rollback); parked (`failed`) rows can always be handled.
    - A hand-written `UPDATE … SET status = 'pending'` must also clear `failed_at` (CHECK `pending_audit_entries_failed_at`) and is not audited; use it only if the tool is unavailable.
 
-**Owner.** The IAM platform team owns parked rows (`PlatformAuditEntriesParked`, this alert); Alertmanager routes `alertname=~"PlatformAudit.*", service="iam-catalog-admin"` to it (the library's governed alerts carry no `team` label).
+**Owner.** The IAM platform team owns parked rows; Alertmanager routes `alertname=~"PlatformAudit.*", service="iam-catalog-admin"` to it (the library's governed alerts carry no `team` label).
 
 Never `DELETE` a `failed` row unless the change is recorded in Audit Log some other way.
 
-### IAMCatalogAdminAuditDeliveryStalled
+### PlatformAuditDeliveryStalled / delivery disabled (this service)
 
-**Meaning.** Audit entries have been pending for 15 minutes. Nothing is lost: entries stay durable until delivered.
+**Meaning.** Audit entries have been pending too long. Nothing is lost: entries stay durable until delivered.
 
 **Triage.** LLD §20.6, *Delivery disabled or stalled*:
-1. `iam_catalog_admin_audit_delivery_enabled` (or `platform_audit_delivery_enabled`). At `0`, `AUDIT_LOG_BASE_URL` is unset (startup log `audit-entry delivery disabled`). Set it in the Helm values (which also opens the NetworkPolicy egress) and roll the pods.
+1. `platform_audit_delivery_enabled{service="iam-catalog-admin"}`. At `0`, `AUDIT_LOG_BASE_URL` is unset (startup log `audit-entry delivery disabled`). Set it in the Helm values (which also opens the NetworkPolicy egress) and roll the pods.
 2. At `1`: `sum by (reason) (rate(platform_audit_deliveries_total{service="iam-catalog-admin"}[5m]))`. `retry` → Audit Log is unreachable or answering 429/5xx, or egress is blocked; `not_admitted` → Audit Log answers 401/403: this service's principal (`serviceAccount.name: iam-catalog-admin`) is not in Audit Log's `internalCallerPrincipals`; `skew` → Audit Log does not know the entry type yet (`config.plan.trial_profile.updated` on an Audit Log older than v0.2.0). The AL-5 client span shows the status and latency of each attempt.
 
 **Mitigate.** Restore Audit Log, the egress or the admission. Once it answers, the backlog clears without intervention.
