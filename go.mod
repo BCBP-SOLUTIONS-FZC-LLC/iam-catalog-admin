@@ -3,7 +3,7 @@ module github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin
 go 1.26.11
 
 require (
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.0
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.1
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.3.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.6.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.0.2
@@ -32,7 +32,7 @@ require (
 require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4 // indirect
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.0 // indirect
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.1 // indirect
 	github.com/KyleBanks/depth v1.2.1 // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.9 // indirect

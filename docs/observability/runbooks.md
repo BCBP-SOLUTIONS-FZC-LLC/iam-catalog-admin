@@ -75,7 +75,7 @@ Common starting points:
 
 ## Audit delivery
 
-Delivery runs on platform-audit's outbox Runner (v0.1.0, `cmd/catalog-admin-config/audit_delivery.go`). The two alerts below run on this service's legacy metrics, fed by the Runner through the compatibility period (platform-audit LLD §19.5); the library's own `PlatformAudit*` alerts (`deploy/monitoring/platform-audit-rules.yml`, Helm `prometheusrule-platform-audit.yaml`) cover the same ground on `platform_audit_*` and link to [platform-audit's runbooks](https://github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/blob/v0.1.0/docs/observability/runbook.md). The legacy pair is removed once the period ends.
+Delivery runs on platform-audit's outbox Runner (v0.1.1, `cmd/catalog-admin-config/audit_delivery.go`). The two alerts below run on this service's legacy metrics, fed by the Runner through the compatibility period (platform-audit LLD §19.5); the library's own `PlatformAudit*` alerts (`deploy/monitoring/platform-audit-rules.yml`, Helm `prometheusrule-platform-audit.yaml`) cover the same ground on `platform_audit_*` and link to [platform-audit's runbooks](https://github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/blob/v0.1.0/docs/observability/runbook.md). The legacy pair is removed once the period ends.
 
 ### IAMCatalogAdminAuditEntriesRejected
 
@@ -94,7 +94,6 @@ Delivery runs on platform-audit's outbox Runner (v0.1.0, `cmd/catalog-admin-conf
    ```
 
    Each row keeps its `idempotency_key`, so a replay Audit Log already holds is answered `200` and not duplicated.
-   - **Known issue (platform-audit v0.1.0):** `-id`, `requeue`, `discard` and `resolve` fail with `PG_BOUNCER_MODE=true` ("unable to encode []uuid.UUID"). Until the service is on v0.1.1, run them with `PG_BOUNCER_MODE=false` and `DATABASE_URL` set to a direct Postgres DSN (the `MIGRATION_DATABASE_URL` host).
    - **During release N** (before `FinishAdoption`), `discard -waiting` / `resolve -waiting` (rows waiting on skew or not_admitted, e.g. CAT-5a until Audit Log ships its type) are refused with `ErrAdoptionPending`; parked (`failed`) rows can be handled.
    - A hand-written `UPDATE … SET status = 'pending'` must also clear `failed_at` (CHECK `pending_audit_entries_failed_at`) and is not audited; use it only if the tool is unavailable.
 

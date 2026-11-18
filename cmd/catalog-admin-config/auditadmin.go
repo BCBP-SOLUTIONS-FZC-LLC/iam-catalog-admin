@@ -38,11 +38,7 @@ Commands:
 
 Connects with DATABASE_URL (the app role: pending_audit_entries has no row
 security here, and the runner uses the same pool), in PgBouncer mode when
-PG_BOUNCER_MODE=true. Known issue (platform-audit v0.1.0): -id, requeue,
-discard and resolve fail in PgBouncer mode ("unable to encode
-[]uuid.UUID"); until the v0.1.1 upgrade, run them with PG_BOUNCER_MODE=false
-and DATABASE_URL pointing at Postgres directly (e.g. MIGRATION_DATABASE_URL's
-host). While the as-built compatibility trigger exists (release N, before
+PG_BOUNCER_MODE=true. While the as-built compatibility trigger exists (release N, before
 FinishAdoption), discard/resolve -waiting is refused (ErrAdoptionPending).
 
 requeue/discard/resolve need -operator (your user UUID) and -reason

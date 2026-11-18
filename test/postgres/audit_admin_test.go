@@ -47,7 +47,9 @@ func TestAudit_AdminTool(t *testing.T) { //nolint:paralleltest // one Runner per
 	run := func(wantOK bool, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(bin, append([]string{"audit-admin"}, args...)...)
-		cmd.Env = append(os.Environ(), "DATABASE_URL="+dsn, "PG_BOUNCER_MODE=false")
+		// PgBouncer mode, as production runs it (platform-audit v0.1.1 encodes
+		// the operator helpers' uuid arrays on the simple protocol).
+		cmd.Env = append(os.Environ(), "DATABASE_URL="+dsn, "PG_BOUNCER_MODE=true")
 		out, runErr := cmd.CombinedOutput()
 		if wantOK && runErr != nil {
 			t.Fatalf("audit-admin %v: %v\n%s", args, runErr, out)

@@ -13,6 +13,10 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — platform-audit v0.1.1 (2026-11-18)
+
+- **`platform-audit` and `cmd/audittypecheck` v0.1.0 → v0.1.1.** The PATCH fixes uuid array parameters on PgBouncer-mode pools, so `catalog-admin-config audit-admin`'s `-id`, `requeue`, `discard` and `resolve`, and the Runner's purge of disposed rows, work with `PG_BOUNCER_MODE=true` (this service's Helm default). The known-issue workaround is gone from the tool's help and the runbook; `TestAudit_AdminTool` now runs the binary in PgBouncer mode.
+
 ### Changed — Audit Log delivery on platform-audit v0.1.0 (2026-11-18)
 
 Adopts the shared `platform-audit` library in outbox mode (platform-audit `docs/guides/iam-adopters.md` §5.2, as-built adopter). Release N of the as-built conversion (the expand); release N+1 (contract) follows once N has run in production without rollback.
