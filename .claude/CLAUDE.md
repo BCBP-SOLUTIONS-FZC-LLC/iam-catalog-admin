@@ -40,8 +40,8 @@ written at enqueue. **Release N (expand):** `MigrateSchema` runs `AdoptAsBuilt` 
 at startup, leaving a compatibility trigger for old pods; release N+1 must run
 `auditoutbox.FinishAdoption` and drop the `AdoptAsBuilt` call. With `AUDIT_LOG_BASE_URL` unset,
 delivery is off and entries accumulate durably. `pending_audit_entries` is a delivery buffer,
-**not** an audit store. `config.plan.trial_profile.updated` is deploy-ahead (not yet in Audit
-Log's taxonomy): it waits as `skew` until Audit Log ships it.
+**not** an audit store. All four entry types, including CAT-5a's `config.plan.trial_profile.updated`,
+are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).
 
 **Does NOT own:** the per-tenant feature-flag override delta (Core owns it), any tenant data, or
 the audit trail itself (Audit Log is its system of record).

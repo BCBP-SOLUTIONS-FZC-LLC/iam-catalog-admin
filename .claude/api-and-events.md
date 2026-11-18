@@ -287,9 +287,9 @@ These are **not** SNS events — `DepartmentCatalogChanged` above is a cache hin
 | CAT-5 plan patch | `config.plan.updated` | `PlanUpdated` | `{type: "plan", id: <code>}` |
 | CAT-5a trial-profile patch | `config.plan.trial_profile.updated` | `TrialProfileUpdated` | `{type: "plan_trial_profile", id: <code>:<profile>}` |
 
-`config.plan.trial_profile.updated` is **deploy-ahead**: not yet in Audit Log's taxonomy, so it is
-declared pending (`audittest.PendingTypes` in `test/unit/audit_types_test.go`; `make
-audit-typecheck` passes it as `-pending`) and its rows wait as `skew` until Audit Log ships it.
+`config.plan.trial_profile.updated` is in Audit Log's taxonomy since iam-audit-log v0.2.0
+(platform-audit v0.1.2 pins it), so it is no longer declared pending; `RequireKnownTypes` and
+`make audit-typecheck` check it like the other three.
 
 - **Enqueue:** the repository write transaction also inserts a `pending_audit_entries` row through
   `platform-audit`'s `auditoutbox.Enqueuer` (`enqueueAudit`, `postgres/audit_outbox.go`;

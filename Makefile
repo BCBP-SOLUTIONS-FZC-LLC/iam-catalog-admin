@@ -144,11 +144,10 @@ lint: vet
 # platform-audit's go/analysis lint of audit entry types against Audit Log's
 # taxonomy (platform-audit iam-adopters §4.5). A `tool` in go.mod, so CI's
 # `go mod download` fetches it with the private-module credentials.
-# Warnings (GitHub annotations), exit 0; add -strict to fail. -pending lists
-# the types shipped ahead of Audit Log (test/unit/audit_types_test.go).
+# Warnings (GitHub annotations), exit 0; add -strict to fail.
 .PHONY: audit-typecheck
 audit-typecheck:
-	$(GO) tool audittypecheck -source-service iam-catalog-admin -pending config.plan.trial_profile.updated ./...
+	$(GO) tool audittypecheck -source-service iam-catalog-admin ./...
 
 .PHONY: arch-lint
 arch-lint:

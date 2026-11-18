@@ -15,17 +15,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 )
 
-// config.plan.trial_profile.updated (CAT-5a, CD-51) is not yet in Audit
-// Log's taxonomy. It ships ahead of Audit Log: until Audit Log adds it, its
-// entries wait in pending_audit_entries as skew (a 422 UNKNOWN_ENTRY_TYPE,
-// retried) and are delivered once it does (platform-audit PA-D4). Remove it
-// from here when the library's generated taxonomy carries it.
-func init() {
-	audittest.PendingTypes(domain.AuditEntryTrialProfileUpdated)
-}
-
-// Every entry type this service emits is in Audit Log's taxonomy, or
-// declared deploy-ahead above (platform-audit iam-adopters §4.5).
+// Every entry type this service emits is in Audit Log's taxonomy
+// (platform-audit iam-adopters §4.5). config.plan.trial_profile.updated
+// (CAT-5a, CD-51) is there since iam-audit-log v0.2.0, which
+// platform-audit v0.1.2 pins; it is no longer declared pending.
 func TestAuditEntryTypesAreKnownToAuditLog(t *testing.T) {
 	audittest.RequireKnownTypes(t,
 		domain.AuditEntryDepartmentCreated,
