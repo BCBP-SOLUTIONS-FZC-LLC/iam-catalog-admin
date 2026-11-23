@@ -719,12 +719,14 @@ func TestPatchTrialProfile_TenantAdminRole_Returns403(t *testing.T) {
 func TestPatchTrialProfile_SetWorkflowLimit_Returns200(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
+	// Send 7, which differs from the ENT-D6 seed value of 3, so the touch
+	// trigger fires and record_version increments to 2.
 	status, raw := doJSON(t, env, http.MethodPatch,
 		"/api/v1/operator/plans/starter/trial-profiles/trial_specific", operatorHeaders,
-		map[string]any{"workflow_template_limit": 3, "record_version": 1})
+		map[string]any{"workflow_template_limit": 7, "record_version": 1})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	body := decodeMap(t, raw)
-	assert.EqualValues(t, 3, body["workflow_template_limit"])
+	assert.EqualValues(t, 7, body["workflow_template_limit"])
 	assert.EqualValues(t, 2, body["record_version"])
 }
 
@@ -921,9 +923,11 @@ func TestPatchTrialProfile_TwoConsecutivePatches_BothSucceed(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, string(raw))
 	assert.EqualValues(t, 2, decodeMap(t, raw)["record_version"])
 
+	// Send 15, not 10 — seed has tender_limit=10 for starter/reduced_plan; sending
+	// the same value would be a no-op and the touch trigger would not fire.
 	status, raw = doJSON(t, env, http.MethodPatch,
 		"/api/v1/operator/plans/starter/trial-profiles/reduced_plan", operatorHeaders,
-		map[string]any{"tender_limit": 10, "record_version": 2})
+		map[string]any{"tender_limit": 15, "record_version": 2})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	assert.EqualValues(t, 3, decodeMap(t, raw)["record_version"])
 }
@@ -1007,7 +1011,7 @@ func TestPatchTrialProfile_AuditEntryEnqueued(t *testing.T) {
 	changes, _ := meta["changes"].(map[string]any)
 	require.NotNil(t, changes)
 	wfl, _ := changes["workflow_template_limit"].(map[string]any)
-	assert.Nil(t, wfl["from"], "workflow_template_limit was NULL (seeded) before patch")
+	assert.EqualValues(t, 3, wfl["from"], "workflow_template_limit was 3 (ENT-D6 seed) before patch")
 	assert.EqualValues(t, 4, wfl["to"])
 }
 

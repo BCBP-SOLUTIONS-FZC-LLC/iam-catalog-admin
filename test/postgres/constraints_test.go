@@ -201,8 +201,8 @@ func TestPlanRepository_FeatureSetNullValue_AcceptedAsScalar(t *testing.T) {
 
 // ── CA5a: plan_trial_profiles DB constraints and trigger ─────────────
 
-// CA5a-DB-01: seeded rows present and all limit fields NULL
-func TestPlanTrialProfileRepository_SeedRowsPresent_AllLimitsNull(t *testing.T) {
+// CA5a-DB-01: seeded rows present with ENT-D6 approved limit values (CD-51)
+func TestPlanTrialProfileRepository_SeedRowsPresent_ENTd6ValuesPopulated(t *testing.T) {
 	t.Parallel()
 	_, rawPool := setupTestDB(t)
 	ctx := context.Background()
@@ -212,16 +212,33 @@ func TestPlanTrialProfileRepository_SeedRowsPresent_AllLimitsNull(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, 6, count, "migration must seed 6 rows (3 plans × 2 profiles)")
 
-	// All limit fields must be NULL in the seeded state.
-	var nonNull int
+	// All limit fields must be populated with the ENT-D6 approved values (CD-51).
+	var nullCount int
 	err = rawPool.QueryRow(ctx, `SELECT COUNT(*) FROM plan_trial_profiles
-		WHERE workflow_template_limit IS NOT NULL
-		   OR tender_limit IS NOT NULL
-		   OR llm_token_quota_monthly IS NOT NULL
-		   OR api_request_budget_monthly IS NOT NULL
-		   OR api_rate_limit_rps IS NOT NULL`).Scan(&nonNull)
+		WHERE workflow_template_limit IS NULL
+		   OR tender_limit IS NULL
+		   OR llm_token_quota_monthly IS NULL
+		   OR api_request_budget_monthly IS NULL
+		   OR api_rate_limit_rps IS NULL`).Scan(&nullCount)
 	require.NoError(t, err)
-	assert.Equal(t, 0, nonNull, "all seeded trial profile limits must be NULL (inherit plan value)")
+	assert.Equal(t, 0, nullCount, "all seeded trial profile limits must be populated (ENT-D6, CD-51)")
+
+	// Spot-check starter/trial_specific to guard against seed drift.
+	var llm int64
+	var api int64
+	var rps, wfl, tdr int
+	err = rawPool.QueryRow(ctx, `
+		SELECT llm_token_quota_monthly, api_request_budget_monthly,
+		       api_rate_limit_rps, workflow_template_limit, tender_limit
+		  FROM plan_trial_profiles
+		 WHERE plan_code = 'starter' AND profile = 'trial_specific'`).
+		Scan(&llm, &api, &rps, &wfl, &tdr)
+	require.NoError(t, err)
+	assert.Equal(t, int64(150000), llm)
+	assert.Equal(t, int64(50000), api)
+	assert.Equal(t, 5, rps)
+	assert.Equal(t, 3, wfl)
+	assert.Equal(t, 5, tdr)
 }
 
 // CA5a-DB-02: chk_trial_profile_name rejects invalid profile names at the DB level

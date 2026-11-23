@@ -1,20 +1,15 @@
--- Initial schema for the Catalog / Admin Config Service (LLD §5).
+-- Full schema for the Catalog / Admin Config Service (LLD §5).
+-- Single consolidated migration (pre-production) covering schema, triggers,
+-- runtime role/grants, audit-outbox buffer, trial-profile overrides, and seed data.
 -- departments and plans are global, non-tenant-scoped reference tables —
--- no tenant_id column, no RLS (LLD §9). Shape is byte-identical to the
--- source O&M LLD's departments/plans tables plus the quota columns added
--- per Commercial HLD §6.2 (CD-16a) and CAT-D15.
---
--- Single consolidated migration (pre-production; this service has not yet
--- been deployed, so no environment has applied a prior multi-file history
--- that needs preserving) covering schema, lifecycle-enforcement triggers,
--- and the runtime DB role/grants.
+-- no tenant_id column, no RLS (LLD §9).
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
-CREATE TYPE public.tenant_plan AS ENUM ('starter', 'pro', 'enterprise');
+CREATE TYPE public.tenant_plan   AS ENUM ('starter', 'pro', 'enterprise');
 CREATE TYPE public.branding_level AS ENUM ('none', 'logo');
 
--- ── departments (LLD §5.1) ──────────────────────────────────────────────
+-- ── departments (LLD §5.1) ───────────────────────────────────────────────────
 
 CREATE TABLE public.departments (
     id             uuid        NOT NULL DEFAULT gen_random_uuid(),
@@ -48,7 +43,7 @@ INSERT INTO public.departments (code, name, is_system) VALUES
     ('QA_QC',       'QA / QC',     true)
 ON CONFLICT (code) DO NOTHING;
 
--- ── plans (LLD §5.2) ─────────────────────────────────────────────────────
+-- ── plans (LLD §5.2) ─────────────────────────────────────────────────────────
 
 CREATE TABLE public.plans (
     code                       public.tenant_plan    NOT NULL,
@@ -64,7 +59,6 @@ CREATE TABLE public.plans (
     api_rate_limit_rps         int                   NOT NULL, -- always finite; no unlimited rps (IAM HLD §7.3)
     feature_set                jsonb                 NOT NULL DEFAULT '{}'::jsonb,
     -- CD-41: catalog grant consumed by Entitlements → Model Gateway allow-list.
-    -- The per-tier model list is owned by the LLM team; Catalog only holds the tier label.
     model_tier                 text                  NOT NULL DEFAULT 'basic',
     record_version             bigint                NOT NULL DEFAULT 1,
     created_at                 timestamptz           NOT NULL DEFAULT now(),
@@ -90,7 +84,7 @@ CREATE TABLE public.plans (
 --   llm_token_quota_monthly: 500K / 5M / 25M    (CD-16a)
 --   api_request_budget_monthly: 250K / 2.5M / 25M (CD-16a)
 --   api_rate_limit_rps: 10 / 50 / 200           (CD-16a)
---   model_tier: basic / standard / premium       (CD-41; pending Product confirmation)
+--   model_tier: basic / standard / premium       (CD-41)
 --   dedicated_workflow_queue: absent / absent / true in feature_set (CD-28; Enterprise only)
 INSERT INTO public.plans (
     code, display_name,
@@ -120,12 +114,11 @@ INSERT INTO public.plans (
      '{"require_mfa_all_users_allowed": true, "dedicated_workflow_queue": true}'::jsonb, 'premium')
 ON CONFLICT (code) DO NOTHING;
 
--- ── lifecycle-enforcement triggers, ported from the O&M LLD (LLD §5.1) ───
--- touch_row (record_version/updated_at bump), prevent_department_delete
--- (D-4/OP-3 hard-block, this service's own copy — no shared function
--- exists across databases), prevent_department_code_change (D-10),
--- prevent_system_department_name_change (D-11). Also applies the same
--- touch_row bump to plans on UPDATE.
+-- ── lifecycle-enforcement triggers (LLD §5.1) ────────────────────────────────
+-- touch_row: bumps record_version and updated_at on every UPDATE.
+-- prevent_department_delete: hard-blocks DELETE (D-4/OP-3); retire via is_active=false.
+-- prevent_department_code_change: code is immutable after insert (D-10).
+-- prevent_system_department_name_change: system department names are immutable (D-11).
 
 CREATE OR REPLACE FUNCTION public.touch_row() RETURNS trigger
     LANGUAGE plpgsql AS $$
@@ -169,14 +162,10 @@ CREATE TRIGGER trg_department_code_immutable
     BEFORE UPDATE OF code ON public.departments
     FOR EACH ROW EXECUTE FUNCTION public.prevent_department_code_change();
 
--- Raises with a structured SQLSTATE (23514, check_violation) and a synthetic
--- constraint name — rather than a bare message string — so the Go side
--- (DepartmentService.Patch) can match it via pgcommon.IsCheckViolation/
--- ConstraintName, the same structured helpers used for the real
--- chk_system_department_active CHECK constraint above. This can't become an
--- actual CHECK constraint: it depends on comparing OLD.name to NEW.name,
--- which a CHECK constraint has no way to express (CHECK only sees the new
--- row).
+-- Raises with SQLSTATE 23514 (check_violation) so the Go side can match it via
+-- pgcommon.IsCheckViolation/ConstraintName — same helpers used for the real
+-- chk_system_department_active CHECK above. Can't be a real CHECK: it compares
+-- OLD.name to NEW.name, which CHECK cannot express.
 CREATE OR REPLACE FUNCTION public.prevent_system_department_name_change() RETURNS trigger
     LANGUAGE plpgsql AS $$
 BEGIN
@@ -194,14 +183,9 @@ CREATE TRIGGER trg_system_department_name_immutable
     BEFORE UPDATE OF name ON public.departments
     FOR EACH ROW EXECUTE FUNCTION public.prevent_system_department_name_change();
 
--- ── runtime DB role/grants (LLD §9) ──────────────────────────────────────
--- Single runtime DB role: catalog_admin_app has no BYPASSRLS grant (there
--- is nothing to bypass — neither table is RLS-protected) and no
--- migrator/admin_readonly split is needed (no cross-tenant data exists to
--- read around). SELECT is broad (mesh-readable, LLD §9); INSERT/UPDATE are
--- restricted to this role only. No DELETE grant — hard-delete is triggered
--- to fail regardless (OP-3/D-4), but the grant is withheld too, in defense
--- in depth.
+-- ── runtime DB role/grants (LLD §9) ──────────────────────────────────────────
+-- catalog_admin_app: no BYPASSRLS (neither table is RLS-protected), no DELETE
+-- grant on departments (hard-delete is trigger-blocked; withheld as defense-in-depth).
 
 DO $$
 BEGIN
@@ -214,5 +198,75 @@ END
 $$;
 
 GRANT SELECT, INSERT, UPDATE ON public.departments TO catalog_admin_app;
-GRANT SELECT, UPDATE ON public.plans TO catalog_admin_app;
-GRANT USAGE ON SCHEMA public TO catalog_admin_app;
+GRANT SELECT, UPDATE          ON public.plans       TO catalog_admin_app;
+GRANT USAGE ON SCHEMA public  TO catalog_admin_app;
+
+-- ── pending_audit_entries (LLD §4.2, §7.6.1, CAT-D14) ───────────────────────
+-- Durable hand-off buffer from a CAT-1/CAT-2/CAT-5/CAT-5a commit to Audit Log's
+-- AL-5 ingest. Written in the same transaction as the write it records; the
+-- in-pod drainer delivers each row and deletes it. Not an audit store — Audit Log
+-- is the system of record (CAT-D10). id = uuidv5(table:id:record_version:updated_at)
+-- so a redelivery is a no-op (ON CONFLICT (id) DO NOTHING).
+
+CREATE TABLE public.pending_audit_entries (
+    id              uuid        NOT NULL,
+    entry           jsonb       NOT NULL,
+    status          text        NOT NULL DEFAULT 'pending',
+    attempts        int         NOT NULL DEFAULT 0,
+    last_error      text,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT pending_audit_entries_pkey         PRIMARY KEY (id),
+    CONSTRAINT pending_audit_entries_status_valid CHECK (status IN ('pending', 'failed'))
+);
+
+CREATE INDEX idx_pending_audit_entries_due
+    ON public.pending_audit_entries (next_attempt_at) WHERE status = 'pending';
+
+-- DELETE is granted here (unlike departments): a delivered row is removed.
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.pending_audit_entries TO catalog_admin_app;
+
+-- ── plan_trial_profiles (CD-51) ───────────────────────────────────────────────
+-- Per-plan trial-period limit overrides. PK: (plan_code, profile).
+-- Two profiles per plan:
+--   trial_specific — default limits for new trial tenants (Product-supplied).
+--   reduced_plan   — reduced limits for sales/partner/promotional trials.
+-- NULL semantics differ from plans: NULL means "inherit the parent plan's value",
+-- not "unlimited".
+
+CREATE TABLE public.plan_trial_profiles (
+    plan_code                   public.tenant_plan  NOT NULL REFERENCES public.plans(code),
+    profile                     text                NOT NULL,
+    workflow_template_limit     int                 CHECK (workflow_template_limit    IS NULL OR workflow_template_limit    >= 0),
+    tender_limit                int                 CHECK (tender_limit               IS NULL OR tender_limit               >= 0),
+    llm_token_quota_monthly     bigint              CHECK (llm_token_quota_monthly    IS NULL OR llm_token_quota_monthly    > 0),
+    api_request_budget_monthly  bigint              CHECK (api_request_budget_monthly IS NULL OR api_request_budget_monthly > 0),
+    api_rate_limit_rps          int                 CHECK (api_rate_limit_rps         IS NULL OR api_rate_limit_rps         > 0),
+    record_version              bigint              NOT NULL DEFAULT 1,
+    created_at                  timestamptz         NOT NULL DEFAULT now(),
+    updated_at                  timestamptz         NOT NULL DEFAULT now(),
+    PRIMARY KEY (plan_code, profile),
+    CONSTRAINT chk_trial_profile_name CHECK (profile IN ('trial_specific', 'reduced_plan'))
+);
+
+CREATE TRIGGER touch_plan_trial_profiles
+    BEFORE UPDATE ON public.plan_trial_profiles
+    FOR EACH ROW EXECUTE FUNCTION public.touch_row();
+
+GRANT SELECT, UPDATE ON public.plan_trial_profiles TO catalog_admin_app;
+
+-- ENT-D6 approved seed values (CD-51).
+-- "tender_limit" here == "concurrent_tender_limit" in Entitlements / Commercial HLD §6.2/§7.3 (CD-16b).
+INSERT INTO public.plan_trial_profiles
+    (plan_code, profile,
+     llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps,
+     workflow_template_limit, tender_limit)
+VALUES
+--                                      llm_quota   api_budget  rps  wf_tpl  tender
+    ('starter',    'trial_specific',      150000,      50000,   5,    3,     5),
+    ('starter',    'reduced_plan',        250000,     125000,  10,    5,    10),
+    ('pro',        'trial_specific',     1000000,     500000,  20,   10,    25),
+    ('pro',        'reduced_plan',       2500000,    1250000,  50,   25,   125),
+    ('enterprise', 'trial_specific',     2500000,    2500000,  50,   20,    50),
+    ('enterprise', 'reduced_plan',      10000000,   10000000, 200,  100,   500)
+ON CONFLICT (plan_code, profile) DO NOTHING;

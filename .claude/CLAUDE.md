@@ -158,8 +158,8 @@ iam-catalog-admin/
 │           │   ├── logger.go
 │           │   ├── migrate.go         # MigrateSchema = RunMigrations + AdoptAuditOutbox (AdoptAsBuilt, ApplySchema)
 │           │   ├── audit_outbox.go    # enqueueAudit → auditoutbox.Enqueuer; AuditEnqueueConfig (IDFromKey)
-│           │   └── migrations/        # 000001_init_schema, 000002_pending_audit_entries,
-│           │                          #   000003_plan_trial_profiles
+│           │   └── migrations/        # 000001_init_schema (consolidated: schema, audit outbox,
+│           │                          #   trial profiles, triggers, grants, seed)
 │           ├── valkey/cache.go        # DepartmentsKey/PlansKey; hit/miss metrics; tight timeouts
 │           ├── metrics/metrics.go     # iam_catalog_admin_* Tier 3 constructors; nil-safe helpers
 │           └── events/
