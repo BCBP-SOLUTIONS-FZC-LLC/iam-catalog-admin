@@ -13,6 +13,16 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Fixed — PatchTrialProfile sent empty feature_set in PlanCatalogChanged (2026-11-23)
+
+- **`PlanService.PatchTrialProfile` (CAT-5a) was calling `notify` with `nil` for `featureSet`**, causing every `PlanCatalogChanged` event emitted by a trial-profile PATCH to carry `feature_set: {}`. Core Org & Membership uses that payload to recompute trial tenants' effective `feature_flags` without a CAT-I2 round-trip (CD-28); an empty baseline would have stripped enterprise trial tenants of `dedicated_workflow_queue: true` and other plan baseline grants. Fixed by calling `s.repo.FindByCode` after the update and passing the plan's actual `feature_set` to `notify` — matching what `Patch` (CAT-5) already did.
+- **`TestPlanService_PatchTrialProfile_EventCarriesPlanFeatureSet` added** (`test/unit/plan_service_extended_test.go`) with `planChangedCapture` notifier to guard the fix; seeds enterprise with `dedicated_workflow_queue: true` and asserts the event carries that map (CD-28).
+
+### Changed — migrations consolidated to single file; plan_trial_profiles seeded (2026-11-23)
+
+- **Migrations 000002 (`pending_audit_entries`) and 000003 (`plan_trial_profiles`) merged into `000001_init_schema`** — single consolidated migration for pre-production development. A fresh `make docker-up` now produces a fully-ready schema in one step. Down migration drops everything in dependency order.
+- **`plan_trial_profiles` seeded with ENT-D6 approved values (CD-51)** in the consolidated INSERT (`trial_specific` and `reduced_plan` for all three plan tiers). `ON CONFLICT (plan_code, profile) DO NOTHING` keeps it idempotent. Field note: `tender_limit` in this service maps to `concurrent_tender_limit` in the Entitlements service (CD-16b).
+
 ### Changed — platform-audit release N+1, the contract; legacy audit metrics retired (2026-11-18)
 
 No environment has run this service in production, so release N+1 follows release N without the usual wait (platform-audit LLD §19.3), and the compatibility period protects nothing.
