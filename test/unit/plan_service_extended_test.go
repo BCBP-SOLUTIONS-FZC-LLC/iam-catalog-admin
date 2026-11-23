@@ -9,10 +9,27 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// planChangedCapture captures the featureSet passed to PlanCatalogChanged so
+// tests can verify PatchTrialProfile sends the plan's actual baseline (CD-28).
+type planChangedCapture struct {
+	code       string
+	featureSet map[string]any
+}
+
+func (c *planChangedCapture) NotifyDepartmentChanged(_ context.Context, _, _ string, _ port.DepartmentChangeType) error {
+	return nil
+}
+func (c *planChangedCapture) NotifyPlanChanged(_ context.Context, code string, fs map[string]any) error {
+	c.code = code
+	c.featureSet = fs
+	return nil
+}
 
 func newPlanSvc() *service.PlanService {
 	return service.NewPlanService(newFakePlanRepo(), newFakeCache())
@@ -237,4 +254,21 @@ func TestPlanService_Patch_NotifyError_LogsWarn(t *testing.T) {
 	_, err := patchPlan(t, svc, domain.PlanStarter, patch)
 	require.NoError(t, err)
 	assert.Contains(t, log.msg, "PlanCatalogChanged", "Warn must be logged on notify error")
+}
+
+// TestPlanService_PatchTrialProfile_EventCarriesPlanFeatureSet: PlanCatalogChanged
+// must include the plan's actual feature_set after a trial-profile patch, not nil/empty.
+// Core uses the payload to recompute trial tenants without a CAT-I2 round-trip (CD-28).
+func TestPlanService_PatchTrialProfile_EventCarriesPlanFeatureSet(t *testing.T) {
+	cap := &planChangedCapture{}
+	svc := service.NewPlanService(newFakePlanRepo(), newFakeCache()).WithEventNotifier(cap)
+	v := 20
+	vp := &v
+	_, err := svc.PatchTrialProfile(context.Background(), domain.PlanEnterprise,
+		domain.TrialProfileTrialSpecific, &domain.TrialProfilePatch{WorkflowTemplateLimit: &vp, RecordVersion: 1})
+	require.NoError(t, err)
+	assert.Equal(t, "enterprise", cap.code)
+	// enterprise is seeded with dedicated_workflow_queue=true (CD-28, newFakePlanRepo)
+	assert.Equal(t, map[string]any{"dedicated_workflow_queue": true}, cap.featureSet,
+		"PlanCatalogChanged from PatchTrialProfile must carry the plan's actual feature_set, not nil (CD-28)")
 }

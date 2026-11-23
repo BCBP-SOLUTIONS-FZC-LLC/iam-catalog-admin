@@ -294,7 +294,15 @@ func (s *PlanService) PatchTrialProfile(ctx context.Context, code domain.TenantP
 		return nil, err
 	}
 	invalidateCatalogKey(ctx, s.cache, "cat:plans", s.logger)
-	s.notify(ctx, string(code), nil)
+	// Look up the plan's current feature_set so PlanCatalogChanged carries the
+	// correct baseline; Core uses it to recompute trial tenants without a
+	// CAT-I2 round-trip (CD-28). PatchTrialProfile doesn't touch feature_set,
+	// so this is always a straight read of the existing plan row.
+	var featureSet map[string]any
+	if p, fErr := s.repo.FindByCode(ctx, code); fErr == nil {
+		featureSet = p.FeatureSet
+	}
+	s.notify(ctx, string(code), featureSet)
 	return tp, nil
 }
 
