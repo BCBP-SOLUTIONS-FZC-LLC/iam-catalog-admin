@@ -108,11 +108,14 @@ func RequireSystemRole() gin.HandlerFunc {
 	}
 }
 
-// commercialSystemPlanRoute is the one and only internal route admitted to
-// commercial-system (Entitlements, CD-19). The allow-list check in
-// RequireInternalRole uses c.FullPath() (the matched route template, not the
-// raw request path) so it catches all HTTP methods on the same template.
-const commercialSystemPlanRoute = "/api/v1/internal/plans"
+// commercialSystemPlanRoutes is the explicit allow-list of internal routes
+// admitted to commercial-system (Entitlements, CD-19). RequireInternalRole
+// uses c.FullPath() (matched route template, not raw path) so cardinality is
+// bounded regardless of how many distinct codes are requested.
+var commercialSystemPlanRoutes = map[string]bool{
+	"/api/v1/internal/plans":       true, // CAT-I2  (bulk)
+	"/api/v1/internal/plans/:code": true, // CAT-I2a (single — CD-19)
+}
 
 // RequireInternalRole is the group-level gate for /api/v1/internal/*.
 //
@@ -120,12 +123,13 @@ const commercialSystemPlanRoute = "/api/v1/internal/plans"
 //     Audit Log — all existing callers). Handlers still re-check with
 //     requireSystem / requireInternalCaller as a second layer.
 //
-//   - commercial-system: admitted ONLY on GET /api/v1/internal/plans (CAT-I2,
-//     CD-19). Every other route — including any route added in the future —
-//     returns 403 HERE at the group level, before the handler is reached.
-//     This explicit allow-list (method + matched route template) means a new
-//     internal route is automatically off-limits to commercial-system until
-//     someone deliberately widens the list.
+//   - commercial-system: admitted ONLY on GET /api/v1/internal/plans (CAT-I2)
+//     and GET /api/v1/internal/plans/:code (CAT-I2a, CD-19). Every other
+//     route — including any route added in the future — returns 403 HERE at
+//     the group level, before the handler is reached. This explicit allow-list
+//     (method + matched route template) means a new internal route is
+//     automatically off-limits to commercial-system until someone deliberately
+//     widens the list.
 //
 //   - Any other principal: 403.
 func RequireInternalRole() gin.HandlerFunc {
@@ -140,11 +144,11 @@ func RequireInternalRole() gin.HandlerFunc {
 			return
 		}
 		if rc.IsCommercialSystem() {
-			if c.Request.Method == http.MethodGet && c.FullPath() == commercialSystemPlanRoute {
+			if c.Request.Method == http.MethodGet && commercialSystemPlanRoutes[c.FullPath()] {
 				c.Next()
 				return
 			}
-			gincommon.AbortWithProblem(c, problem.NewForbiddenError("commercial-system is only admitted on GET /api/v1/internal/plans").WithCode("INSUFFICIENT_ROLE"))
+			gincommon.AbortWithProblem(c, problem.NewForbiddenError("commercial-system is only admitted on GET /api/v1/internal/plans and GET /api/v1/internal/plans/:code").WithCode("INSUFFICIENT_ROLE"))
 			return
 		}
 		gincommon.AbortWithProblem(c, problem.NewForbiddenError("internal route requires iam-system or commercial-system role").WithCode("INSUFFICIENT_ROLE"))

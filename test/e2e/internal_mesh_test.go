@@ -240,6 +240,82 @@ func TestCD19_CommercialSystem_CAT_I2_QuotaFieldsPresent(t *testing.T) {
 	}
 }
 
+// ═════════════════════════════════════════════════════════════════════════
+// CAT-I2a — GET /api/v1/internal/plans/:code (single plan, mesh-only)
+// ═════════════════════════════════════════════════════════════════════════
+
+// CAI2a-A-01: iam-system → GET /api/v1/internal/plans/starter → 200
+func TestInternalPlanByCode_IamSystem_Returns200(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/starter", systemHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	body := decodeMap(t, raw)
+	assert.Equal(t, "starter", body["code"], "must return the requested plan code")
+}
+
+// CAI2a-A-02: commercial-system → GET /api/v1/internal/plans/pro → 200 (CD-19)
+func TestInternalPlanByCode_CommercialSystem_Returns200(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/pro", commercialSystemHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	body := decodeMap(t, raw)
+	assert.Equal(t, "pro", body["code"])
+}
+
+// CAI2a-A-03: platform_operator → GET /api/v1/internal/plans/starter → 403
+func TestInternalPlanByCode_OperatorRole_Returns403(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/starter", operatorHeaders, nil)
+	assert.Equal(t, http.StatusForbidden, status, string(raw))
+}
+
+// CAI2a-H-01: bogus code → 404
+func TestInternalPlanByCode_UnknownCode_Returns404(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/bogus", systemHeaders, nil)
+	assert.Equal(t, http.StatusNotFound, status, string(raw))
+}
+
+// CAI2a-H-02: all three plan tiers are reachable by code
+func TestInternalPlanByCode_AllTiersReachable(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	for _, code := range []string{"starter", "pro", "enterprise"} {
+		status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/"+code, systemHeaders, nil)
+		require.Equal(t, http.StatusOK, status, "plan %q: %s", code, raw)
+		body := decodeMap(t, raw)
+		assert.Equal(t, code, body["code"], "plan %q: code field mismatch", code)
+	}
+}
+
+// CAI2a-H-03: required CD-16 quota fields are present in the single-plan response
+func TestInternalPlanByCode_QuotaFieldsPresent(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	_, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/enterprise", commercialSystemHeaders, nil)
+	body := decodeMap(t, raw)
+	for _, key := range []string{"llm_token_quota_monthly", "api_request_budget_monthly", "api_rate_limit_rps"} {
+		_, ok := body[key]
+		assert.True(t, ok, "CAT-I2a response missing CD-16 field %q", key)
+	}
+}
+
+// CAI2a-H-04: response reflects a plan patch (consistency with CAT-I2 bulk)
+func TestInternalPlanByCode_ReflectsUpdateAfterPatch(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/starter", operatorHeaders,
+		map[string]any{"display_name": "Single Read Visible", "record_version": 1}) //nolint:errcheck
+
+	_, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/starter", commercialSystemHeaders, nil)
+	body := decodeMap(t, raw)
+	assert.Equal(t, "Single Read Visible", body["display_name"])
+}
+
 // CD-51 / CA5a-I2-01: CAT-I2 returns trial_profiles for each plan tier so
 // Entitlements (commercial-system) can apply the per-trial-period limit overrides
 // without a second round-trip. The trial_profiles map must be present on every
