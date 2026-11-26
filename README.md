@@ -71,12 +71,13 @@ dependency-direction ruleset CI checks on every PR.
 | CAT-6 | `GET /departments` | — | Global catalog listing, `active_only` filter applied in-memory after the cache read |
 | CAT-7 | `GET /departments/:id` | `iam-delegation` (scope=department scope_id validation at grant time — DLG-2/DLG-5) | Single department read |
 
-### Internal routes (2) — `/api/v1/internal/*`, mesh-mTLS + NetworkPolicy only
+### Internal routes (3) — `/api/v1/internal/*`, mesh-mTLS + NetworkPolicy only
 
 | ID | Method & Path | Caller | Purpose |
 |---|---|---|---|
 | CAT-I1 | `GET /internal/departments` | `iam-org-membership`, `iam-group-mapping` | Bulk read for consumer cache population (`om:departments`/`gm:departments`) |
 | CAT-I2 | `GET /internal/plans` | `iam-org-membership`, Audit Log Service, **Entitlements** (`commercial-system`, CD-19) | Bulk read for consumer cache population (`om:plans`); Audit Log reads `audit_query_window_days` (CAT-D15); Entitlements reads quota columns (CD-16) as `x-user-id: commercial-system` / `x-tenant-roles: commercial-system` |
+| CAT-I2a | `GET /internal/plans/:code` | **Entitlements** (`commercial-system`, CD-19), `iam-org-membership` | Single-plan read on cache-miss (`CatalogService.RefreshPlan`); same `PlanResponse` shape as one item in the CAT-I2 bulk list; `starter`/`pro`/`enterprise` only — bogus code returns `404` |
 
 ### Operator routes (5) — `/api/v1/operator/*`, `platform_operator` only
 
@@ -88,11 +89,8 @@ dependency-direction ruleset CI checks on every PR.
 | CAT-4 | `GET /operator/plans[/:code]` | List or single-tier read (each plan includes all quota columns (audit_query_window_days, llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps)) |
 | CAT-5 | `PATCH /operator/plans/:code` | PATCH-only — no create/delete, tier set is fixed; all quota fields editable; nullable fields (workflow_template_limit, tender_limit, llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps) use null=unlimited; audit_query_window_days ≥ 1 |
 
-CAT-I1/CAT-I2 are "mesh-only" by auth (`iam-system` role), not by path — unlike some other
-services' internal routes, they still live under the shared `/api/v1` base path (full paths:
-`GET /api/v1/internal/departments`, `GET /api/v1/internal/plans`), matching `main.go`'s actual
-route nesting and the contract `iam-org-membership`'s `CatalogAdminClient` is already built
-against.
+CAT-I1/CAT-I2/CAT-I2a are "mesh-only" by auth (`iam-system` or `commercial-system` role), not by path — they still live under the shared `/api/v1` base path (full paths:
+`GET /api/v1/internal/departments`, `GET /api/v1/internal/plans`, `GET /api/v1/internal/plans/:code`), matching `main.go`'s actual route nesting and the contract `iam-org-membership`'s `CatalogAdminClient` is already built against.
 
 Every write endpoint re-checks the `platform_operator` role inside the handler in addition to the
 route-group middleware (defense-in-depth). Full request/response shapes: `internal/adapter/inbound/http/dto.go`
@@ -534,6 +532,7 @@ The service will not start without the variables marked **required**
 |-------|--------|------------|-------|
 | `/api/v1/internal/departments` (CAT-I1) | GET | **≤ 30 ms** | Cache-backed; consumers (iam-group-mapping, iam-org-membership) should alert on p99 > 500 ms at their dependency metric |
 | `/api/v1/internal/plans` (CAT-I2) | GET | **≤ 30 ms** | Cache-backed; iam-audit-log polls this on a configurable interval with a stale-if-error fallback |
+| `/api/v1/internal/plans/:code` (CAT-I2a) | GET | **≤ 30 ms** | Direct Postgres read (no whole-catalog cache); called by Entitlements on individual plan cache-miss |
 | `/api/v1/operator/departments` CAT-6/7 (public reads) | GET | **≤ 15 ms** cache hit / **≤ 40 ms** cache miss | |
 | CAT-1/CAT-2/CAT-4/CAT-5 (writes) | POST/PATCH | **≤ 100 ms** | Optimistic-lock retry on conflict counted separately |
 
@@ -670,7 +669,7 @@ Ten workflow files:
   namespace rule is `[iam, gateway, observability]`, Billing appears nowhere, and the NetworkPolicy
   admits `commercial`/`workflow-app` only with their pod labels (no namespace-only rule for
   `commercial`, `billing` or `bff`). Staging and prod fail if the mesh policy does not render.
-  Run locally with `make helm-check`.
+  Run locally with `make helm-check`. Note: the CD-19 matrix assertion checks that both `commercial-entitlements` and `planReaders` are limited to `GET /api/v1/internal/plans` and `GET /api/v1/internal/plans/*` (CAT-I2 + CAT-I2a).
 - **`changelog-check.yml`** — fails a PR touching `internal/`, `deploy/`, or `cmd/` without a
   `CHANGELOG.md` update.
 - **`release.yml`** — tag-triggered release pipeline: re-validate → build+cross-compile → Docker

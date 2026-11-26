@@ -41,7 +41,7 @@ spec:
         - source:
             namespaces: {{ toJson .Values.commercialCallers.istio.existingCallerNamespaces }}
     {{- end }}
-    # Rule 2: Entitlements (commercial-system) → CAT-I2 only.
+    # Rule 2: Entitlements (commercial-system) → CAT-I2 (bulk) and CAT-I2a (single) only.
     - from:
         - source:
             principals:
@@ -49,7 +49,7 @@ spec:
       to:
         - operation:
             methods: ["GET"]
-            paths: ["/api/v1/internal/plans"]
+            paths: ["/api/v1/internal/plans", "/api/v1/internal/plans/*"]
     {{- range .Values.planReaders }}
     - from:
         - source:
@@ -58,6 +58,6 @@ spec:
       to:
         - operation:
             methods: ["GET"]
-            paths: ["/api/v1/internal/plans"]
+            paths: ["/api/v1/internal/plans", "/api/v1/internal/plans/*"]
     {{- end }}
 {{- end }}

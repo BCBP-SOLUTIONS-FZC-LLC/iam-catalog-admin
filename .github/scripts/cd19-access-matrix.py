@@ -7,9 +7,10 @@ that they render:
 
 Istio AuthorizationPolicy (L7):
   - the Entitlements principal <trustDomain>/ns/commercial/sa/commercial-entitlements
-    gets exactly GET /api/v1/internal/plans (CAT-I2, exact path) and nothing else;
+    gets exactly GET /api/v1/internal/plans (CAT-I2 bulk) and
+    GET /api/v1/internal/plans/* (CAT-I2a single) — nothing else;
   - every planReaders principal (workflow-app / workflow-definition-service)
-    gets exactly CAT-I2;
+    gets exactly the same two CAT-I2/CAT-I2a paths;
   - the namespace rule (existingCallerNamespaces) is exactly
     [iam, gateway, observability];
   - no other principal or namespace rule exists;
@@ -40,8 +41,9 @@ import sys
 import yaml
 
 TRUST_DOMAIN = "cluster.local"
-CAT_I2_PATH = "/api/v1/internal/plans"
-CAT_I2_TO = [{"operation": {"methods": ["GET"], "paths": [CAT_I2_PATH]}}]
+# Both the bulk (CAT-I2) and single-plan (CAT-I2a) paths are admitted.
+CAT_I2_PATHS = ["/api/v1/internal/plans", "/api/v1/internal/plans/*"]
+CAT_I2_TO = [{"operation": {"methods": ["GET"], "paths": CAT_I2_PATHS}}]
 
 ENTITLEMENTS_PRINCIPAL = f"{TRUST_DOMAIN}/ns/commercial/sa/commercial-entitlements"
 # planReaders (values.yaml): principal -> (namespace, expected pod labels).
@@ -141,7 +143,7 @@ def check_authorization_policy(ap):
                 fail(f"{where}: {principal} gets {rule.get('to')!r}, expected exactly {CAT_I2_TO!r}")
     for principal in sorted(CAT_I2_ONLY_PRINCIPALS):
         if principal not in principal_rules:
-            fail(f"AuthorizationPolicy {name}: no rule for {principal} (expected GET {CAT_I2_PATH})")
+            fail(f"AuthorizationPolicy {name}: no rule for {principal} (expected GET {CAT_I2_PATHS})")
 
     for s in walk_strings(spec):
         if any(m in s for m in BILLING_MARKERS) or s == BILLING_NS:

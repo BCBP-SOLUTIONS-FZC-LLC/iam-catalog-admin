@@ -147,9 +147,10 @@ Every route sits behind the same middleware chain before reaching a handler: gat
 identity headers (`x-user-id`/`x-tenant-id`/`x-tenant-roles`, no JWT parsing in this service — see
 `middleware.go`), an `IdentityBridgeMiddleware` role parse, and a route-group role gate
 (`RequireOperatorRole`/`RequireSystemRole` where applicable) plus an in-handler defense-in-depth
-re-check. `/api/v1/internal/*` additionally requires the `iam-system` role and is reachable only
-over the mesh: the NetworkPolicy admits the API port from the gateway namespace and the named
-callers in `networkPolicy.internalCallers` only. Operator routes refuse the `iam-system` and
+re-check. `/api/v1/internal/*` requires the `iam-system` or `commercial-system` role
+(`RequireInternalRole`; `commercial-system` is further limited to the plan routes by the allowlist
+inside that middleware) and is reachable only over the mesh: the NetworkPolicy admits the API port
+from the gateway namespace and the named callers in `networkPolicy.internalCallers` only. Operator routes refuse the `iam-system` and
 `commercial-system` service identities. The 30 s request deadline runs innermost in gincommon's observability stack
 (`GinConfig.RequestTimeout`), so a timeout is answered — and recorded — as a 503.
 
@@ -214,9 +215,10 @@ GET    /swagger/*any                     (Swagger UI; active outside `production
     GET    /plans                        CAT-4
     GET    /plans/:code                  CAT-4
     PATCH  /plans/:code                  CAT-5
-  /internal  [RequireSystemRole]
-    GET    /departments                  CAT-I1, mesh-only
-    GET    /plans                        CAT-I2, mesh-only
+  /internal  [RequireInternalRole]
+    GET    /departments                  CAT-I1, mesh-only (iam-system only)
+    GET    /plans                        CAT-I2, mesh-only (iam-system + commercial-system)
+    GET    /plans/:code                  CAT-I2a, mesh-only (iam-system + commercial-system, CD-19)
 ```
 
 `/metrics` is **not** on this router — it's served by a second, independent `http.Server` on its

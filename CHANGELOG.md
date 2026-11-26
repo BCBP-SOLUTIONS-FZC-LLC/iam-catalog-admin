@@ -13,6 +13,20 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — CAT-I2a: single-plan internal endpoint for Entitlements cache-miss refresh (2026-11-26)
+
+Closes the compatibility gap identified in `catalog-gap-fix.md` GAP-1.
+
+- **`GET /api/v1/internal/plans/:code` (CAT-I2a)** added to the internal mesh surface. Admitted to both `iam-system` and `commercial-system` (Entitlements, CD-19). `PlanService.GetByCode` already existed (CAT-4 operator route) — no service-layer change.
+  - `internal/adapter/inbound/http/internal_handler.go`: `InternalHandler.PlanByCode` handler with defense-in-depth `requireInternalCaller` check; returns a `PlanResponse` matching the per-item shape inside the CAT-I2 bulk response.
+  - `internal/adapter/inbound/http/router.go`: `GET /api/v1/internal/plans/:code` registered in the internal group alongside the existing `/plans` bulk route.
+  - `internal/adapter/inbound/http/middleware.go`: `RequireInternalRole`'s `commercial-system` allow-list extended from `{"/api/v1/internal/plans"}` to `{"/api/v1/internal/plans", "/api/v1/internal/plans/:code"}` (without this the new route would have returned `403` to `commercial-system` despite the middleware admitting the bulk endpoint).
+  - `deploy/helm/templates/authorizationpolicy.yaml`: Istio AuthorizationPolicy paths for both `commercial-entitlements` and `planReaders` extended from `["/api/v1/internal/plans"]` to `["/api/v1/internal/plans", "/api/v1/internal/plans/*"]` so the mesh layer does not block the `:code` variant.
+  - `.github/scripts/cd19-access-matrix.py`: CD-19 matrix assertions updated to match the new two-path allow-list (`CAT_I2_PATH` → `CAT_I2_PATHS`).
+  - `docs/swagger/`: regenerated (the new handler's Swagger annotation adds the route).
+  - `test/e2e/internal_mesh_test.go`: 6 new CAT-I2a scenarios — auth gating (`iam-system` 200, `commercial-system` 200, operator 403), 404 on bogus code, all three tiers reachable by code, CD-16 quota fields present, response reflects a CAT-5 patch.
+- **GAP-2 verified as already correct** — both `api/asyncapi.yaml` and `internal/adapter/outbound/events/schemas/plan_catalog_changed.json` already use `"code"` (not `"plan_code"`); no change needed.
+
 ### Fixed — PatchTrialProfile sent empty feature_set in PlanCatalogChanged (2026-11-23)
 
 - **`PlanService.PatchTrialProfile` (CAT-5a) was calling `notify` with `nil` for `featureSet`**, causing every `PlanCatalogChanged` event emitted by a trial-profile PATCH to carry `feature_set: {}`. Core Org & Membership uses that payload to recompute trial tenants' effective `feature_flags` without a CAT-I2 round-trip (CD-28); an empty baseline would have stripped enterprise trial tenants of `dedicated_workflow_queue: true` and other plan baseline grants. Fixed by calling `s.repo.FindByCode` after the update and passing the plan's actual `feature_set` to `notify` — matching what `Patch` (CAT-5) already did.
