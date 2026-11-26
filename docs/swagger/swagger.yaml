@@ -310,6 +310,32 @@ paths:
       summary: CAT-I2 — Bulk plan catalog read (mesh-only)
       tags:
       - internal
+  /internal/plans/{code}:
+    get:
+      parameters:
+      - description: Plan code
+        enum:
+        - starter
+        - pro
+        - enterprise
+        in: path
+        name: code
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.PlanResponse'
+        "403":
+          description: Forbidden
+        "404":
+          description: Plan not found
+      summary: CAT-I2a — Single plan read (mesh-only)
+      tags:
+      - internal
   /operator/departments:
     post:
       consumes:
