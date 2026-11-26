@@ -12,9 +12,11 @@ mesh-only by *auth*, not by URL namespace; the original v1.0/v1.1 LLD spec of a 
   through CAT-5), with a real user identity: the `iam-system` service identity is refused (403).
   CAT-1/CAT-2 validate department `code` (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) and `name`, CAT-5
   `display_name` (trimmed, ≤ 200 characters, no control characters).
-- **Internal routes** (`/api/v1/internal/...`) — `iam-system` role required, mesh-only
-  (CAT-I1/CAT-I2): the NetworkPolicy admits only `networkPolicy.internalCallers`. `iam-org-membership`'s already-built `CatalogAdminClient` calls these paths
-  verbatim — changing the route now would be a breaking cross-repo contract change.
+- **Internal routes** (`/api/v1/internal/...`) — `iam-system` OR `commercial-system` role required
+  (CAT-I1 is `iam-system` only; CAT-I2/CAT-I2a admit both — CD-19). Mesh-only; the NetworkPolicy
+  admits only `networkPolicy.internalCallers` (plus `commercialCallers` for the plan routes).
+  `iam-org-membership`'s already-built `CatalogAdminClient` calls these paths verbatim — changing
+  the route now would be a breaking cross-repo contract change.
 
 **Identity model:**
 - Trusts `x-user-id`, `x-tenant-id`, `x-tenant-roles` headers (injected by the gateway after JWT
@@ -57,7 +59,8 @@ surface — any route hit with a disallowed verb, not only `DELETE /operator/dep
 | CAT-6 | `GET` | `/departments` | any authenticated caller | Public catalog listing. `?active_only=true` filters in-memory after the cache read. |
 | CAT-7 | `GET` | `/departments/:id` | any authenticated caller | Public single-department read. Not cache-fronted. |
 | CAT-I1 | `GET` | `/internal/departments` | mesh-only (`iam-system`) | Bulk read for Core's `om:departments` / Group Mapping's `gm:departments` cache population. |
-| CAT-I2 | `GET` | `/internal/plans` | mesh-only (`iam-system`) | Bulk read for Core's `om:plans` cache population, and Audit Log's source for `audit_query_window_days` (CAT-D15). |
+| CAT-I2 | `GET` | `/internal/plans` | mesh-only (`iam-system` + `commercial-system`, CD-19) | Bulk read for Core's `om:plans` cache population, and Audit Log's source for `audit_query_window_days` (CAT-D15). Entitlements uses this to prime its plan cache. |
+| CAT-I2a | `GET` | `/internal/plans/:code` | mesh-only (`iam-system` + `commercial-system`, CD-19) | Single-plan read; called by Entitlements' `CatalogService.RefreshPlan` on individual cache-miss. Same `PlanResponse` shape as one item in the CAT-I2 bulk list. `404` for unrecognised `code`. |
 | — | `GET` | `/asyncapi` | none (infra) | BCBP-themed interactive HTML event catalog viewer (`asyncapi_handler.go`). Not gated by `DOCS_ENABLED`. |
 | — | `GET` | `/asyncapi.yaml` | none (infra) | Raw embedded AsyncAPI 3.0 YAML contract. Not gated by `DOCS_ENABLED`. |
 | — | `GET` | `/healthz` | none (infra) | Liveness probe — always `200 {"status":"ok"}`. |

@@ -47,9 +47,11 @@ are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).
 **Does NOT own:** the per-tenant feature-flag override delta (Core owns it), any tenant data, or
 the audit trail itself (Audit Log is its system of record).
 
-**Source of truth for:** `GET /api/v1/internal/departments` (CAT-I1) and
-`GET /api/v1/internal/plans` (CAT-I2) — consumed by Core Org & Membership and Group Mapping
-Service. The Audit Log Service also reads CAT-I2 for `plans.audit_query_window_days` (CAT-D15).
+**Source of truth for:** `GET /api/v1/internal/departments` (CAT-I1),
+`GET /api/v1/internal/plans` (CAT-I2 — bulk), and
+`GET /api/v1/internal/plans/:code` (CAT-I2a — single, CD-19) — consumed by Core Org & Membership,
+Group Mapping Service, and Entitlements (`commercial-system`). The Audit Log Service also reads
+CAT-I2 for `plans.audit_query_window_days` (CAT-D15).
 
 ## Common Commands
 
@@ -251,8 +253,12 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
 
 - **`internal/adapter/inbound/http/middleware.go`**: Defense-in-depth — role gates are enforced at
   route-group level *and* re-checked inside each handler. Both operator gates also reject the
-  `iam-system` and `commercial-system` service identities (those are for CAT-I1/CAT-I2 internal
-  reads only, so no write is audited without a human actor).
+  `iam-system` and `commercial-system` service identities (those are for CAT-I1/CAT-I2/CAT-I2a
+  internal reads only, so no write is audited without a human actor).
+  `RequireInternalRole` uses an explicit allowlist (`commercialSystemPlanRoutes` map) to admit
+  `commercial-system` on exactly `GET /api/v1/internal/plans` (CAT-I2) and
+  `GET /api/v1/internal/plans/:code` (CAT-I2a) — any other internal route returns `403` for
+  `commercial-system`, even future routes added later.
 
 - **`internal/core/service/cache_invalidation.go`**: `invalidateCatalogKey` deletes the `cat:*`
   key immediately and again 2 s later on a detached context (delayed double delete), so a racing

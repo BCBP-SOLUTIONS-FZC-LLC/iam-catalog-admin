@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/service"
 	"github.com/gin-gonic/gin"
 )
@@ -81,4 +82,29 @@ func (h *InternalHandler) Plans(c *gin.Context) {
 		versions[string(plans[i].Code)] = plans[i].RecordVersion
 	}
 	c.JSON(http.StatusOK, InternalPlansResponse{Plans: items, RecordVersions: versions})
+}
+
+// PlanByCode is CAT-I2a — GET /internal/plans/:code (single plan, mesh-only).
+// Admitted callers: iam-system and commercial-system (Entitlements — CD-19).
+// Called by Entitlements' CatalogService.RefreshPlan on individual cache-miss.
+//
+// @Summary      CAT-I2a — Single plan read (mesh-only)
+// @Tags         internal
+// @Produce      json
+// @Param        code  path      string  true  "Plan code"  Enums(starter, pro, enterprise)
+// @Success      200   {object}  PlanResponse
+// @Failure      403   "Forbidden"
+// @Failure      404   "Plan not found"
+// @Router       /internal/plans/{code} [get]
+func (h *InternalHandler) PlanByCode(c *gin.Context) {
+	if err := requireInternalCaller(c); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	plan, err := h.plans.GetByCode(c.Request.Context(), domain.TenantPlan(c.Param("code")))
+	if err != nil {
+		abortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, planToResponse(plan))
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/domain"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,6 +84,55 @@ func TestInternalHandler_Departments_WithItems(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Len(t, resp.Departments, 1)
 	assert.Equal(t, "GLOBAL", resp.Departments[0].Code)
+}
+
+// ── CAT-I2a — PlanByCode ─────────────────────────────────────────────────────
+
+func TestInternalHandler_PlanByCode_CAT_I2a_IamSystem(t *testing.T) {
+	h := NewInternalHandler(newTestDepartmentService(), newTestPlanService())
+	c, w := newTestContext(t, http.MethodGet, "/api/v1/internal/plans/starter", nil, []string{"iam-system"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
+	h.PlanByCode(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp PlanResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "starter", resp.Code)
+}
+
+func TestInternalHandler_PlanByCode_CAT_I2a_CommercialSystem(t *testing.T) {
+	h := NewInternalHandler(newTestDepartmentService(), newTestPlanService())
+	c, w := newTestContext(t, http.MethodGet, "/api/v1/internal/plans/starter", nil, []string{"commercial-system"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
+	h.PlanByCode(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestInternalHandler_PlanByCode_RequiresInternalCaller(t *testing.T) {
+	h := NewInternalHandler(newTestDepartmentService(), newTestPlanService())
+	c, w := newTestContext(t, http.MethodGet, "/api/v1/internal/plans/starter", nil, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
+	h.PlanByCode(c)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+}
+
+func TestInternalHandler_PlanByCode_UnknownCode(t *testing.T) {
+	h := NewInternalHandler(newTestDepartmentService(), newTestPlanService())
+	c, w := newTestContext(t, http.MethodGet, "/api/v1/internal/plans/bogus", nil, []string{"iam-system"})
+	setParams(c, gin.Params{{Key: "code", Value: "bogus"}})
+	h.PlanByCode(c)
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestInternalHandler_PlanByCode_RepoError(t *testing.T) {
+	// Remove the starter row so FindByCode returns ErrPlanNotFound from the repo
+	// (the service-layer enum guard passes for "starter", so the error comes from the repo).
+	repo := newFakePlanRepo()
+	delete(repo.rows, domain.PlanStarter)
+	h := NewInternalHandler(newTestDepartmentService(), newTestPlanServiceWithRepo(repo))
+	c, w := newTestContext(t, http.MethodGet, "/api/v1/internal/plans/starter", nil, []string{"iam-system"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
+	h.PlanByCode(c)
+	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
 // TestInternalHandler_Departments_CAT_I1_WireContract pins the exact JSON wire

@@ -130,6 +130,45 @@
                 }
             }
         },
+        "/internal/plans/{code}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "internal"
+                ],
+                "summary": "CAT-I2a — Single plan read (mesh-only)",
+                "parameters": [
+                    {
+                        "enum": [
+                            "starter",
+                            "pro",
+                            "enterprise"
+                        ],
+                        "type": "string",
+                        "description": "Plan code",
+                        "name": "code",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.PlanResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "description": "Plan not found"
+                    }
+                }
+            }
+        },
         "/operator/departments": {
             "post": {
                 "description": "is_system and code are immutable after creation.",
