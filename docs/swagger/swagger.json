@@ -728,7 +728,7 @@
                     "type": "integer"
                 },
                 "trial_profiles": {
-                    "description": "TrialProfiles is included in List responses (CAT-I2 / CAT-4 list). Null\nlimit values mean \"inherit the plan's own value\" (CD-51).",
+                    "description": "TrialProfiles is included in every plan read: CAT-I2, CAT-I2a and both\nCAT-4 forms. Null limit values mean \"inherit the plan's own value\" (CD-51).",
                     "type": "object",
                     "additionalProperties": {
                         "$ref": "#/definitions/http.TrialProfileResponse"

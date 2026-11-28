@@ -164,8 +164,8 @@ definitions:
         additionalProperties:
           $ref: '#/definitions/http.TrialProfileResponse'
         description: |-
-          TrialProfiles is included in List responses (CAT-I2 / CAT-4 list). Null
-          limit values mean "inherit the plan's own value" (CD-51).
+          TrialProfiles is included in every plan read: CAT-I2, CAT-I2a and both
+          CAT-4 forms. Null limit values mean "inherit the plan's own value" (CD-51).
         type: object
       workflow_template_limit:
         type: integer

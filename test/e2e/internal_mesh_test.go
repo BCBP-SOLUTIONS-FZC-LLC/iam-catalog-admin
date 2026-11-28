@@ -316,10 +316,85 @@ func TestInternalPlanByCode_ReflectsUpdateAfterPatch(t *testing.T) {
 	assert.Equal(t, "Single Read Visible", body["display_name"])
 }
 
+// CAI2a-H-05: CAT-I2a returns trial_profiles with the seeded ENT-D6 values,
+// the same shape as one item of CAT-I2 (Entitlements hand-off CAT-1: its
+// RefreshPlan reads CAT-I2a, and a plan without trial_profiles puts every
+// trial tenant on the paid plan's limits).
+func TestInternalPlanByCode_TrialProfilesSeededENTD6(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	// llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps,
+	// workflow_template_limit, tender_limit
+	want := map[string]map[string][5]float64{
+		"starter": {
+			"trial_specific": {150_000, 50_000, 5, 3, 5},
+			"reduced_plan":   {250_000, 125_000, 10, 5, 10},
+		},
+		"pro": {
+			"trial_specific": {1_000_000, 500_000, 20, 10, 25},
+			"reduced_plan":   {2_500_000, 1_250_000, 50, 25, 125},
+		},
+		"enterprise": {
+			"trial_specific": {2_500_000, 2_500_000, 50, 20, 50},
+			"reduced_plan":   {10_000_000, 10_000_000, 200, 100, 500},
+		},
+	}
+	fields := []string{"llm_token_quota_monthly", "api_request_budget_monthly", "api_rate_limit_rps",
+		"workflow_template_limit", "tender_limit"}
+
+	_, bulkRaw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", commercialSystemHeaders, nil)
+	var bulk struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(bulkRaw, &bulk))
+	bulkTP := map[string]any{}
+	for _, p := range bulk.Plans {
+		bulkTP[p["code"].(string)] = p["trial_profiles"]
+	}
+
+	for code, profiles := range want {
+		status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/"+code, commercialSystemHeaders, nil)
+		require.Equal(t, http.StatusOK, status, "plan %q: %s", code, raw)
+		body := decodeMap(t, raw)
+		tps, ok := body["trial_profiles"].(map[string]any)
+		require.True(t, ok, "CAT-I2a plan %q must include trial_profiles: %s", code, raw)
+		assert.Len(t, tps, 2, "plan %q: only trial_specific and reduced_plan", code)
+		for name, vals := range profiles {
+			tp, ok := tps[name].(map[string]any)
+			require.True(t, ok, "plan %q: missing %s", code, name)
+			for i, f := range fields {
+				assert.EqualValues(t, vals[i], tp[f], "plan %q %s.%s", code, name, f)
+			}
+			assert.EqualValues(t, 1, tp["record_version"], "plan %q %s.record_version", code, name)
+		}
+		assert.Equal(t, bulkTP[code], body["trial_profiles"],
+			"plan %q: CAT-I2a trial_profiles must equal the CAT-I2 item's", code)
+	}
+}
+
+// CAI2a-H-06: a CAT-5a write is visible on CAT-I2a straight away (no cache in
+// front of the single read), including the bumped record_version.
+func TestInternalPlanByCode_ReflectsTrialProfilePatch(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch,
+		"/api/v1/operator/plans/enterprise/trial-profiles/trial_specific", operatorHeaders,
+		map[string]any{"llm_token_quota_monthly": 3_000_000, "record_version": 1})
+	require.Equal(t, http.StatusOK, status, string(raw))
+
+	_, raw = doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/enterprise", commercialSystemHeaders, nil)
+	tps, ok := decodeMap(t, raw)["trial_profiles"].(map[string]any)
+	require.True(t, ok, string(raw))
+	ts, ok := tps["trial_specific"].(map[string]any)
+	require.True(t, ok, string(raw))
+	assert.EqualValues(t, 3_000_000, ts["llm_token_quota_monthly"])
+	assert.EqualValues(t, 2, ts["record_version"])
+}
+
 // CD-51 / CA5a-I2-01: CAT-I2 returns trial_profiles for each plan tier so
 // Entitlements (commercial-system) can apply the per-trial-period limit overrides
 // without a second round-trip. The trial_profiles map must be present on every
-// plan — keyed by profile name — even when all limits are null (seeded state).
+// plan, keyed by profile name (seeded with the ENT-D6 values).
 func TestCD51_CAT_I2_TrialProfilesIncludedInResponse(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)

@@ -107,12 +107,34 @@ func planListFromTx(ctx context.Context, tx pgx.Tx) ([]domain.Plan, error) {
 	}
 
 	// Fetch all trial profiles in the same transaction and merge by plan_code.
-	tpRows, err := tx.Query(ctx, `SELECT `+trialProfileCols+` FROM plan_trial_profiles ORDER BY plan_code, profile`)
+	tpByCode, err := trialProfilesFromTx(ctx, tx, "")
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		for _, tp := range tpByCode[out[i].Code] {
+			out[i].TrialProfiles[tp.Profile] = tp
+		}
+	}
+	return out, nil
+}
+
+// trialProfilesFromTx reads plan_trial_profiles — every plan's when code is
+// empty, else only that plan's — grouped by plan_code. The bulk read (CAT-I2,
+// CAT-4 list) and the single-plan read (CAT-I2a, CAT-4 GET) both use it, so
+// their trial_profiles shapes cannot drift apart.
+func trialProfilesFromTx(ctx context.Context, tx pgx.Tx, code domain.TenantPlan) (map[domain.TenantPlan][]domain.TrialProfile, error) {
+	q := `SELECT ` + trialProfileCols + ` FROM plan_trial_profiles`
+	var args []any
+	if code != "" {
+		q += ` WHERE plan_code = $1`
+		args = append(args, string(code))
+	}
+	tpRows, err := tx.Query(ctx, q+` ORDER BY plan_code, profile`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer tpRows.Close()
-	// Build a lookup so we can assign profiles to the matching plan in O(n).
 	tpByCode := make(map[domain.TenantPlan][]domain.TrialProfile)
 	for tpRows.Next() {
 		tp, err := scanTrialProfile(tpRows)
@@ -124,14 +146,13 @@ func planListFromTx(ctx context.Context, tx pgx.Tx) ([]domain.Plan, error) {
 	if err := tpRows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		for _, tp := range tpByCode[out[i].Code] {
-			out[i].TrialProfiles[tp.Profile] = tp
-		}
-	}
-	return out, nil
+	return tpByCode, nil
 }
 
+// FindByCode serves the single-plan reads (CAT-4 GET, CAT-I2a). It returns
+// the same shape as one item of List, trial_profiles included (LLD §5,
+// CAT-I2a: "same PlanResponse shape as one item in CAT-I2"), read in the same
+// transaction as the plan row so the two are one snapshot.
 func (r *PlanRepository) FindByCode(ctx context.Context, code domain.TenantPlan) (*domain.Plan, error) {
 	var out *domain.Plan
 	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
@@ -142,6 +163,14 @@ func (r *PlanRepository) FindByCode(ctx context.Context, code domain.TenantPlan)
 				return domain.NewError(domain.ErrPlanNotFound, "plan not found")
 			}
 			return err
+		}
+		tpByCode, err := trialProfilesFromTx(ctx, tx, code)
+		if err != nil {
+			return err
+		}
+		p.TrialProfiles = make(map[domain.TrialProfileName]domain.TrialProfile, len(tpByCode[p.Code]))
+		for _, tp := range tpByCode[p.Code] {
+			p.TrialProfiles[tp.Profile] = tp
 		}
 		out = p
 		return nil
