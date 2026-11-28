@@ -13,6 +13,14 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — Entitlements' `catalog-refresh` reconciler admitted by the NetworkPolicy (2026-11-29)
+
+Entitlements PR #14 (option A) adds an hourly `catalog-refresh` CronJob. It reads CAT-I2, and CAT-I2a for each changed plan, then recomputes tenants. It is the backstop for a lost `PlanCatalogChanged`. Its Job pods are labelled `app.kubernetes.io/name: commercial-entitlements-reconciler`, so that they stay out of the Entitlements Service's selector. Without this change, Catalog's NetworkPolicy would have dropped their calls.
+
+- `deploy/helm`: new `commercialCallers.podSelectors` (default: `commercial-entitlements` and `commercial-entitlements-reconciler`). The `commercial` ingress rule has one peer per entry, each requiring namespace `commercial` AND the pod label. The Istio AuthorizationPolicy is unchanged: both pod kinds run as the `commercial-entitlements` ServiceAccount.
+- `.github/scripts/cd19-access-matrix.py`: requires both label sets in dev, staging and prod, and still fails on any other `commercial` pod labels.
+- LLD v1.63, `.claude/operations.md`.
+
 ### Fixed — single-plan reads omitted `trial_profiles` (Entitlements hand-off CAT-1, 2026-11-29)
 
 CAT-I2a (`GET /api/v1/internal/plans/:code`) and CAT-4 `GET /api/v1/operator/plans/:code` returned a plan without `trial_profiles`, although LLD v1.61 specifies CAT-I2a as "the same `PlanResponse` shape as one item in CAT-I2". Entitlements' `RefreshPlan` reads CAT-I2a, so after any refresh every default and `custom` trial tenant fell back to the paid plan's limits (unlimited on Enterprise). This blocked the trial commercial launch (Commercial HLD hand-off P-8).

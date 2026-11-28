@@ -26,10 +26,11 @@ the single biggest structural difference from every RLS-scoped sibling service.
   at the end of `helm-check.sh`): the chart is rendered with base, dev, staging and prod values and
   the parsed policies must allow exactly this — Istio AuthorizationPolicy: Entitlements
   (`<trustDomain>/ns/commercial/sa/commercial-entitlements`) and each `planReaders` principal get
-  exactly `GET /api/v1/internal/plans` (CAT-I2), the one namespace rule is
+  exactly `GET /api/v1/internal/plans` and `/api/v1/internal/plans/*` (CAT-I2, CAT-I2a), the one namespace rule is
   `[iam, gateway, observability]`, no other principal, and Billing (`billing` /
   `commercial-billing`) nowhere; NetworkPolicy: `commercial` only with pod label
-  `commercial-entitlements`, `workflow-app` only with its `planReaders` pod selector, no
+  `commercial-entitlements` (server) or `commercial-entitlements-reconciler` (the `catalog-refresh`
+  CronJob's Job pods), both required (`commercialCallers.podSelectors`), `workflow-app` only with its `planReaders` pod selector, no
   namespace-only peer for `commercial`/`billing`/`bff`, Billing not admitted at all. Staging and
   prod fail if the AuthorizationPolicy does not render; base/dev (mesh off) print that explicitly.
   A new caller means updating the matrix in `cd19-access-matrix.py` as well as the values. The

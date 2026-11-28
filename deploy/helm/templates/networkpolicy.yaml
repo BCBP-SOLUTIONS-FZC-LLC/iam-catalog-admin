@@ -69,17 +69,22 @@ spec:
     {{- end }}
 
     {{- if .Values.commercialCallers.enabled }}
-    # CD-19 — Entitlements (commercial-system) admitted to CAT-I2 only.
+    # CD-19 — Entitlements (commercial-system) admitted to CAT-I2/CAT-I2a only.
     # NetworkPolicy cannot enforce route-level restrictions (HTTP method + path);
-    # the application layer (RequireInternalRole / requireInternalCaller) enforces
-    # that commercial-system reaches only GET /api/v1/internal/plans.
+    # the application layer (RequireInternalRole / requireInternalCaller) and the
+    # Istio AuthorizationPolicy enforce that commercial-system reaches only
+    # GET /api/v1/internal/plans and /api/v1/internal/plans/:code.
+    # One peer per commercialCallers.podSelectors entry: the server and the
+    # catalog-refresh reconciler's Job pods.
     - from:
+        {{- range .Values.commercialCallers.podSelectors }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: commercial
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: commercial-entitlements
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
       ports:
         - port: {{ .Values.service.port }}
           protocol: TCP

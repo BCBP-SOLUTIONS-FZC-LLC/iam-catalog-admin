@@ -18,7 +18,9 @@ Istio AuthorizationPolicy (L7):
 
 NetworkPolicy (L4):
   - the commercial namespace is admitted only together with pod label
-    app.kubernetes.io/name=commercial-entitlements;
+    app.kubernetes.io/name=commercial-entitlements (the server) or
+    app.kubernetes.io/name=commercial-entitlements-reconciler (the
+    catalog-refresh CronJob's Job pods), and both are admitted;
   - workflow-app only together with the planReaders pod selector;
   - no namespace-only (or all-pods) peer for commercial, billing or bff, and
     Billing is not admitted at all (it is not a Catalog caller);
@@ -58,7 +60,12 @@ EXISTING_CALLER_NAMESPACES = ["iam", "gateway", "observability"]
 
 # Namespaces that must never be admitted namespace-wide at L4.
 COMMERCIAL_NS = "commercial"
-COMMERCIAL_POD_LABELS = {"app.kubernetes.io/name": "commercial-entitlements"}
+# Each admitted Entitlements pod-label set: the server and the catalog-refresh
+# reconciler's Job pods (same ServiceAccount, so one Istio principal).
+COMMERCIAL_POD_LABELS = [
+    {"app.kubernetes.io/name": "commercial-entitlements"},
+    {"app.kubernetes.io/name": "commercial-entitlements-reconciler"},
+]
 NO_NAMESPACE_ONLY = {"commercial", "billing", "bff"}
 # Not a Catalog caller at all.
 BILLING_NS = "billing"
@@ -165,7 +172,7 @@ def ns_names(peer):
 
 def check_network_policy(np, require_commercial):
     name = np["metadata"]["name"]
-    commercial_seen = False
+    commercial_seen = []
     for i, rule in enumerate((np.get("spec") or {}).get("ingress") or []):
         where = f"NetworkPolicy {name} ingress rule {i}"
         peers = rule.get("from")
@@ -190,16 +197,19 @@ def check_network_policy(np, require_commercial):
                 if ns == BILLING_NS:
                     fail(f"{where}: Billing ({ns!r}) is not a Catalog caller but is admitted")
                 if ns == COMMERCIAL_NS:
-                    commercial_seen = True
-                    if pod_labels != COMMERCIAL_POD_LABELS:
+                    if pod_labels in COMMERCIAL_POD_LABELS:
+                        commercial_seen.append(pod_labels)
+                    else:
                         fail(f"{where}: commercial admitted with pod labels {pod_labels}, "
-                             f"expected exactly {COMMERCIAL_POD_LABELS}")
+                             f"expected exactly one of {COMMERCIAL_POD_LABELS}")
                 for _, (reader_ns, reader_labels) in PLAN_READERS.items():
                     if ns == reader_ns and pod_labels != reader_labels:
                         fail(f"{where}: {ns} admitted with pod labels {pod_labels}, "
                              f"expected exactly {reader_labels}")
-    if require_commercial and not commercial_seen:
-        fail(f"NetworkPolicy {name}: no rule admitting {COMMERCIAL_NS}/commercial-entitlements")
+    if require_commercial:
+        for labels in COMMERCIAL_POD_LABELS:
+            if labels not in commercial_seen:
+                fail(f"NetworkPolicy {name}: no rule admitting {COMMERCIAL_NS} pods {labels}")
     if not require_commercial and commercial_seen:
         fail(f"NetworkPolicy {name}: commercial admitted although commercialCallers is off")
 
