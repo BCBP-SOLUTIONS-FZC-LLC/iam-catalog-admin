@@ -280,6 +280,15 @@ planReaders:
 # Istio AuthorizationPolicy is created only when both enabled AND istio.enabled.
 commercialCallers:
   enabled: false
+  # Entitlements pods admitted from namespace `commercial` on the API port, one
+  # NetworkPolicy peer each (namespace AND these labels). Both run as the
+  # commercial-entitlements ServiceAccount, so the Istio rule below admits both.
+  #   commercial-entitlements            — the server (CatalogService.RefreshPlan)
+  #   commercial-entitlements-reconciler — the catalog-refresh CronJob's Job pods
+  #     (Entitlements PR #14, 92a6f7a): CAT-I2 hourly, CAT-I2a per changed plan
+  podSelectors:
+    - app.kubernetes.io/name: commercial-entitlements
+    - app.kubernetes.io/name: commercial-entitlements-reconciler
   istio:
     # Set true in environments where Istio mTLS peer-authentication is active.
     enabled: false

@@ -170,7 +170,7 @@ iam-catalog-admin/
 │       ├── inbound/
 │       │   └── http/                  # Gin handlers (CAT-*), DTOs, middleware, router.go, Swagger UI
 │       └── outbound/
-│           ├── postgres/              # Repository impls (+ in-transaction audit enqueue via platform-audit, audit_outbox.go) + migrations 000001_init_schema (full schema + all plan columns + corrected seed values), 000002_pending_audit_entries, 000003_plan_trial_profiles
+│           ├── postgres/              # Repository impls (+ in-transaction audit enqueue via platform-audit, audit_outbox.go) + migrations 000001_init_schema (full schema + all plan columns + corrected seed values) (also the pending_audit_entries buffer and plan_trial_profiles with the ENT-D6 seed)
 │           ├── valkey/                # Cache adapter (go-redis/v9) — advisory only
 │           ├── events/                # SNSEventNotifier (two publishers: dept + plan) / NoopEventNotifier, GlueCodec + ValidatingCodec, embedded schemas (department_catalog_changed.json, plan_catalog_changed.json)
 │           └── metrics/               # iam_catalog_admin_* metrics, built with gincommon's Tier 3 constructors
@@ -219,7 +219,7 @@ produced schema, when `GLUE_REGISTRY_NAME` is set). No Row-Level Security: no ta
 has a `tenant_id` column, so there is nothing to isolate. A single `catalog_admin_app` DB role
 with `SELECT`/`INSERT`/`UPDATE` on both catalog tables (no `DELETE` grant — hard delete is also
 trigger-blocked, defense in depth), plus `SELECT`/`INSERT`/`UPDATE`/`DELETE` on the `pending_audit_entries` buffer
-(migration `000002`, adopted by `platform-audit`), whose rows are removed once Audit Log accepts them. Advisory-only Valkey
+(created by `000001`, adopted by `platform-audit`), whose rows are removed once Audit Log accepts them. Advisory-only Valkey
 cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two public read routes.
 
 ### Shared library dependencies
@@ -608,8 +608,12 @@ Since this service had never been deployed, its original schema was consolidated
 contains the full schema including all plan columns (`audit_query_window_days`, the three
 metered-quota columns `llm_token_quota_monthly`/`api_request_budget_monthly`/`api_rate_limit_rps`
 added for CD-16, and corrected seed values per Commercial HLD §6.2), rather than an incremental
-history with dead expand/contract steps to carry forward. `000002_pending_audit_entries`
-(the audit delivery buffer) is additive and forward-only on top of it. Startup runs
+history with dead expand/contract steps to carry forward. PR #36 also folded the former
+`000002_pending_audit_entries` (the audit delivery buffer) and `000003_plan_trial_profiles` (with the
+six ENT-D6 seed rows) into it, so `000001` is the only migration. A database that applied the old
+files records version 2 or 3 in `pgcommon_migrations`; the runner finds no such version in the
+source and startup fails with `ErrVersionNotInSource` (it is never treated as up to date). Recreate
+such a database from `000001`. Startup runs
 `MigrateSchema`: the domain migrations, then `AdoptAuditOutbox` — `platform-audit`'s
 `auditoutbox.AdoptAsBuilt(AsBuiltCatalogAdmin)` converts the as-built table to the library's shape
 and `auditoutbox.ApplySchema` applies the library's own migrations (tracked in
@@ -635,7 +639,7 @@ Before go-live:
 - [ ] **Parked rows have an owner:** the IAM platform team, with `catalog-admin-config audit-admin` ([runbook](docs/observability/runbooks.md#platformauditentriesparked-this-service)).
 
 Release N+1 (the contract), in this release:
-1. `AdoptAuditOutbox` calls `auditoutbox.FinishAdoption` (drops the compatibility trigger) between `AdoptAsBuilt` and `auditoutbox.ApplySchema`. `AdoptAsBuilt` stays: a fresh database gets the as-built table from `000002`, and `ApplySchema` refuses it unconverted.
+1. `AdoptAuditOutbox` calls `auditoutbox.FinishAdoption` (drops the compatibility trigger) between `AdoptAsBuilt` and `auditoutbox.ApplySchema`. `AdoptAsBuilt` stays: a fresh database gets the as-built table from `000001`, and `ApplySchema` refuses it unconverted.
 2. The legacy `iam_catalog_admin_audit_*` metrics and the two `IAMCatalogAdminAudit*` alerts are removed; `platform_audit_*` and the `PlatformAudit*` alerts are the only signal.
 
 Rollback:

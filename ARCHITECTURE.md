@@ -476,7 +476,8 @@ consolidated migration (tables + all plan columns including the three metered-qu
 corrected seed values per Commercial HLD §6.2 + audit_query_window_days per CAT-D15 + seed data,
 lifecycle-enforcement triggers, and the single `catalog_admin_app` DB role), consolidated while
 this service was pre-production and no environment had applied an earlier history.
-`000002_pending_audit_entries.up.sql` adds the audit delivery buffer, additively:
+It also creates the audit delivery buffer (formerly `000002_pending_audit_entries`, folded in by PR #36,
+along with the former `000003_plan_trial_profiles`):
 
 ```sql
 -- pending_audit_entries (audit delivery buffer — rows deleted once Audit Log accepts them)
@@ -742,7 +743,8 @@ Audit Log shares this namespace, so the peer has no `namespaceSelector` (same na
 
 Since this service had never been deployed, its original schema was consolidated into one
 `000001_init_schema` migration rather than an incremental history with dead expand/contract steps
-to carry forward. `000002_pending_audit_entries` is additive and forward-only on top of it.
+to carry forward. PR #36 folded the former `000002`/`000003` into it, so it is the only migration; a
+database stamped at version 2 or 3 fails startup with `ErrVersionNotInSource` and is recreated.
 Startup runs `postgres.MigrateSchema`: the domain migrations, then `AdoptAuditOutbox` on the
 migrator DSN — `auditoutbox.AdoptAsBuilt(AsBuiltCatalogAdmin)` converts the as-built table to
 `platform-audit`'s shape, then `auditoutbox.ApplySchema` applies the library's own migrations

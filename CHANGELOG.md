@@ -13,6 +13,23 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — Entitlements' `catalog-refresh` reconciler admitted by the NetworkPolicy (2026-11-29)
+
+Entitlements PR #14 (option A) adds an hourly `catalog-refresh` CronJob. It reads CAT-I2, and CAT-I2a for each changed plan, then recomputes tenants. It is the backstop for a lost `PlanCatalogChanged`. Its Job pods are labelled `app.kubernetes.io/name: commercial-entitlements-reconciler`, so that they stay out of the Entitlements Service's selector. Without this change, Catalog's NetworkPolicy would have dropped their calls.
+
+- `deploy/helm`: new `commercialCallers.podSelectors` (default: `commercial-entitlements` and `commercial-entitlements-reconciler`). The `commercial` ingress rule has one peer per entry, each requiring namespace `commercial` AND the pod label. The Istio AuthorizationPolicy is unchanged: both pod kinds run as the `commercial-entitlements` ServiceAccount.
+- `.github/scripts/cd19-access-matrix.py`: requires both label sets in dev, staging and prod, and still fails on any other `commercial` pod labels.
+- LLD v1.63, `.claude/operations.md`.
+
+### Fixed — single-plan reads omitted `trial_profiles` (Entitlements hand-off CAT-1, 2026-11-29)
+
+CAT-I2a (`GET /api/v1/internal/plans/:code`) and CAT-4 `GET /api/v1/operator/plans/:code` returned a plan without `trial_profiles`, although LLD v1.61 specifies CAT-I2a as "the same `PlanResponse` shape as one item in CAT-I2". Entitlements' `RefreshPlan` reads CAT-I2a, so after any refresh every default and `custom` trial tenant fell back to the paid plan's limits (unlimited on Enterprise). This blocked the trial commercial launch (Commercial HLD hand-off P-8).
+
+- `internal/adapter/outbound/postgres/plan_repository.go`: `FindByCode` loads the plan's `plan_trial_profiles` rows in the same transaction as the plan row. The read goes through a new `trialProfilesFromTx`, which `planListFromTx` now uses too, so the single and bulk shapes cannot drift apart. No contract change: `trial_profiles` was already in `PlanResponse`.
+- Tests: `TestPlanRepository_FindByCode_IncludesTrialProfiles` (all six ENT-D6 seed values, equal to `List`), `TestPlanRepository_FindByCode_TrialProfileQueryError` (postgres); `TestInternalPlanByCode_TrialProfilesSeededENTD6` (CAT-I2a against the seed and CAT-I2), `TestInternalPlanByCode_ReflectsTrialProfilePatch`, `TestGetPlan_TrialProfilesIncludedInResponse` (e2e).
+- `TestMigrateSchema_PreConsolidationVersionFailsStartup` (postgres) pins hand-off CAT-3: a database stamped at the deleted version 2 or 3 fails startup with `ErrVersionNotInSource` and is never treated as up to date.
+- Docs: stale `000002`/`000003` references after PR #36 removed from README ("Migration safety"), ARCHITECTURE, `migrate.go`, `.claude/CLAUDE.md`, `.claude/database.md` and LLD §3/§4.2/§4.4/§5.3/§5.4/§8.4.4/§10.3/§14.5 (§5.3 also corrects CAT-4's cache cell: `/:code` is not cache-fronted); LLD §4.2 now says the trial-profile rows are seeded with the ENT-D6 values, not NULL. LLD v1.62.
+
 ### Added — CAT-I2a: single-plan internal endpoint for Entitlements cache-miss refresh (2026-11-26)
 
 Closes the compatibility gap identified in `catalog-gap-fix.md` GAP-1.

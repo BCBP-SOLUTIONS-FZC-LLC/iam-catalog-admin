@@ -141,9 +141,9 @@ representation is a nullable column, not a `-1` sentinel, per the source LLD's o
 (`FeatureSet ⊕ tenants.feature_flags` override delta) is computed exclusively in Core at I-8 read
 time (PLAN-6) — this service never reads or writes that delta.
 
-## `pending_audit_entries` (migration `000002`, adopted by `platform-audit`)
+## `pending_audit_entries` (migration `000001`, adopted by `platform-audit`)
 
-As created by `000002` (the as-built shape, before adoption):
+As created by `000001_init_schema` (the as-built shape, before adoption; formerly `000002`):
 
 ```sql
 CREATE TABLE public.pending_audit_entries (
@@ -206,25 +206,28 @@ Audit Log already holds.
 
 ## Migrations
 
-Three migrations:
+One migration, `000001_init_schema`:
 
-- `000001_init_schema` — `tenant_plan`/`branding_level` ENUMs, `departments`/`plans` tables +
-  seed data, all four lifecycle triggers above, and the `catalog_admin_app` role/grants. The
-  earlier multi-file history was consolidated into this one file while the service was
-  pre-production — no environment had applied it, so there was no history to preserve.
-- `000002_pending_audit_entries` — the `pending_audit_entries` buffer, its due-row partial index,
-  and `catalog_admin_app`'s grant on it. Additive and forward-only; `000001` is unchanged.
-- `000003_plan_trial_profiles` (CD-51) — the `plan_trial_profiles` table (PK `(plan_code, profile)`,
+- `tenant_plan`/`branding_level` ENUMs, `departments`/`plans` tables + seed data, all four
+  lifecycle triggers above, and the `catalog_admin_app` role/grants.
+- The `pending_audit_entries` buffer, its due-row partial index, and `catalog_admin_app`'s grant on it.
+- (CD-51) the `plan_trial_profiles` table (PK `(plan_code, profile)`,
   `chk_trial_profile_name` = `trial_specific`|`reduced_plan`; nullable limits where NULL means
   "inherit the parent plan's value", not unlimited), the `touch_plan_trial_profiles` trigger,
-  `catalog_admin_app`'s `SELECT, UPDATE` grant, and six seed rows (3 plans × 2 profiles, all-NULL
-  limits) edited via CAT-5a. `plans.audit_query_window_days` is in `000001`, not a migration of its own.
+  `catalog_admin_app`'s `SELECT, UPDATE` grant, and six seed rows (3 plans × 2 profiles) with the
+  approved ENT-D6 values (`ON CONFLICT DO NOTHING`), edited afterwards via CAT-5a.
+
+The earlier history was consolidated into this one file while the service was pre-production.
+PR #36 folded the former `000002_pending_audit_entries` and `000003_plan_trial_profiles` in. A
+database that applied them records version 2 or 3 in `pgcommon_migrations`; the source no longer
+has that version, so startup fails with `ErrVersionNotInSource`
+(`TestMigrateSchema_PreConsolidationVersionFailsStartup`). Recreate such a database from `000001`.
 
 Applied via `platform-pgcommon`'s `pkg/migrate.Runner` against an embedded
 `//go:embed migrations/*.sql` filesystem (`internal/adapter/outbound/postgres/migrate.go`).
 `MigrateSchema` (the one entry point for `main` and every test harness) runs them, then
 `AdoptAuditOutbox` — `platform-audit`'s `AdoptAsBuilt` + `ApplySchema` (see
-[`pending_audit_entries`](#pending_audit_entries-migration-000002-adopted-by-platform-audit)). No
+[`pending_audit_entries`](#pending_audit_entries-migration-000001-adopted-by-platform-audit)). No
 down-migration is ever run in production; the `.down.sql` files exist for local dev rollback only.
 
 ## Roles (LLD §9)
@@ -236,7 +239,7 @@ cross-tenant data exists to read around."
 
 - `catalog_admin_app` — `LOGIN NOBYPASSRLS`. `SELECT`/`INSERT`/`UPDATE` on `departments`;
   `SELECT`/`UPDATE` on `plans`. No `DELETE` grant on either table (defense-in-depth on top of the
-  trigger block). `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `pending_audit_entries` (`000002`) — the
+  trigger block). `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `pending_audit_entries` — the
   one table it may delete from, because delivered rows are removed. `SELECT` is
   broad/mesh-readable; write is gated at the **service layer** (`platform_operator` role check),
   not by a DB grant split.

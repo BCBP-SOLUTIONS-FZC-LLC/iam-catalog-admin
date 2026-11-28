@@ -811,6 +811,24 @@ func TestListPlans_TrialProfilesIncludedInResponse(t *testing.T) {
 	assert.EqualValues(t, 7, ts["workflow_template_limit"])
 }
 
+// CA5a-H-06: CAT-4 single-plan GET includes trial_profiles, matching the list
+// item (Entitlements hand-off CAT-1).
+func TestGetPlan_TrialProfilesIncludedInResponse(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/plans/starter", operatorHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	tps, ok := decodeMap(t, raw)["trial_profiles"].(map[string]any)
+	require.True(t, ok, "CAT-4 GET must include trial_profiles: %s", raw)
+	ts, ok := tps["trial_specific"].(map[string]any)
+	require.True(t, ok, string(raw))
+	assert.EqualValues(t, 150_000, ts["llm_token_quota_monthly"])
+	assert.EqualValues(t, 3, ts["workflow_template_limit"])
+	assert.EqualValues(t, 1, ts["record_version"])
+	_, ok = tps["reduced_plan"].(map[string]any)
+	assert.True(t, ok, "reduced_plan must be present")
+}
+
 // CA5a-NF-01: unknown plan code → 404
 func TestPatchTrialProfile_UnknownPlanCode_Returns404(t *testing.T) {
 	t.Parallel()

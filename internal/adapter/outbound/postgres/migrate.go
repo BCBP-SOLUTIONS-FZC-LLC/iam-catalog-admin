@@ -51,9 +51,9 @@ func runMigrationsFrom(ctx context.Context, fsys fs.FS, subPath string, dsn stri
 // shape and applies the library's own migrations (platform-audit iam-adopters
 // §5.2, LLD §19.3). Release N+1, the contract:
 //
-//  1. AdoptAsBuilt converts the as-built table 000002_pending_audit_entries
+//  1. AdoptAsBuilt converts the as-built table 000001_init_schema
 //     creates. Still required: a fresh database (CI, dev, a new environment)
-//     gets the as-built shape from 000002, and ApplySchema refuses it
+//     gets the as-built shape from 000001, and ApplySchema refuses it
 //     (auditoutbox.ErrAsBuiltNotAdopted). On a converted table it is a no-op.
 //  2. FinishAdoption drops release N's compatibility trigger: no pod running
 //     the pre-library drainer remains once release N has run in production
