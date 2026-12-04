@@ -345,13 +345,13 @@ func TestNotifier_PlanChanged_ConsumerDecodesPayload(t *testing.T) {
 	defer func() { _ = cons.Stop() }()
 
 	// Enterprise feature_set mirrors the seeded catalog grants (CD-28).
-	enterpriseFS := map[string]any{"require_mfa_all_users_allowed": true, "dedicated_workflow_queue": true}
+	enterpriseFS := map[string]any{"require_mfa_all_users_allowed": true, "dedicated_workflow_queue": true, "chat_integrations": true}
 	require.NoError(t, notifier.NotifyPlanChanged(context.Background(), "enterprise", enterpriseFS))
 	select {
 	case env := <-got:
 		assert.Equal(t, "PlanCatalogChanged", env.Type)
 		assert.JSONEq(t,
-			`{"code":"enterprise","change_type":"updated","feature_set":{"require_mfa_all_users_allowed":true,"dedicated_workflow_queue":true}}`,
+			`{"code":"enterprise","change_type":"updated","feature_set":{"require_mfa_all_users_allowed":true,"dedicated_workflow_queue":true,"chat_integrations":true}}`,
 			string(env.Payload))
 	case <-time.After(30 * time.Second):
 		t.Fatal("consumer never received the PlanCatalogChanged message")

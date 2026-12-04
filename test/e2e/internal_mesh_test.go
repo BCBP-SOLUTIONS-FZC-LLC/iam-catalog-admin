@@ -440,3 +440,15 @@ func TestCD51_CAT_I2_TrialProfilesIncludedInResponse(t *testing.T) {
 	assert.EqualValues(t, 2, ts["workflow_template_limit"],
 		"CAT-I2 must return the patched trial profile value for Entitlements")
 }
+
+// N-Q7: CAT-I2a (single-plan read) carries chat_integrations=true for every plan.
+func TestInternalPlanSingle_ChatIntegrations(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	for _, code := range []string{"starter", "pro", "enterprise"} {
+		status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans/"+code, systemHeaders, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		fs, _ := decodeMap(t, raw)["feature_set"].(map[string]any)
+		assert.Equal(t, true, fs["chat_integrations"], "plan %s", code)
+	}
+}
