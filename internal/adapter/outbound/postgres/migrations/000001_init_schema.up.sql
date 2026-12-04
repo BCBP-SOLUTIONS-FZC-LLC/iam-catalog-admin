@@ -86,6 +86,7 @@ CREATE TABLE public.plans (
 --   api_rate_limit_rps: 10 / 50 / 200           (CD-16a)
 --   model_tier: basic / standard / premium       (CD-41)
 --   dedicated_workflow_queue: absent / absent / true in feature_set (CD-28; Enterprise only)
+--   chat_integrations: true / true / true in feature_set (N-Q7; also applied to existing DBs by 000004)
 INSERT INTO public.plans (
     code, display_name,
     workflow_template_limit, tender_limit, trial_duration_days,
@@ -99,19 +100,19 @@ INSERT INTO public.plans (
      false, 'none',
      365,
      500000,   250000,   10,
-     '{}'::jsonb, 'basic'),
+     '{"chat_integrations": true}'::jsonb, 'basic'),
     ('pro',        'Pro',
      50,   250,  30,
      true,  'logo',
      1095,
      5000000,  2500000,  50,
-     '{}'::jsonb, 'standard'),
+     '{"chat_integrations": true}'::jsonb, 'standard'),
     ('enterprise', 'Enterprise',
      NULL, NULL, 30,
      true,  'logo',
      2555,
      25000000, 25000000, 200,
-     '{"require_mfa_all_users_allowed": true, "dedicated_workflow_queue": true}'::jsonb, 'premium')
+     '{"require_mfa_all_users_allowed": true, "dedicated_workflow_queue": true, "chat_integrations": true}'::jsonb, 'premium')
 ON CONFLICT (code) DO NOTHING;
 
 -- ── lifecycle-enforcement triggers (LLD §5.1) ────────────────────────────────

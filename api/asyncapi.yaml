@@ -293,6 +293,7 @@ components:
             code: "enterprise"
             change_type: "updated"
             feature_set:
+              chat_integrations: true
               dedicated_workflow_queue: true
               require_mfa_all_users_allowed: true
 
@@ -377,8 +378,9 @@ components:
             CAT-I2 call. Core's per-tenant override delta
             (`tenants.feature_flags`) is merged on top of this baseline at I-8
             read time (PLAN-6). An empty object (`{}`) means no feature flags
-            are set for this tier (Starter and Pro default to `{}`). Enterprise
-            includes `dedicated_workflow_queue: true` and
+            are set for this tier. All three plans include `chat_integrations: true`
+            (N-Q7: Slack/Teams on every paid plan). Enterprise also includes
+            `dedicated_workflow_queue: true` and
             `require_mfa_all_users_allowed: true` as of the CD-28 seed.
             Consumers receiving `PlanCatalogChanged` with a non-empty
             `feature_set` should recompute the effective flags for all tenants
