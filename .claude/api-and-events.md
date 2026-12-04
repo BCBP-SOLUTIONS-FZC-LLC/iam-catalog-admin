@@ -51,6 +51,7 @@ surface — any route hit with a disallowed verb, not only `DELETE /operator/dep
 
 | ID | Method | Path | Auth | Notes |
 |---|---|---|---|---|
+| CAT-6a | `GET` | `/operator/departments` | `platform_operator` | Operator-console department list (v1.64): same body as CAT-6, retired included, `active_only=true` optional, `record_version` per item. CAT-6 itself is outside `/operator/*`, which is the only prefix an operator token is admitted on. |
 | CAT-1 | `POST` | `/operator/departments` | `platform_operator` | Create a department. `code`/`name` required; `is_system` optional (default `false`). |
 | CAT-2 | `PATCH` | `/operator/departments/:id` | `platform_operator` | Rename and/or retire (`name`/`is_active`); `code`/`is_system` rejected in the body with `422 field_immutable`. Optimistic-locked on `record_version` (must be ≥ 1; `0` returns `400 validation_error`). |
 | CAT-3 | `DELETE` | `/operator/departments/:id` | `platform_operator` | **Always `405`** — hard delete is blocked forever; retire via CAT-2 `is_active=false` instead (D-4/OP-3). |

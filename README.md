@@ -83,6 +83,7 @@ dependency-direction ruleset CI checks on every PR.
 
 | ID | Method & Path | Purpose |
 |---|---|---|
+| CAT-6a | `GET /operator/departments` | Operator-console department listing (retired included, `record_version` per item) |
 | CAT-1 | `POST /operator/departments` | Create a department |
 | CAT-2 | `PATCH /operator/departments/:id` | Rename / retire; optimistic-locked |
 | CAT-3 | `DELETE /operator/departments/:id` | Always `405` — hard delete is blocked forever |

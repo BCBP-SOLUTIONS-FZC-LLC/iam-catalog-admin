@@ -172,7 +172,7 @@ iam-catalog-admin/
 │   ├── requestctx/context.go          # RequestContext; HasRole, IsOperator, IsSystem
 │   └── pgstate/pgstate.go             # IsOperatorOrSystemError — SQLSTATE class 57/58 helper
 ├── docs/swagger/  docs/observability/  docs/architecture/
-│   └── docs/lld/iam-lld-catalog-admin-config-service.md  # authoritative LLD (v1.63)
+│   └── docs/lld/iam-lld-catalog-admin-config-service.md  # authoritative LLD (v1.64)
 ├── api/asyncapi.yaml  api/embed.go
 ├── scripts/  deploy/helm/  deploy/messaging/  deploy/monitoring/
 ├── test/unit/  test/postgres/  test/integration/  test/e2e/  test/e2ebinary/
@@ -285,7 +285,7 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
   named `internalCallers`. Roles are trusted gateway headers, so a namespace-wide rule would let any
   pod act as `platform_operator`. New in-cluster callers must be explicitly added here.
 
-- **`docs/lld/iam-lld-catalog-admin-config-service.md`** (v1.63): Authoritative LLD. Read before
+- **`docs/lld/iam-lld-catalog-admin-config-service.md`** (v1.64): Authoritative LLD. Read before
   any contract-level change — carries decision register CAT-D1–CAT-D15 (§16) and error taxonomy
   (§17) that must stay in sync with the code.
 

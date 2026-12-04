@@ -13,6 +13,15 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — operator console contract: CAT-6a, machine-readable 409 version (OP-FE-Q10/Q12, 2026-12-04)
+
+From the frontend hand-off `iam-operator-handoff.md`. No existing contract changed.
+
+- **`GET /api/v1/operator/departments` (CAT-6a)**: CAT-6 is outside `/api/v1/operator/*`, the only prefix an operator token is admitted on, so the console could not list departments. Same `{items}` body, retired departments included (`active_only=true` optional), `record_version` per item, `platform_operator` only (service identities `403`). `DepartmentHandler.OperatorList`, route in `router.go`.
+- **`409 optimistic_lock_conflict` carries `record_version` as a top-level problem member** (CAT-2, CAT-5, CAT-5a); the `detail` text is unchanged. The LLD §17 had described this field, but the RFC 9457 migration had left it only in `detail`.
+- Tests (e2e): `TestOperatorListDepartments_IncludesRetiredWithRecordVersion`, `TestOperatorListDepartments_NonOperatorAndServiceIdentity_Returns403`, `TestPatchPlan_StaleVersion_409CarriesCurrentRecordVersion`; the CAT-2 and CAT-5a 409 tests assert the new member.
+- Docs only: LLD v1.64 records that retirement does not cascade to tenants already using a department, and that operator writes are audited as `actor.type=user` under the platform-scope tenant (no tenant Owner sees them); CAT-5a's audit row added to §7.6.1. Swagger regenerated.
+
 ### Changed — Entitlements' `catalog-refresh` reconciler admitted by the NetworkPolicy (2026-11-29)
 
 Entitlements PR #14 (option A) adds an hourly `catalog-refresh` CronJob. It reads CAT-I2, and CAT-I2a for each changed plan, then recomputes tenants. It is the backstop for a lost `PlanCatalogChanged`. Its Job pods are labelled `app.kubernetes.io/name: commercial-entitlements-reconciler`, so that they stay out of the Entitlements Service's selector. Without this change, Catalog's NetworkPolicy would have dropped their calls.

@@ -476,8 +476,9 @@ func TestPatchDepartment_OCCResponse_IncludesVersionInfo(t *testing.T) {
 
 	body := decodeMap(t, raw)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", body["errorCode"])
-	// RFC 9457: the current record_version is carried in detail
-	// (domainToProblem), not as a top-level field.
+	// The current record_version is a top-level RFC 9457 extension member
+	// (operator console conflict dialog, OP-FE-Q10) and stays in detail text.
+	assert.EqualValues(t, 1, body["record_version"], "409 must carry the current record_version as a top-level member: %s", string(raw))
 	assert.Contains(t, body["detail"], "current record_version: 1", "409 OCC response must surface current record_version: %s", string(raw))
 }
 

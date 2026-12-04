@@ -929,6 +929,20 @@ func TestPatchTrialProfile_StaleVersion_Returns409(t *testing.T) {
 		"/api/v1/operator/plans/pro/trial-profiles/trial_specific", operatorHeaders,
 		map[string]any{"workflow_template_limit": 5, "record_version": 99})
 	assert.Equal(t, http.StatusConflict, status, string(raw))
+	// The profile row's own current version, top-level (OP-FE-Q10).
+	assert.EqualValues(t, 1, decodeMap(t, raw)["record_version"], string(raw))
+}
+
+// CAT-5: the 409 carries the plan row's current record_version (OP-FE-Q10).
+func TestPatchPlan_StaleVersion_409CarriesCurrentRecordVersion(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	status, raw := doJSON(t, env, http.MethodPatch, "/api/v1/operator/plans/pro", operatorHeaders,
+		map[string]any{"display_name": "X", "record_version": 99})
+	require.Equal(t, http.StatusConflict, status, string(raw))
+	body := decodeMap(t, raw)
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", body["errorCode"])
+	assert.EqualValues(t, 1, body["record_version"], string(raw))
 }
 
 // CA5a-OL-03: two sequential PATCHes with bumped record_version → both 200

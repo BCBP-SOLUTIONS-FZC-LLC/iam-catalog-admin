@@ -56,6 +56,30 @@ func (h *DepartmentHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, DepartmentListResponse{Items: items})
 }
 
+// ── CAT-6a GET /api/v1/operator/departments ───────────────────────────
+
+// OperatorList is CAT-6a — the operator-console read of the global department
+// catalog. CAT-6 lives outside /api/v1/operator/*, which is the only prefix
+// AuthZ Enrichment admits an operator token on, so the console could not reach
+// it. Inactive (retired) departments are included unless active_only=true; each
+// item carries record_version for CAT-2.
+//
+// @Summary      CAT-6a — Operator department catalog listing (includes retired)
+// @Tags         operator
+// @Produce      json
+// @Param        active_only  query     bool  false  "Filter to is_active=true only"
+// @Success      200          {object}  DepartmentListResponse
+// @Failure      401          "Unauthorized"
+// @Failure      403          "Forbidden"
+// @Router       /operator/departments [get]
+func (h *DepartmentHandler) OperatorList(c *gin.Context) {
+	if err := requireOperator(c); err != nil {
+		abortWithError(c, err)
+		return
+	}
+	h.List(c)
+}
+
 // ── CAT-7 GET /api/v1/departments/:id ─────────────────────────────────
 
 // Get is CAT-7 — single department read.

@@ -68,11 +68,15 @@ func domainToProblem(err error) *problem.Error {
 		case errors.Is(de.Cause, domain.ErrPlanNotFound):
 			return problem.NewError(ptPlanNotFound, de.Message)
 		case errors.Is(de.Cause, domain.ErrOptimisticLockConflict):
-			detail := de.Message
-			if v, ok := de.Details["record_version"]; ok {
-				detail = fmt.Sprintf("%s (current record_version: %v)", de.Message, v)
+			v, ok := de.Details["record_version"]
+			if !ok {
+				return problem.NewError(ptVersionConflict, de.Message)
 			}
-			return problem.NewError(ptVersionConflict, detail)
+			// The row's current version, machine-readable as a top-level
+			// extension (operator console conflict dialog, OP-FE-Q10) and
+			// kept in the detail text for existing readers.
+			return problem.NewError(ptVersionConflict, fmt.Sprintf("%s (current record_version: %v)", de.Message, v)).
+				WithExtension("record_version", v)
 		case errors.Is(de.Cause, domain.ErrConflict):
 			return problem.NewConflictError(de.Message)
 		case errors.Is(de.Cause, domain.ErrFieldImmutable):
