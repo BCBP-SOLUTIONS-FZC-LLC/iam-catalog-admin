@@ -151,3 +151,51 @@ func TestGetDepartment_NoRLSGUCSet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, setting, "catalog-admin never sets app.tenant_id GUC — pure leaf, no RLS")
 }
+
+// ═════════════════════════════════════════════════════════════════════════
+// CAT-6a — GET /api/v1/operator/departments (operator console read)
+// ═════════════════════════════════════════════════════════════════════════
+
+// The console reaches the catalog under /operator/*, lists retired
+// departments by default, and gets record_version for CAT-2.
+func TestOperatorListDepartments_IncludesRetiredWithRecordVersion(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	_, createRaw := doJSON(t, env, http.MethodPost, "/api/v1/operator/departments", operatorHeaders,
+		map[string]any{"code": "op_list_retired", "name": "Op List Retired"})
+	id := decodeMap(t, createRaw)["id"].(string)
+	status, _ := doJSON(t, env, http.MethodPatch, "/api/v1/operator/departments/"+id, operatorHeaders,
+		map[string]any{"is_active": false, "record_version": 1})
+	require.Equal(t, http.StatusOK, status)
+
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/departments", operatorHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	var found map[string]any
+	for _, it := range body.Items {
+		if it["id"] == id {
+			found = it
+		}
+	}
+	require.NotNil(t, found, "retired department must be listed: %s", string(raw))
+	assert.Equal(t, false, found["is_active"])
+	assert.EqualValues(t, 2, found["record_version"])
+
+	status, raw = doJSON(t, env, http.MethodGet, "/api/v1/operator/departments?active_only=true", operatorHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	assert.NotContains(t, string(raw), "op_list_retired")
+}
+
+func TestOperatorListDepartments_NonOperatorAndServiceIdentity_Returns403(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	for name, h := range map[string]func(*http.Request){"public": publicHeaders, "system": systemHeaders, "commercial": commercialSystemHeaders} {
+		status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/departments", h, nil)
+		assert.Equal(t, http.StatusForbidden, status, "%s: %s", name, string(raw))
+	}
+	status, _ := doJSON(t, env, http.MethodGet, "/api/v1/operator/departments", func(req *http.Request) {}, nil)
+	assert.Equal(t, http.StatusUnauthorized, status)
+}

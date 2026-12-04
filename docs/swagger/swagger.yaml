@@ -337,6 +337,26 @@ paths:
       tags:
       - internal
   /operator/departments:
+    get:
+      parameters:
+      - description: Filter to is_active=true only
+        in: query
+        name: active_only
+        type: boolean
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.DepartmentListResponse'
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden
+      summary: CAT-6a — Operator department catalog listing (includes retired)
+      tags:
+      - operator
     post:
       consumes:
       - application/json

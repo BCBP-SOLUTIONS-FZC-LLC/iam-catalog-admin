@@ -170,6 +170,37 @@
             }
         },
         "/operator/departments": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "operator"
+                ],
+                "summary": "CAT-6a — Operator department catalog listing (includes retired)",
+                "parameters": [
+                    {
+                        "type": "boolean",
+                        "description": "Filter to is_active=true only",
+                        "name": "active_only",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.DepartmentListResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden"
+                    }
+                }
+            },
             "post": {
                 "description": "is_system and code are immutable after creation.",
                 "consumes": [

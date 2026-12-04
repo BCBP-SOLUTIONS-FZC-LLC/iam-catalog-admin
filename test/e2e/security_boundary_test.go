@@ -231,13 +231,16 @@ func TestHTTPMethod_PostDeptWithID_Returns404(t *testing.T) {
 	assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, resp.StatusCode)
 }
 
-// Scenario CA-BL-07: GET /api/v1/operator/departments → 404 or 405 (no operator list route;
-// Gin returns 405 when HandleMethodNotAllowed=true and POST is registered on that path).
-func TestBusinessLogic_OperatorDeptListRoute_NotFound(t *testing.T) {
+// Scenario CA-BL-07: GET /api/v1/operator/departments is CAT-6a (v1.64): the operator
+// console's department list. It was a 404/405 before; non-GET verbs other than the
+// registered POST stay 405.
+func TestBusinessLogic_OperatorDeptListRoute_IsCAT6a(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
-	status, _ := doJSON(t, env, http.MethodGet, "/api/v1/operator/departments", operatorHeaders, nil)
-	assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, status)
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/operator/departments", operatorHeaders, nil)
+	assert.Equal(t, http.StatusOK, status, string(raw))
+	status, _ = doJSON(t, env, http.MethodPut, "/api/v1/operator/departments", operatorHeaders, map[string]any{})
+	assert.Equal(t, http.StatusMethodNotAllowed, status)
 }
 
 // ═════════════════════════════════════════════════════════════════════════
