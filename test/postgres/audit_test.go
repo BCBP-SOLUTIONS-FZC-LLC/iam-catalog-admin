@@ -135,7 +135,7 @@ func TestAudit_PlanPatchEnqueuesEntryWithoutOperatorAsIAMSystem(t *testing.T) {
 	// records an actual change (trigger requires OLD.* IS DISTINCT FROM NEW.*).
 	sso := false
 	updated, err := repo.Update(context.Background(), domain.PlanPro, &domain.PlanPatch{
-		SSOEnabled: &sso, FeatureSet: map[string]any{"beta": true}, RecordVersion: 1,
+		SSOEnabled: &sso, FeatureSet: map[string]any{"beta": true, "chat_integrations": true}, RecordVersion: 1,
 	})
 	require.NoError(t, err)
 

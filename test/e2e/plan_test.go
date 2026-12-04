@@ -1096,3 +1096,21 @@ func TestPatchTrialProfile_NonIntegerRPS_Returns400(t *testing.T) {
 		map[string]any{"api_rate_limit_rps": "not-a-number", "record_version": 1})
 	assert.Equal(t, http.StatusBadRequest, status, string(raw))
 }
+
+// N-Q7 (C-CAT-2): migration 000004 seeds chat_integrations=true on every paid plan.
+func TestPlans_ChatIntegrations_AllPlans(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+
+	status, raw := doJSON(t, env, http.MethodGet, "/api/v1/internal/plans", systemHeaders, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var body struct {
+		Plans []map[string]any `json:"plans"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	require.Len(t, body.Plans, 3)
+	for _, p := range body.Plans {
+		fs, _ := p["feature_set"].(map[string]any)
+		assert.Equal(t, true, fs["chat_integrations"], "plan %v must have chat_integrations=true", p["code"])
+	}
+}

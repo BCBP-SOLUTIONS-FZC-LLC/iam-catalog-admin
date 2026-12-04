@@ -13,6 +13,15 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — `chat_integrations` plan grant (N-Q7 / Notification C-CAT-2, 2026-12-05)
+
+Boolean `feature_set` key `chat_integrations` = `true` on starter, pro and enterprise (Slack/Teams on
+every paid plan; trials are gated by Entitlements `state`, not this key). Seeded in `000001` for fresh
+databases and applied idempotently to existing ones by `000004_chat_integrations` (000002/000003 are
+skipped on purpose: they were applied in some environments before being folded into 000001). No API,
+event or schema change; existing databases publish no event from the migration, so consumers see it
+at their next cache refresh.
+
 ### Added — operator console contract: CAT-6a, machine-readable 409 version (OP-FE-Q10/Q12, 2026-12-04)
 
 From the frontend hand-off `iam-operator-handoff.md`. No existing contract changed.
