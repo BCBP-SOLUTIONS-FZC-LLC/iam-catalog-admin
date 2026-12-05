@@ -165,7 +165,7 @@ highlights most relevant to day-to-day work:
 
 **`make docker-up` Postgres exits: "data directory was initialized by PostgreSQL version 16, which
 is not compatible with this version 17":** the `catalog_admin_pg` volume predates the compose
-file's move to `postgres:17-alpine`. `docker compose down -v` (or `docker volume rm
+file's move to `postgres:19-alpine`. `docker compose down -v` (or `docker volume rm
 iam-catalog-admin_catalog_admin_pg`) recreates it — this deletes local dev data. `make
 test-e2e-binary` can instead be pointed at any Postgres 17 via `E2E_PG_ADMIN_URL`.
 

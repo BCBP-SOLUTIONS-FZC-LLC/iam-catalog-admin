@@ -388,7 +388,7 @@ open http://localhost:8081/asyncapi.yaml   # raw AsyncAPI 3.0 YAML
 
 ## Testing domain events locally
 
-`make docker-up` starts Floci (`floci/floci:2.1.0-compat`) alongside Postgres and Valkey.
+`make docker-up` starts Floci (`floci/floci:2.6.0-compat`) alongside Postgres and Valkey.
 `scripts/init-floci.sh` provisions the `iam-catalog-events` SNS topic and the
 `catalog-orgm-q`/`catalog-groupmap-q` SQS queues automatically on container start.
 
@@ -697,10 +697,10 @@ Ten workflow files:
 
 | Container | Image | Host port(s) | Purpose |
 |---|---|---|---|
-| `postgres` | `postgres:17-alpine` | `5535 → 5432` | Primary store |
-| `valkey` | `valkey/valkey:8-alpine` | `6381 → 6379` | Advisory cache |
-| `floci` | `floci/floci:2.1.0-compat` | `4568 → 4566` | SNS/SQS/Glue emulator — provisions `iam-catalog-events` topic + consumer queues and the `iam-catalog-events` Glue registry (`DepartmentCatalogChanged` registered) via `scripts/init-floci.sh` |
-| `floci-ui` | `floci/floci-ui:0.5.0` | `4501 → 4500` | Web console for browsing SNS/SQS resources |
+| `postgres` | `postgres:19-alpine` | `5535 → 5432` | Primary store |
+| `valkey` | `valkey/valkey:9.2.1-alpine` | `6381 → 6379` | Advisory cache |
+| `floci` | `floci/floci:2.6.0-compat` | `4568 → 4566` | SNS/SQS/Glue emulator — provisions `iam-catalog-events` topic + consumer queues and the `iam-catalog-events` Glue registry (`DepartmentCatalogChanged` registered) via `scripts/init-floci.sh` |
+| `floci-ui` | `floci/floci-ui:0.10.0` | `4501 → 4500` | Web console for browsing SNS/SQS resources |
 
 There is no `app` service — local dev runs the service itself via `make run`. Host ports are
 deliberately offset from sibling services (`iam-org-membership` uses 5534/6380/4567, `iam-user-profile2`
