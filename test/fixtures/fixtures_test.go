@@ -24,7 +24,7 @@ func setupFixtureDB(t *testing.T) (*pgcommon.Pool, *fixtures.Fixtures) {
 	t.Helper()
 	ctx := context.Background()
 
-	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
+	container, err := tcpostgres.Run(ctx, "postgres:19-alpine",
 		tcpostgres.WithDatabase("catalog_admin_fixtures"),
 		tcpostgres.WithUsername("postgres"),
 		tcpostgres.WithPassword("postgres"),

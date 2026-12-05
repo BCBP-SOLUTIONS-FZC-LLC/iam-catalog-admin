@@ -1,6 +1,6 @@
 # Database Schema
 
-**Database:** `catalog_admin` on PostgreSQL (local dev: `postgres:17-alpine` via
+**Database:** `catalog_admin` on PostgreSQL (local dev: `postgres:19-alpine` via
 `docker-compose.yml`, port 5535). Production runs behind PgBouncer in transaction-pooling mode
 (`PG_BOUNCER_MODE=true` in `deploy/helm/values.yaml`).
 

@@ -710,7 +710,7 @@ call *to* this service:
 Single binary (`bin/catalog-admin-config`), one process, no second process to give a background
 job to (there is nothing here to reconcile; the `platform-audit` Runner is an in-process goroutine). Distroless final stage (`Dockerfile`, non-root UID
 65532), same base-image-pinning convention as `iam-org-membership`. `docker-compose.yml` is
-local-dev-only: Postgres + Valkey + Floci (`floci/floci:2.1.0-compat` — SNS/SQS emulator for the
+local-dev-only: Postgres + Valkey + Floci (`floci/floci:2.6.0-compat` — SNS/SQS emulator for the
 `iam-catalog-events` topic, the `catalog-orgm-q`/`catalog-groupmap-q` queues, and the
 `iam-catalog-events` Glue registry with `DepartmentCatalogChanged` registered).
 No PgBouncer — `PG_BOUNCER_MODE=false` in local dev. `scripts/init-floci.sh` provisions the full

@@ -43,7 +43,7 @@ om:departments + stale               gm:departments + stale
 
 ## Local Development with Floci
 
-`make docker-up` starts `floci/floci:2.1.0-compat` (port 4568 on the host) alongside Postgres and Valkey. `scripts/init-floci.sh` runs automatically as a Floci ready-hook and provisions the full topology:
+`make docker-up` starts `floci/floci:2.6.0-compat` (port 4568 on the host) alongside Postgres and Valkey. `scripts/init-floci.sh` runs automatically as a Floci ready-hook and provisions the full topology:
 
 | Resource | Type |
 |----------|------|
