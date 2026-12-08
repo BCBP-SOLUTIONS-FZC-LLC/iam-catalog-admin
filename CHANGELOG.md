@@ -13,6 +13,16 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Changed — Tender Service admitted on CAT-I1 (Gap 8, 2026-12-07)
+
+`tender-service` (namespace `tender-app`) added to the NetworkPolicy `internalCallers` list so it
+can reach `GET /api/v1/internal/departments` (CAT-I1). The `iam-system` role it carries satisfies
+the existing route and role checks; this change opens the network/mesh path only.
+
+- `deploy/helm/values.yaml`: new `internalCallers` entry with `podSelector: tender-service` and
+  `namespaceSelector: tender-app`. No AuthorizationPolicy change — CAT-I1 has no Istio rule;
+  enforcement is network policy + application layer only.
+
 ### Changed (2026-12-05 - dependency and image refresh)
 
 - **Go dependencies** updated to the latest releases (`go get -u ./...`, `go mod tidy`); build, vet, lint and tests pass. Swagger and generated docs regenerated where the new versions changed their output.

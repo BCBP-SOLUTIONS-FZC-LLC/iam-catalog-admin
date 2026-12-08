@@ -243,6 +243,10 @@ networkPolicy:
         app.kubernetes.io/name: iam-audit-log        # plans.audit_query_window_days
     - podSelector:
         app.kubernetes.io/name: iam-delegation       # CAT-7 scope=department check (DLG-CAT-GAP-001)
+    - podSelector:
+        app.kubernetes.io/name: tender-service       # CAT-I1 (GET /api/v1/internal/departments)
+      namespaceSelector:
+        kubernetes.io/metadata.name: tender-app
   additionalIngressRules: []
   additionalEgressRules: []
   # Egress to Audit Log's API, opened only when env.AUDIT_LOG_BASE_URL is
