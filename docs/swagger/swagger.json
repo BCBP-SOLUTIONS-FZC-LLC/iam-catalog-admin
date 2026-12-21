@@ -1,7 +1,7 @@
 {
     "swagger": "2.0",
     "info": {
-        "description": "Authoritative system of record for the platform's two global, non-tenant-scoped reference catalogs — the department catalog and the plan entitlement catalog. Extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1.\n\n**No tenant scope.** Neither departments nor plans carries a tenant_id — this service has no RLS/tenant-context GUC (LLD §10). No outbound synchronous calls on any request path, no transactional outbox, no SQS consumer. CAT-1/CAT-2 writes publish `DepartmentCatalogChanged` and CAT-5 writes publish `PlanCatalogChanged` to SNS best-effort after commit — see `GET /asyncapi` for the full event contract.\n\n**Route prefixes.**  `/api/v1/departments` — any authenticated caller (JWT via gateway), read-only.  `/api/v1/operator/*` — platform operators (`platform_operator` role): the only writers for departments, and both reads and writes for plans (no public plan-read route).  `/api/v1/internal/*` — in-mesh services (mTLS, `iam-system` role), bulk catalog reads for other IAM services' caches.\n\nEvery mutation echoes `record_version` for optimistic-locking round-trip.",
+        "description": "Authoritative system of record for the platform's three catalogs: the global department catalog, the plan entitlement catalog, and the roles catalog (ADR-0009). Extracted from Org & Membership per ADR-0007 Wave 1.\n\n**Catalogs.** `departments` and `plans` are global, non-tenant-scoped reference tables (no `tenant_id`). `roles` has a `tenant_id` column for application-level scoping only (no RLS/GUC) — platform-default roles have `tenant_id IS NULL` and are shared across all tenants; tenant custom roles have a specific `tenant_id`. CAT-1/CAT-2 publish `DepartmentCatalogChanged`, CAT-5 publishes `PlanCatalogChanged`, and CAT-R1/CAT-R3 publish `RoleCatalogChanged` to SNS best-effort after commit — see `GET /asyncapi` for the full event contract.\n\n**Route prefixes.**  `/api/v1/departments` — any authenticated caller (JWT via gateway), read-only.  `/api/v1/operator/*` — platform operators (`platform_operator` role): department writes and plan reads/writes.  `/api/v1/tenants/:id/roles` — tenant admin/owner (`tenant_admin` or `tenant_owner` role, with JWT tenant matching path `:id`): role CRUD.  `/api/v1/internal/*` — in-mesh services only (`iam-system` role): bulk catalog reads for other IAM services' caches.\n\nDepartment/plan mutations use optimistic locking (`record_version`). Role mutations use last-write-wins (no `record_version` on the roles table).",
         "title": "IAM Catalog / Admin Config API",
         "contact": {
             "name": "BCBP Solutions",
@@ -165,6 +165,82 @@
                     },
                     "404": {
                         "description": "Plan not found"
+                    }
+                }
+            }
+        },
+        "/internal/roles": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "internal"
+                ],
+                "summary": "CAT-I3 — Bulk roles read (mesh-only)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Tenant UUID — returns platform defaults + this tenant's custom roles; omit for platform defaults only",
+                        "name": "tenant_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.InternalRolesResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid tenant_id query parameter"
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden — iam-system required"
+                    }
+                }
+            }
+        },
+        "/internal/roles/{role_id}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "internal"
+                ],
+                "summary": "CAT-I3 — Single role read (mesh-only)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Role UUID",
+                        "name": "role_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.InternalRoleResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid role UUID"
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden — iam-system required"
+                    },
+                    "404": {
+                        "description": "Role not found"
                     }
                 }
             }
@@ -533,6 +609,188 @@
                     }
                 }
             }
+        },
+        "/tenants/{id}/roles": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "tenants"
+                ],
+                "summary": "CAT-R2 — List roles for a tenant",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Tenant UUID (must match JWT x-tenant-id)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.RoleListResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid tenant UUID"
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden (wrong role or tenant mismatch)"
+                    }
+                }
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "tenants"
+                ],
+                "summary": "CAT-R1 — Create custom tenant role",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Tenant UUID (must match JWT x-tenant-id)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Role to create",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.RoleCreateRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/http.RoleResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Validation error (invalid name format, reserved name)"
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden (wrong role, tenant mismatch, or service identity)"
+                    },
+                    "409": {
+                        "description": "Conflict (name already used by this tenant or a platform default)"
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type"
+                    }
+                }
+            }
+        },
+        "/tenants/{id}/roles/{role_id}": {
+            "delete": {
+                "tags": [
+                    "tenants"
+                ],
+                "summary": "CAT-R4 — Delete role (always 405)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Tenant UUID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Role UUID",
+                        "name": "role_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "405": {
+                        "description": "Method Not Allowed — use PATCH is_active=false to retire"
+                    }
+                }
+            },
+            "patch": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "tenants"
+                ],
+                "summary": "CAT-R3 — Update a role",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Tenant UUID (must match JWT x-tenant-id)",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Role UUID",
+                        "name": "role_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Fields to update (all optional)",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.RolePatchRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.RoleResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "No mutable field or validation error"
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden (wrong role or tenant mismatch)"
+                    },
+                    "404": {
+                        "description": "Role not found"
+                    },
+                    "415": {
+                        "description": "Unsupported Media Type"
+                    },
+                    "422": {
+                        "description": "Platform role field locked"
+                    }
+                }
+            }
         }
     },
     "definitions": {
@@ -630,6 +888,43 @@
                     "additionalProperties": {
                         "type": "integer",
                         "format": "int64"
+                    }
+                }
+            }
+        },
+        "http.InternalRoleResponse": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "is_assignable": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "requires_mfa": {
+                    "type": "boolean"
+                },
+                "tenant_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.InternalRolesResponse": {
+            "type": "object",
+            "properties": {
+                "roles": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/http.InternalRoleResponse"
                     }
                 }
             }
@@ -782,6 +1077,78 @@
                 }
             }
         },
+        "http.RoleCreateRequest": {
+            "type": "object",
+            "required": [
+                "display_name",
+                "name"
+            ],
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "requires_mfa": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "http.RoleListResponse": {
+            "type": "object",
+            "properties": {
+                "roles": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/http.RoleResponse"
+                    }
+                }
+            }
+        },
+        "http.RolePatchRequest": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "requires_mfa": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "http.RoleResponse": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                },
+                "is_assignable": {
+                    "type": "boolean"
+                },
+                "is_platform_default": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "requires_mfa": {
+                    "type": "boolean"
+                },
+                "tenant_id": {
+                    "type": "string"
+                }
+            }
+        },
         "http.TrialProfilePatchRequest": {
             "type": "object",
             "properties": {
@@ -861,7 +1228,7 @@
             "in": "header"
         },
         "TenantRoles": {
-            "description": "Comma-separated tenant-role list injected by the API gateway. Operator routes require `platform_operator`; internal routes require `iam-system`.",
+            "description": "Comma-separated tenant-role list injected by the API gateway. Operator routes require `platform_operator`; tenant role routes require `tenant_admin` or `tenant_owner` (with JWT tenant matching path); internal routes require `iam-system`.",
             "type": "apiKey",
             "name": "x-tenant-roles",
             "in": "header"
