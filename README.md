@@ -62,7 +62,7 @@ dependency-direction ruleset CI checks on every PR.
 
 **10 active API endpoints** (CAT-1 through CAT-I2) across three route prefixes, plus two unauthenticated infra routes (`GET /asyncapi` — interactive HTML viewer, `GET /asyncapi.yaml` — raw event contract) that are served independently of the Swagger docs gate. Source of truth: `internal/adapter/inbound/http/router.go`; the generated REST contract is `docs/swagger/swagger.yaml` (`make swag`), not hand-authored. This service's own `CAT-*` ID space has had no retirements yet — see [VERSIONING.md](VERSIONING.md) for what happens once one does.
 
-**Middleware chain:** `ProtectedMiddlewares` (gateway identity headers) → `IdentityBridgeMiddleware` (role parse) → a route-group role gate (`RequireOperatorRole`/`RequireSystemRole`, where applicable) → an in-handler defense-in-depth re-check before any business logic runs. The service trusts gateway-injected headers (`x-user-id`, `x-tenant-id`, `x-tenant-roles`) under mesh mTLS — no JWT parsing.
+**Middleware chain:** `ProtectedMiddlewares` (gateway identity headers) → `IdentityBridgeMiddleware` (identity parse) → a route-group role gate (`RequireOperatorRole` / `RequireTenantAdminOrOwnerRole` / `RequireSystemRole`, where applicable) → an in-handler defense-in-depth re-check before any business logic runs. The service trusts gateway-injected headers (`x-user-id`, `x-tenant-id`, `x-tenant-roles`) under mesh mTLS — no JWT parsing.
 
 ### Public routes (2) — `/api/v1/*`
 
@@ -71,15 +71,28 @@ dependency-direction ruleset CI checks on every PR.
 | CAT-6 | `GET /departments` | — | Global catalog listing, `active_only` filter applied in-memory after the cache read |
 | CAT-7 | `GET /departments/:id` | `iam-delegation` (scope=department scope_id validation at grant time — DLG-2/DLG-5) | Single department read |
 
-### Internal routes (3) — `/api/v1/internal/*`, mesh-mTLS + NetworkPolicy only
+### Tenant routes (4) — `/api/v1/tenants/:id/roles`, `tenant_admin` or `tenant_owner` (ADR-0009)
+
+JWT `x-tenant-id` **must match** the path `:id`. Service identities (`iam-system`, `commercial-system`) are rejected (403) even if they carry a tenant role.
+
+| ID | Method & Path | Purpose |
+|---|---|---|
+| CAT-R1 | `POST /tenants/:id/roles` | Create a custom role for the tenant. `name` must be `^[a-z0-9_]{1,64}$`; `"member"` and any platform-default name are rejected (400/409) |
+| CAT-R2 | `GET /tenants/:id/roles` | List platform defaults + this tenant's custom roles |
+| CAT-R3 | `PATCH /tenants/:id/roles/:role_id` | Update `display_name`, `requires_mfa`, or `is_active`. Platform defaults: only `display_name` changeable (422 `platform_role_field_locked` for the others). No `record_version` — last-write-wins |
+| CAT-R4 | `DELETE /tenants/:id/roles/:role_id` | Always `405` — retire via CAT-R3 `is_active=false` |
+
+### Internal routes (5) — `/api/v1/internal/*`, mesh-mTLS + NetworkPolicy only
 
 | ID | Method & Path | Caller | Purpose |
 |---|---|---|---|
 | CAT-I1 | `GET /internal/departments` | `iam-org-membership`, `iam-group-mapping` | Bulk read for consumer cache population (`om:departments`/`gm:departments`) |
-| CAT-I2 | `GET /internal/plans` | `iam-org-membership`, Audit Log Service, **Entitlements** (`commercial-system`, CD-19) | Bulk read for consumer cache population (`om:plans`); Audit Log reads `audit_query_window_days` (CAT-D15); Entitlements reads quota columns (CD-16) as `x-user-id: commercial-system` / `x-tenant-roles: commercial-system` |
-| CAT-I2a | `GET /internal/plans/:code` | **Entitlements** (`commercial-system`, CD-19), `iam-org-membership` | Single-plan read on cache-miss (`CatalogService.RefreshPlan`); same `PlanResponse` shape as one item in the CAT-I2 bulk list; `starter`/`pro`/`enterprise` only — bogus code returns `404` |
+| CAT-I2 | `GET /internal/plans` | `iam-org-membership`, Audit Log Service, **Entitlements** (`commercial-system`, CD-19) | Bulk read for consumer cache population (`om:plans`); Audit Log reads `audit_query_window_days` (CAT-D15); Entitlements reads quota columns (CD-16) |
+| CAT-I2a | `GET /internal/plans/:code` | **Entitlements** (`commercial-system`, CD-19), `iam-org-membership` | Single-plan read on cache-miss; same `PlanResponse` shape as one item in the CAT-I2 bulk list |
+| CAT-I3 | `GET /internal/roles` | `iam-org-membership`, `iam-group-mapping`, `iam-realm-provisioner` (`iam-system` only — `commercial-system` NOT admitted) | Bulk read; `?tenant_id=<uuid>` returns platform defaults + that tenant's custom roles |
+| CAT-I3 | `GET /internal/roles/:role_id` | (same callers) | Single role by UUID |
 
-### Operator routes (5) — `/api/v1/operator/*`, `platform_operator` only
+### Operator routes (6) — `/api/v1/operator/*`, `platform_operator` only
 
 | ID | Method & Path | Purpose |
 |---|---|---|
@@ -87,17 +100,12 @@ dependency-direction ruleset CI checks on every PR.
 | CAT-1 | `POST /operator/departments` | Create a department |
 | CAT-2 | `PATCH /operator/departments/:id` | Rename / retire; optimistic-locked |
 | CAT-3 | `DELETE /operator/departments/:id` | Always `405` — hard delete is blocked forever |
-| CAT-4 | `GET /operator/plans[/:code]` | List or single-tier read (each plan includes all quota columns (audit_query_window_days, llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps)) |
-| CAT-5 | `PATCH /operator/plans/:code` | PATCH-only — no create/delete, tier set is fixed; all quota fields editable; nullable fields (workflow_template_limit, tender_limit, llm_token_quota_monthly, api_request_budget_monthly, api_rate_limit_rps) use null=unlimited; audit_query_window_days ≥ 1 |
+| CAT-4 | `GET /operator/plans[/:code]` | List or single-tier read (all quota columns) |
+| CAT-5 | `PATCH /operator/plans/:code` | PATCH-only — no create/delete, tier set is fixed; all quota fields editable |
 
-CAT-I1/CAT-I2/CAT-I2a are "mesh-only" by auth (`iam-system` or `commercial-system` role), not by path — they still live under the shared `/api/v1` base path (full paths:
-`GET /api/v1/internal/departments`, `GET /api/v1/internal/plans`, `GET /api/v1/internal/plans/:code`), matching `main.go`'s actual route nesting and the contract `iam-org-membership`'s `CatalogAdminClient` is already built against.
+Internal routes are "mesh-only" by auth and NetworkPolicy — they still live under the shared `/api/v1` base path.
 
-Every write endpoint re-checks the `platform_operator` role inside the handler in addition to the
-route-group middleware (defense-in-depth). Full request/response shapes: `internal/adapter/inbound/http/dto.go`
-and the handler doc-comments in the same package (`@Summary`/`@Failure` swaggo annotations —
-`make swag` regenerates the checked-in `docs/swagger/`, served live at `/swagger/*any`, see
-`DOCS_ENABLED` below).
+Every write endpoint re-checks the required role inside the handler (defense-in-depth). Full request/response shapes: `internal/adapter/inbound/http/dto.go` and the handler annotations (`make swag` regenerates `docs/swagger/`).
 
 ---
 

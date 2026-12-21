@@ -11,24 +11,33 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin/internal/core/port"
 )
 
-// SNSEventNotifier publishes DepartmentCatalogChanged and PlanCatalogChanged
-// events to the iam-catalog-events SNS topic after every successful write.
+// SNSEventNotifier publishes DepartmentCatalogChanged, PlanCatalogChanged, and
+// RoleCatalogChanged events to the iam-catalog-events SNS topic after every
+// successful write.
 //
-// Downstream consumers subscribe to the topic via SQS:
-//   - iam-org-membership  → catalog-orgm-q      → clears om:departments (Gap-12 fix)
-//   - iam-org-membership  → catalog-orgm-plans-q → clears om:plans (om:plans gap closed)
-//   - iam-group-mapping   → catalog-groupmap-q   → clears gm:departments
+// Downstream consumers subscribe to the topic via SQS (EventType filter):
 //
-// Two separate SNS publishers are used — one per event type — because the
+//	DepartmentCatalogChanged:
+//	- iam-org-membership    → catalog-orgm-q           → clears om:departments (Gap-12 fix)
+//	- iam-group-mapping     → catalog-groupmap-q        → clears gm:departments
+//	PlanCatalogChanged:
+//	- iam-org-membership    → catalog-orgm-plans-q      → clears om:plans (om:plans gap closed)
+//	RoleCatalogChanged:
+//	- iam-org-membership    → catalog-orgm-q            → clears om:roles
+//	- iam-group-mapping     → catalog-groupmap-roles-q  → clears gm:roles
+//	- iam-realm-provisioner → catalog-realm-q           → updates Keycloak requires-mfa
+//
+// Three separate SNS publishers are used — one per event type — because the
 // SQS filter policies route on the EventType MessageAttribute, which is
 // configured at publisher construction time (not per-publish).
 //
-// Both publishers are fail-open: errors are returned to the caller but
-// DepartmentService.notify() / PlanService.notify() always discard them —
-// a missed notification self-heals within the 60s cat:* TTL.
+// All publishers are fail-open: errors are returned to the caller but
+// DepartmentService.notify() / PlanService.notify() / RoleService.notify()
+// always discard them — a missed notification self-heals within the 60s cat:* TTL.
 type SNSEventNotifier struct {
 	deptPublisher platevents.Publisher
 	planPublisher platevents.Publisher
+	rolePublisher platevents.Publisher
 }
 
 var _ port.EventNotifier = (*SNSEventNotifier)(nil)
@@ -42,12 +51,12 @@ type Logger interface {
 	Error(msg string, fields map[string]interface{})
 }
 
-// NewSNSEventNotifier builds an SNSEventNotifier backed by two platform-events
-// SNS publishers — one for department events and one for plan events. Region
+// NewSNSEventNotifier builds an SNSEventNotifier backed by three platform-events
+// SNS publishers — one each for department, plan, and role events. Region
 // and endpoint are resolved via AWS_REGION / AWS_ENDPOINT_URL. topicARN is
-// from CATALOG_SNS_TOPIC_ARN. codec is shared between both publishers
+// from CATALOG_SNS_TOPIC_ARN. codec is shared between all publishers
 // (ValidatingCodec over GlueCodec; over NoopCodec in dev/test). logger
-// receives both publishers' failure and retry reports, which were silently
+// receives all publishers' failure and retry reports, which were silently
 // dropped before (a nil logger).
 func NewSNSEventNotifier(topicARN string, codec platevents.Codec, logger Logger) (*SNSEventNotifier, error) {
 	if codec == nil {
@@ -79,7 +88,18 @@ func NewSNSEventNotifier(topicARN string, codec platevents.Codec, logger Logger)
 		return nil, fmt.Errorf("sns_notifier: create plan SNS publisher: %w", err)
 	}
 
-	return &SNSEventNotifier{deptPublisher: deptPub, planPublisher: planPub}, nil
+	rolePub, err := platevents.NewSNSPublisher(
+		snsCfg,
+		platevents.WithAttributes(map[string]string{
+			"EventType": EventRoleCatalogChanged,
+		}),
+		platevents.WithCodec(codec),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("sns_notifier: create role SNS publisher: %w", err)
+	}
+
+	return &SNSEventNotifier{deptPublisher: deptPub, planPublisher: planPub, rolePublisher: rolePub}, nil
 }
 
 // newSNSEventNotifierWithPublisher injects a single stub publisher for unit
@@ -87,13 +107,13 @@ func NewSNSEventNotifier(topicARN string, codec platevents.Codec, logger Logger)
 // newSNSEventNotifierWithPublishers so any future SNSEventNotifier fields are
 // initialised in one place.
 func newSNSEventNotifierWithPublisher(pub platevents.Publisher) *SNSEventNotifier {
-	return newSNSEventNotifierWithPublishers(pub, pub)
+	return newSNSEventNotifierWithPublishers(pub, pub, pub)
 }
 
 // newSNSEventNotifierWithPublishers injects separate stub publishers for unit
-// tests that exercise both department and plan event paths independently.
-func newSNSEventNotifierWithPublishers(deptPub, planPub platevents.Publisher) *SNSEventNotifier {
-	return &SNSEventNotifier{deptPublisher: deptPub, planPublisher: planPub}
+// tests that exercise department, plan, and role event paths independently.
+func newSNSEventNotifierWithPublishers(deptPub, planPub, rolePub platevents.Publisher) *SNSEventNotifier {
+	return &SNSEventNotifier{deptPublisher: deptPub, planPublisher: planPub, rolePublisher: rolePub}
 }
 
 // departmentCatalogChangedData is the payload embedded in DepartmentCatalogChanged.
@@ -142,6 +162,43 @@ func (n *SNSEventNotifier) NotifyDepartmentChanged(ctx context.Context, departme
 	)
 	if err := n.deptPublisher.Publish(ctx, env); err != nil {
 		return fmt.Errorf("sns_notifier: publish DepartmentCatalogChanged: %w", err)
+	}
+	return nil
+}
+
+// roleCatalogChangedData is the payload embedded in RoleCatalogChanged.
+type roleCatalogChangedData struct {
+	RoleID      string  `json:"role_id"`
+	TenantID    *string `json:"tenant_id,omitempty"`
+	Name        string  `json:"name"`
+	RequiresMFA bool    `json:"requires_mfa"`
+	IsActive    bool    `json:"is_active"`
+	ChangeType  string  `json:"change_type"`
+}
+
+// NotifyRoleChanged publishes a RoleCatalogChanged event to iam-catalog-events
+// after every successful CAT-R1 or CAT-R3 write. Always best-effort.
+func (n *SNSEventNotifier) NotifyRoleChanged(ctx context.Context, roleID, name string, tenantID *string, requiresMFA, isActive bool, changeType port.RoleChangeType) error {
+	dataJSON, err := json.Marshal(roleCatalogChangedData{
+		RoleID:      roleID,
+		TenantID:    tenantID,
+		Name:        name,
+		RequiresMFA: requiresMFA,
+		IsActive:    isActive,
+		ChangeType:  string(changeType),
+	})
+	if err != nil {
+		return fmt.Errorf("sns_notifier: marshal role payload: %w", err)
+	}
+	env := platevents.NewEnvelope(
+		EventRoleCatalogChanged,
+		"iam-catalog-admin",
+		json.RawMessage(dataJSON),
+		platevents.WithSubject("roles"),
+		platevents.WithSchemaVersion("1.0"),
+	)
+	if err := n.rolePublisher.Publish(ctx, env); err != nil {
+		return fmt.Errorf("sns_notifier: publish RoleCatalogChanged: %w", err)
 	}
 	return nil
 }

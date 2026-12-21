@@ -39,3 +39,8 @@ func (n *NoopEventNotifier) NotifyDepartmentChanged(_ context.Context, _, _ stri
 func (n *NoopEventNotifier) NotifyPlanChanged(_ context.Context, _ string, _ map[string]any) error {
 	return nil
 }
+
+// NotifyRoleChanged does nothing and always returns nil.
+func (n *NoopEventNotifier) NotifyRoleChanged(_ context.Context, _, _ string, _ *string, _, _ bool, _ port.RoleChangeType) error {
+	return nil
+}

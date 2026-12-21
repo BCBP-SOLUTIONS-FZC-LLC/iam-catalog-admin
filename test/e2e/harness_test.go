@@ -91,15 +91,18 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	require.NoError(t, err)
 	deptRepo := pgadapter.NewDepartmentRepository(pool).WithAuditEnqueuer(strictEnq)
 	planRepo := pgadapter.NewPlanRepository(pool).WithAuditEnqueuer(strictEnq)
+	roleRepo := pgadapter.NewRoleRepository(pool).WithAuditEnqueuer(strictEnq)
 
 	// Services.
 	deptSvc := service.NewDepartmentService(deptRepo, cache)
 	planSvc := service.NewPlanService(planRepo, cache)
+	roleSvc := service.NewRoleService(roleRepo)
 
 	// Handlers.
 	deptH := httpadapter.NewDepartmentHandler(deptSvc)
 	planH := httpadapter.NewPlanHandler(planSvc)
 	internalH := httpadapter.NewInternalHandler(deptSvc, planSvc)
+	roleH := httpadapter.NewRoleHandler(roleSvc)
 
 	// Router — same NewRouter cmd/catalog-admin-config/main.go calls, so
 	// this harness can never drift from the production route table
@@ -119,6 +122,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		DepartmentHandler: deptH,
 		PlanHandler:       planH,
 		InternalHandler:   internalH,
+		RoleHandler:       roleH,
 
 		Postgres: pingerFunc(func(ctx context.Context) error {
 			if hs := pool.Health(ctx); !hs.Healthy {
@@ -220,4 +224,25 @@ func commercialSystemHeaders(req *http.Request) {
 	req.Header.Set("x-user-id", "commercial-system")
 	req.Header.Set("x-tenant-id", "22222222-2222-2222-2222-222222222222")
 	req.Header.Set("x-tenant-roles", "commercial-system")
+}
+
+// tenantAdminHeadersForTenant returns a header setter for a tenant_admin caller
+// whose JWT tenant matches tenantID. Used by role API tests (CAT-R1/R2/R3)
+// where the path /:id must equal x-tenant-id.
+func tenantAdminHeadersForTenant(tenantID string) func(*http.Request) {
+	return func(req *http.Request) {
+		req.Header.Set("x-user-id", "11111111-1111-1111-1111-111111111111")
+		req.Header.Set("x-tenant-id", tenantID)
+		req.Header.Set("x-tenant-roles", "tenant_admin")
+	}
+}
+
+// tenantOwnerHeadersForTenant is like tenantAdminHeadersForTenant but with
+// the tenant_owner role, for testing that both roles are admitted.
+func tenantOwnerHeadersForTenant(tenantID string) func(*http.Request) {
+	return func(req *http.Request) {
+		req.Header.Set("x-user-id", "11111111-1111-1111-1111-111111111111")
+		req.Header.Set("x-tenant-id", tenantID)
+		req.Header.Set("x-tenant-roles", "tenant_owner")
+	}
 }

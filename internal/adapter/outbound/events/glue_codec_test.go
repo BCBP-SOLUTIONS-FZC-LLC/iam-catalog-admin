@@ -99,13 +99,13 @@ func TestNewGlueCodec_ResolvesByDefinition(t *testing.T) {
 	c, err := NewGlueCodec(context.Background(), fake, "iam-catalog-events")
 	require.NoError(t, err)
 	// One Glue call per produced schema at startup — order is non-deterministic.
-	require.Len(t, fake.calls, 2)
-	calledNames := make([]string, 0, 2)
+	require.Len(t, fake.calls, 3)
+	calledNames := make([]string, 0, 3)
 	for _, call := range fake.calls {
 		assert.Equal(t, "iam-catalog-events", *call.SchemaId.RegistryName)
 		calledNames = append(calledNames, *call.SchemaId.SchemaName)
 	}
-	assert.ElementsMatch(t, []string{EventDepartmentCatalogChanged, EventPlanCatalogChanged}, calledNames)
+	assert.ElementsMatch(t, []string{EventDepartmentCatalogChanged, EventPlanCatalogChanged, EventRoleCatalogChanged}, calledNames)
 
 	// Encoding departments still stamps the resolved version UUID.
 	payload := json.RawMessage(`{"department_id":"` + uuid.NewString() + `","code":"ENGINEERING","change_type":"retired"}`)
@@ -115,7 +115,7 @@ func TestNewGlueCodec_ResolvesByDefinition(t *testing.T) {
 	decoded, err := c.Decode(context.Background(), gotID, encoded)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(payload), string(decoded))
-	assert.Len(t, fake.calls, 2, "no per-event Glue call after startup")
+	assert.Len(t, fake.calls, 3, "no per-event Glue call after startup")
 }
 
 func TestNewGlueCodec_UnregisteredDefinitionFailsStartup(t *testing.T) {

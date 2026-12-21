@@ -106,6 +106,10 @@ func (n *blockingNotifier) NotifyPlanChanged(ctx context.Context, _ string, _ ma
 	return n.err
 }
 
+func (n *blockingNotifier) NotifyRoleChanged(_ context.Context, _, _ string, _ *string, _, _ bool, _ port.RoleChangeType) error {
+	return n.err
+}
+
 // TestPlanNotify_BoundedDetachedAndLogged: PlanCatalogChanged gets the same
 // bounded, detached, logged publish as DepartmentCatalogChanged.
 func TestPlanNotify_BoundedDetachedAndLogged(t *testing.T) {

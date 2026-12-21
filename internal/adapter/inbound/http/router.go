@@ -67,6 +67,7 @@ type RouterConfig struct {
 	DepartmentHandler *DepartmentHandler
 	PlanHandler       *PlanHandler
 	InternalHandler   *InternalHandler
+	RoleHandler       *RoleHandler
 
 	Postgres     Pinger
 	Cache        Pinger
@@ -337,4 +338,21 @@ func registerAPIRoutes(r *gin.Engine, cfg RouterConfig) {
 	internal.GET("/departments", internalH.Departments) // CAT-I1
 	internal.GET("/plans", internalH.Plans)             // CAT-I2  (bulk)
 	internal.GET("/plans/:code", internalH.PlanByCode)  // CAT-I2a (single — CD-19)
+
+	// Tenant admin routes — CAT-R1/R2/R3/R4 (ADR-0009 Option C, hand-off §3).
+	// RequireTenantAdminOrOwnerRole gates the group; each handler also re-checks
+	// and validates the path tenant_id matches the JWT tenant (defense-in-depth).
+	if cfg.RoleHandler != nil {
+		roleH := cfg.RoleHandler
+		tenants := v1.Group("/tenants", RequireTenantAdminOrOwnerRole())
+		tenantRoles := tenants.Group("/:id/roles")
+		tenantRoles.POST("", roleH.Create)                   // CAT-R1
+		tenantRoles.GET("", roleH.List)                      // CAT-R2
+		tenantRoles.PATCH("/:role_id", roleH.Patch)          // CAT-R3
+		tenantRoles.DELETE("/:role_id", roleH.DeleteBlocked) // CAT-R4
+
+		// CAT-I3 internal roles (iam-system only, re-checked in handler).
+		internal.GET("/roles", roleH.InternalList)         // CAT-I3 list
+		internal.GET("/roles/:role_id", roleH.InternalGet) // CAT-I3 single
+	}
 }

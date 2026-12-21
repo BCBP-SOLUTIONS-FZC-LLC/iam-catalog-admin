@@ -1,32 +1,10 @@
 package metrics
 
-import (
-	"errors"
-	"testing"
-
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/stretchr/testify/assert"
-)
-
-// TestMustShared: a collector platform-events registered first is adopted,
-// not duplicated; any other registration error panics like MustRegister.
-func TestMustShared(t *testing.T) {
-	existing := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "x_seconds"}, []string{"a"})
-	fresh := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "x_seconds"}, []string{"a"})
-
-	assert.Same(t, fresh, mustShared(fresh, nil))
-	assert.Same(t, existing, mustShared(fresh, prometheus.AlreadyRegisteredError{ExistingCollector: existing, NewCollector: fresh}))
-	assert.Panics(t, func() { mustShared(fresh, errors.New("descriptor mismatch")) })
-	assert.Panics(t, func() {
-		other := prometheus.NewCounter(prometheus.CounterOpts{Name: "x_total"})
-		mustShared(fresh, prometheus.AlreadyRegisteredError{ExistingCollector: other, NewCollector: fresh})
-	}, "an existing collector of another type is not adoptable")
-}
-
-// TestObserveDependencyCall_NilSafe: recording before Register is a no-op.
-func TestObserveDependencyCall_NilSafe(t *testing.T) {
-	saved := DependencyRequestSeconds
-	DependencyRequestSeconds = nil
-	t.Cleanup(func() { DependencyRequestSeconds = saved })
-	assert.NotPanics(t, func() { ObserveDependencyCall("auditlog", "write_entry", DependencyOutcomeSuccess, 0.01) })
-}
+// shared_test.go previously tested mustShared (the helper that adopted
+// platform_dependency_request_seconds) and ObserveDependencyCall (a
+// nil-safe wrapper around it). Both are removed: this service no longer
+// explicitly registers the shared Tier 1 metric — platform-events owns
+// the first registration and platform-audit adopts via AlreadyRegisteredError,
+// matching every other IAM service's pattern (org-membership, group-mapping,
+// user-profile, etc.). The corresponding production code (DependencyRequestSeconds,
+// mustShared, ObserveDependencyCall, DependencyOutcome* constants) is gone.

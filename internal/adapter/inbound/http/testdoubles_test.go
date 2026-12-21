@@ -217,3 +217,94 @@ func newTestDepartmentServiceWithRepo(repo *fakeDepartmentRepo) *service.Departm
 func newTestPlanServiceWithRepo(repo *fakePlanRepo) *service.PlanService {
 	return service.NewPlanService(repo, newFakeCache())
 }
+
+// ── fakeRoleRepo ─────────────────────────────────────────────────────────────
+
+type fakeRoleRepo struct {
+	rows      map[uuid.UUID]domain.Role
+	insertErr error
+	updateErr error
+}
+
+func newFakeRoleRepo() *fakeRoleRepo {
+	return &fakeRoleRepo{rows: map[uuid.UUID]domain.Role{}}
+}
+
+func (f *fakeRoleRepo) List(_ context.Context, tenantID *uuid.UUID) ([]domain.Role, error) {
+	var out []domain.Role
+	for _, r := range f.rows {
+		if r.TenantID == nil {
+			out = append(out, r)
+		} else if tenantID != nil && *r.TenantID == *tenantID {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRoleRepo) FindByID(_ context.Context, id uuid.UUID) (*domain.Role, error) {
+	r, ok := f.rows[id]
+	if !ok {
+		return nil, domain.NewError(domain.ErrRoleNotFound, "role not found")
+	}
+	return &r, nil
+}
+
+func (f *fakeRoleRepo) ExistsPlatformDefault(_ context.Context, name string) (bool, error) {
+	for _, r := range f.rows {
+		if r.TenantID == nil && r.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *fakeRoleRepo) Insert(_ context.Context, r *domain.Role) (*domain.Role, error) {
+	if f.insertErr != nil {
+		return nil, f.insertErr
+	}
+	for _, existing := range f.rows {
+		sameTenant := existing.TenantID == nil && r.TenantID == nil ||
+			(existing.TenantID != nil && r.TenantID != nil && *existing.TenantID == *r.TenantID)
+		if existing.Name == r.Name && sameTenant {
+			return nil, domain.NewError(domain.ErrConflict, "role name already exists for this tenant")
+		}
+	}
+	if r.ID == uuid.Nil {
+		r.ID = uuid.New()
+	}
+	f.rows[r.ID] = *r
+	out := f.rows[r.ID]
+	return &out, nil
+}
+
+func (f *fakeRoleRepo) Update(_ context.Context, id uuid.UUID, patch *domain.RolePatch) (*domain.Role, bool, error) {
+	if f.updateErr != nil {
+		return nil, false, f.updateErr
+	}
+	r, ok := f.rows[id]
+	if !ok {
+		return nil, false, domain.NewError(domain.ErrRoleNotFound, "role not found")
+	}
+	wasRetired := patch.IsActive != nil && !*patch.IsActive && r.IsActive
+	if patch.DisplayName != nil {
+		r.DisplayName = *patch.DisplayName
+	}
+	if patch.RequiresMFA != nil {
+		r.RequiresMFA = *patch.RequiresMFA
+	}
+	if patch.IsActive != nil {
+		r.IsActive = *patch.IsActive
+	}
+	f.rows[id] = r
+	out := f.rows[id]
+	return &out, wasRetired, nil
+}
+
+func newTestRoleService() *service.RoleService {
+	return service.NewRoleService(newFakeRoleRepo())
+}
+
+func newTestRoleServiceWithRepo(repo *fakeRoleRepo) *service.RoleService {
+	return service.NewRoleService(repo)
+}

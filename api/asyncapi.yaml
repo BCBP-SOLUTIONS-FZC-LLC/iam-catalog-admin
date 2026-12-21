@@ -5,23 +5,27 @@ info:
   description: |
     Event contract for the Catalog / Admin Config Service (`iam-catalog-admin`).
 
-    This service is **publish-only** on the event bus: it publishes two event
-    types, `DepartmentCatalogChanged` and `PlanCatalogChanged`, and consumes
-    **zero** events. There is no SQS consumer, no `processed_events` table,
-    and no inbound event handling anywhere in this service.
+    This service is **publish-only** on the event bus: it publishes three event
+    types — `DepartmentCatalogChanged`, `PlanCatalogChanged`, and
+    `RoleCatalogChanged` — and consumes **zero** events. There is no SQS
+    consumer, no `processed_events` table, and no inbound event handling
+    anywhere in this service.
 
     ## Why these events exist
 
-    When an operator creates, renames, or retires a department via the
-    catalog admin API (CAT-1 / CAT-2), or patches a plan tier (CAT-5),
-    downstream consumers (`iam-org-membership`, `iam-group-mapping`) hold
-    their own local caches (`om:departments`, `om:plans`, `gm:departments`)
-    with a 600s TTL. Without active notification, consumers would not reflect
-    the change for up to 11 minutes (60s `cat:*` TTL + 600s consumer TTL chain).
+    When an operator creates, renames, or retires a department (CAT-1/CAT-2),
+    patches a plan tier (CAT-5/CAT-5a), or when a tenant admin creates,
+    updates, or retires a role (CAT-R1/CAT-R3), downstream consumers hold
+    their own local caches (`om:departments`, `om:plans`, `om:roles`,
+    `gm:departments`, `gm:roles`) with a 600 s TTL. Without active
+    notification, consumers would not reflect the change for up to 11 minutes
+    (60 s `cat:*` TTL + 600 s consumer TTL chain).
 
-    `DepartmentCatalogChanged` and `PlanCatalogChanged` let consumers clear
-    their caches immediately on receipt, dropping worst-case propagation from
-    ~11 minutes to <1 second.
+    These three event types let consumers clear their caches immediately on
+    receipt, dropping worst-case propagation from ~11 minutes to <1 second.
+    `RoleCatalogChanged` additionally triggers Realm Provisioner to update
+    the `requires-mfa` Keycloak realm role for affected users when a role's
+    `requires_mfa` flag changes.
 
     ## Delivery semantics
 
@@ -53,22 +57,35 @@ info:
 
     ## SNS / SQS topology
 
+    Each event type carries an `EventType` MessageAttribute set at publisher
+    construction; SQS filter policies on each queue select only the event
+    types that queue's consumer handles.
+
     ```
     iam-catalog-admin
           │  sns:Publish
           ▼
     iam-catalog-events (SNS topic)
           │
-          ├── catalog-orgm-q (SQS)      → iam-org-membership CatalogConsumer
-          │                                  clears om:departments immediately
+          │  EventType = DepartmentCatalogChanged
+          ├── catalog-orgm-q (SQS)           → iam-org-membership clears om:departments
+          ├── catalog-groupmap-q (SQS)        → iam-group-mapping  clears gm:departments
           │
-          └── catalog-groupmap-q (SQS)  → iam-group-mapping  (consumer pending)
-                                             will clear gm:departments
+          │  EventType = PlanCatalogChanged
+          ├── catalog-orgm-plans-q (SQS)      → iam-org-membership clears om:plans
+          │
+          │  EventType = RoleCatalogChanged
+          ├── catalog-orgm-q (SQS)            → iam-org-membership clears om:roles
+          ├── catalog-groupmap-roles-q (SQS)  → iam-group-mapping  clears gm:roles
+          └── catalog-realm-q (SQS)           → iam-realm-provisioner updates
+                                                  Keycloak requires-mfa realm role
     ```
 
-    Both SQS subscriptions carry the filter policy
-    `{ "EventType": ["DepartmentCatalogChanged"] }` so only department
-    events are delivered to these queues.
+    `catalog-orgm-q` receives both `DepartmentCatalogChanged` and
+    `RoleCatalogChanged` via a combined filter policy
+    `{ "EventType": ["DepartmentCatalogChanged", "RoleCatalogChanged"] }`;
+    each queue's filter policy is owned by the consuming service's
+    infrastructure definition.
 
     ## Conditional activation
 
@@ -96,12 +113,13 @@ servers:
     protocol: sns
     description: >-
       AWS SNS topic `iam-catalog-events`, published to by this service.
-      Downstream SQS queues (`catalog-orgm-q`, `catalog-groupmap-q`) subscribe
-      to this topic with an `EventType = DepartmentCatalogChanged` filter
-      policy. The pod's IRSA role is scoped to `sns:Publish` on this topic's
-      ARN, plus `glue:GetSchemaByDefinition` on the `iam-catalog-events`
-      Glue registry (deploy/messaging/sns_infrastructure.tf.example). Payloads
-      are Glue-framed (see the cloudEventsJsonEnvelope trait).
+      Downstream SQS queues subscribe to this topic with per-queue `EventType`
+      filter policies routing `DepartmentCatalogChanged`, `PlanCatalogChanged`,
+      and `RoleCatalogChanged` to the appropriate consumers. The pod's IRSA role
+      is scoped to `sns:Publish` on this topic's ARN, plus
+      `glue:GetSchemaByDefinition` on the `iam-catalog-events` Glue registry
+      (deploy/messaging/sns_infrastructure.tf.example). Payloads are Glue-framed
+      (see the cloudEventsJsonEnvelope trait).
     bindings:
       sns:
         topicArn: "arn:aws:sns:us-east-1:000000000000:iam-catalog-events"
@@ -114,10 +132,11 @@ channels:
     title: Catalog change events (producer)
     description: >-
       Outbound-only channel over which this service publishes catalog change
-      notifications. Carries two message types: `DepartmentCatalogChanged`
-      (after every CAT-1/CAT-2 write) and `PlanCatalogChanged` (after every
-      CAT-5 write). SQS filter policies on downstream queues route each type
-      to the appropriate queue using the `EventType` MessageAttribute.
+      notifications. Carries three message types: `DepartmentCatalogChanged`
+      (after every CAT-1/CAT-2 write), `PlanCatalogChanged` (after every
+      CAT-5/CAT-5a write), and `RoleCatalogChanged` (after every CAT-R1/CAT-R3
+      write). SQS filter policies on downstream queues route each type to the
+      appropriate queue using the `EventType` MessageAttribute.
     servers:
       - $ref: "#/servers/catalogEventsSnsTopic"
     messages:
@@ -125,6 +144,8 @@ channels:
         $ref: "#/components/messages/DepartmentCatalogChanged"
       PlanCatalogChanged:
         $ref: "#/components/messages/PlanCatalogChanged"
+      RoleCatalogChanged:
+        $ref: "#/components/messages/RoleCatalogChanged"
     bindings:
       sns:
         topic:
@@ -223,6 +244,65 @@ operations:
     messages:
       - $ref: "#/channels/iam-catalog-events/messages/PlanCatalogChanged"
 
+  publishRoleCatalogChanged:
+    action: send
+    channel:
+      $ref: "#/channels/iam-catalog-events"
+    tags:
+      - $ref: '#/components/tags/published'
+    title: Publish RoleCatalogChanged
+    summary: >-
+      Notify downstream consumers that a role was created, updated, or retired
+      so they can clear their local role caches and trigger realm-side MFA
+      policy updates.
+    description: >-
+      Published after every successful CAT-R1
+      (`POST /api/v1/tenants/:id/roles`) or CAT-R3
+      (`PATCH /api/v1/tenants/:id/roles/:role_id`) write.
+
+      The publish call is made by `RoleService.notify()` after the DB write
+      commits, via `SNSEventNotifier.NotifyRoleChanged()`
+      (`internal/adapter/outbound/events/sns_notifier.go`). It is always
+      best-effort — a publish error is logged and discarded; it never causes
+      the API response to fail.
+
+      The `change_type` field discriminates between three scenarios:
+
+        - `created`  — a new custom role was added via CAT-R1.
+        - `updated`  — a role's `display_name` or `requires_mfa` was changed
+          via CAT-R3 (`is_active` unchanged or still `true`).
+        - `retired`  — a role's `is_active` was set to `false` via CAT-R3.
+          Consumers should stop accepting new assignments of this role; existing
+          assignments are preserved and cleaned up by Org & Membership.
+
+      Three SQS queues subscribe to `RoleCatalogChanged` events:
+
+        - `catalog-orgm-q` — iam-org-membership: clears the `om:roles` cache
+          for the affected tenant (or all tenants if `tenant_id` is null).
+        - `catalog-groupmap-roles-q` — iam-group-mapping: clears the
+          `gm:roles` cache for use in SAML group→role resolution.
+        - `catalog-realm-q` — iam-realm-provisioner: when `requires_mfa`
+          changes on a platform-default role, re-evaluates which Keycloak
+          users need the `requires-mfa` realm role assigned or revoked.
+
+      `tenant_id` is null in the payload for platform-default role changes.
+      Consumers should propagate a null-tenant-id event to all tenants' caches.
+
+      Processing order in `SNSEventNotifier`:
+        1. Build a `platform-events.Envelope` with a fresh UUID v7 `id` via
+           `events.NewEnvelope` (`tenant_id` absent for platform defaults,
+           subject=roles, specversion=1.0).
+        2. The publisher's codec validates `data` against the embedded
+           `RoleCatalogChanged` schema, then Glue-encodes it and sets
+           `dataschema` to the schema version UUID.
+        3. The `platform-events` SNS publisher sets the `EventType:
+           RoleCatalogChanged` MessageAttribute automatically (a separate
+           publisher from dept/plan — the three differ only in this attribute,
+           which is configured at construction for SQS filter routing).
+        4. Call `publisher.Publish` — fail-open on error.
+    messages:
+      - $ref: "#/channels/iam-catalog-events/messages/RoleCatalogChanged"
+
 components:
   tags:
     published:
@@ -256,10 +336,11 @@ components:
     cloudEventsJsonEnvelope:
       description: |
         Message body is a `platform-events.Envelope` (see
-        DepartmentCatalogChangedEnvelope) whose `data` is Glue-framed, the
-        same as every sibling IAM producer: base64 of
-        `[0x03][0x00][16-byte schema version UUID]` + the
-        DepartmentCatalogChangedPayload JSON, with `dataschema` set to the
+        `DepartmentCatalogChangedEnvelope` for the full field reference) whose
+        `data` is Glue-framed, the same as every sibling IAM producer: base64
+        of `[0x03][0x00][16-byte schema version UUID]` + the event-specific
+        payload JSON (`DepartmentCatalogChangedPayload`, `PlanCatalogChangedPayload`,
+        or `RoleCatalogChangedPayload`), with `dataschema` set to the schema
         version UUID. Consumers strip the 18-byte header with a decode-only
         Glue codec. No Glue client or registry access is needed on the consumer
         side, since the header is self-describing.
@@ -331,6 +412,51 @@ components:
             department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
             code: "ENGINEERING"
             change_type: "renamed"
+
+    RoleCatalogChanged:
+      name: RoleCatalogChanged
+      title: Role Catalog Changed
+      x-lifecycle:
+        status: active
+      summary: >-
+        A role in the catalog was created, updated, or retired. Consumers
+        should clear their local role caches and, for requires_mfa changes,
+        trigger Keycloak realm-role updates.
+      tags:
+        - $ref: '#/components/tags/published'
+      contentType: application/json
+      traits:
+        - $ref: '#/components/messageTraits/cloudEventsJsonEnvelope'
+      payload:
+        $ref: "#/components/schemas/RoleCatalogChangedPayload"
+      examples:
+        - name: CustomRoleCreatedExample
+          summary: A tenant admin created a new custom role.
+          payload:
+            role_id: "a1b2c3d4-e5f6-7890-abcd-123456789abc"
+            tenant_id: "22222222-2222-2222-2222-222222222222"
+            name: "vp_finance"
+            requires_mfa: true
+            is_active: true
+            change_type: "created"
+        - name: PlatformRoleUpdatedExample
+          summary: A tenant admin renamed a platform-default role's display name.
+          payload:
+            role_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
+            tenant_id: null
+            name: "director"
+            requires_mfa: true
+            is_active: true
+            change_type: "updated"
+        - name: CustomRoleRetiredExample
+          summary: A tenant admin retired a custom role.
+          payload:
+            role_id: "b2c3d4e5-f6a7-8901-bcde-234567890abc"
+            tenant_id: "22222222-2222-2222-2222-222222222222"
+            name: "vp_finance"
+            requires_mfa: true
+            is_active: false
+            change_type: "retired"
 
   schemas:
     PlanCatalogChangedPayload:
@@ -512,4 +638,77 @@ components:
             Consumers may use this to implement finer-grained cache behavior
             but most consumers simply clear their full department cache on
             any `change_type`.
+      additionalProperties: true
+
+    RoleCatalogChangedPayload:
+      type: object
+      description: >-
+        The registered `RoleCatalogChanged` schema (Glue registry
+        `iam-catalog-events`): the event-specific payload carried,
+        Glue-framed, in the envelope's `data` field. OPEN
+        (`additionalProperties: true`), like every IAM produced schema, so
+        additive fields never break a consumer. Carries role identity, name,
+        current MFA and active status, and change type. Consumers such as
+        Realm Provisioner use `requires_mfa` and `change_type` to decide
+        whether to assign or revoke the `requires-mfa` Keycloak realm role.
+      required:
+        - role_id
+        - name
+        - requires_mfa
+        - is_active
+        - change_type
+      properties:
+        role_id:
+          type: string
+          format: uuid
+          description: >-
+            UUID of the role that was created, updated, or retired. Matches
+            the `id` field in the CAT-I3 (`GET /api/v1/internal/roles`)
+            response that consumers use to populate their caches.
+          examples: ["a1b2c3d4-e5f6-7890-abcd-123456789abc"]
+        tenant_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: >-
+            UUID of the tenant that owns this custom role. Null for
+            platform-default roles (tenant_id IS NULL in the roles table).
+            Consumers should propagate a null-tenant-id event to all tenants'
+            role caches rather than a single tenant's.
+          examples: ["22222222-2222-2222-2222-222222222222", null]
+        name:
+          type: string
+          description: >-
+            Immutable role name (e.g. `director`, `vp_finance`). Provided
+            for consumer-side logging and cache-key construction. Names cannot
+            change after creation (enforced by a DB trigger).
+          examples: ["director", "vp_finance", "tenant_admin"]
+        requires_mfa:
+          type: boolean
+          description: >-
+            Whether this role requires MFA re-authentication. Realm Provisioner
+            uses this field on `RoleCatalogChanged` events to manage the
+            `requires-mfa` Keycloak realm role for affected users.
+        is_active:
+          type: boolean
+          description: >-
+            Current active status of the role. `false` indicates the role was
+            retired (soft-deleted) via CAT-R3. Downstream services should
+            reject new role assignments when `is_active` is `false`; existing
+            assignments are preserved and cleaned up by Org & Membership.
+        change_type:
+          type: string
+          enum:
+            - created
+            - updated
+            - retired
+          description: >-
+            Discriminates the kind of write that triggered this notification:
+            `created` — a new custom role was inserted (CAT-R1);
+            `updated` — the role's `display_name` or `requires_mfa` was
+            changed (CAT-R3, `is_active` still `true`);
+            `retired` — the role's `is_active` was set to `false` (CAT-R3).
+            Consumers may use this for finer-grained cache behavior but most
+            simply clear their full role cache on any `change_type`.
       additionalProperties: true

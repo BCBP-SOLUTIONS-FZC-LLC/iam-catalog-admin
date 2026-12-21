@@ -33,11 +33,18 @@ func TestAuditEntryTypesAreKnownToAuditLog(t *testing.T) {
 // (audit_outbox.go), which platform-audit's audittypecheck cannot see; this
 // table is what `make audit-typecheck` checks against Audit Log's taxonomy
 // and the producer restrictions.
+//
+// Role audit types (CAT-R1/CAT-R3, ADR-0009) are listed here for structural
+// completeness but are NOT added to TestAuditEntryTypesAreKnownToAuditLog
+// until they appear in Audit Log's taxonomy (platform-audit v0.1.2 and later).
 var emittedEntries = []audit.Entry{
 	{EntryType: domain.AuditEntryDepartmentCreated, SourceService: domain.AuditSourceService},
 	{EntryType: domain.AuditEntryDepartmentUpdated, SourceService: domain.AuditSourceService},
 	{EntryType: domain.AuditEntryPlanUpdated, SourceService: domain.AuditSourceService},
 	{EntryType: domain.AuditEntryTrialProfileUpdated, SourceService: domain.AuditSourceService},
+	{EntryType: domain.AuditEntryRoleCreated, SourceService: domain.AuditSourceService},
+	{EntryType: domain.AuditEntryRoleUpdated, SourceService: domain.AuditSourceService},
+	{EntryType: domain.AuditEntryRoleRetired, SourceService: domain.AuditSourceService},
 }
 
 // TestAuditEntryTypes_AreComplete: every AuditEntry* constant declared in

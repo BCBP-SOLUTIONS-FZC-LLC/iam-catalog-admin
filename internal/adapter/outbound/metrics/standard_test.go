@@ -66,7 +66,14 @@ func TestStandard_ProductionRegistrationOrder(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"platform_build_info", "platform_library_info", "iam_catalog_admin_requests_total", "platform_dependency_request_seconds"} {
+	// platform_dependency_request_seconds is owned by platform-events and
+	// registered by events.InitMetrics — not by this package. It is still
+	// present on the scrape (platform-events registers it in the production
+	// registration order), but this package's own test does not assert on it
+	// to avoid coupling to the library's internal registration. The
+	// TestStandard_ProductionRegistrationOrder test already confirms no
+	// platform-events metric is disabled, which is the stronger guarantee.
+	for _, want := range []string{"platform_build_info", "platform_library_info", "iam_catalog_admin_requests_total"} {
 		assert.True(t, names[want], "%s must be exported", want)
 	}
 
@@ -90,7 +97,7 @@ func exerciseEveryCollector() {
 	OptimisticLockConflicts.WithLabelValues("plans").Inc()
 	RequestsTotal.WithLabelValues("/api/v1/internal/departments", "200").Inc()
 	RequestDuration.WithLabelValues("/api/v1/internal/departments").Observe(0.012)
-	for _, outcome := range []string{DependencyOutcomeSuccess, DependencyOutcomeFailure, DependencyOutcomeError} {
-		ObserveDependencyCall("auditlog", "write_entry", outcome, 0.02)
-	}
+	// platform_dependency_request_seconds is owned by platform-events;
+	// this service no longer explicitly adopts it (removed to match the
+	// pattern of every other IAM service and prevent help-string conflicts).
 }

@@ -7,7 +7,7 @@ Common starting points:
 - Rollouts: `count by (version) (platform_build_info{service="iam-catalog-admin",environment="$environment"})`
 - Logs (Loki): `{service="iam-catalog-admin"} | json`, then follow `trace_id` into Tempo.
 - Readiness: `GET /readyz` checks Postgres **and** Valkey independently (CAT-D11), so a Valkey-only outage also takes pods out of rotation.
-- Consumers: Core Org & Membership (`om:departments`, `om:plans`) and Group Mapping (`gm:departments`) cache CAT-I1/CAT-I2 and fall back to stale-if-error reads while this service is down. Their dashboards, not this service's, show whether they are degraded (LLD §20.2).
+- Consumers: Core Org & Membership (`om:departments`, `om:plans`, `om:roles`), Group Mapping (`gm:departments`, `gm:roles`), and Realm Provisioner (`rp:roles`) cache CAT-I1/CAT-I2/CAT-I3 and fall back to stale-if-error reads while this service is down. Their dashboards, not this service's, show whether they are degraded (LLD §20.2).
 
 ## Availability
 
@@ -48,9 +48,9 @@ Common starting points:
 
 ### IAMCatalogAdminInternalErrorRate
 
-**Meaning.** More than 10% of CAT-I1 (`GET /api/v1/internal/departments`) or CAT-I2 (`GET /api/v1/internal/plans`) calls returned 5xx over 5 minutes (LLD §11.5, SEV-2). Every consumer's cache-population path (Core, Group Mapping, and Audit Log reading `audit_query_window_days`) is degraded at once.
+**Meaning.** More than 10% of CAT-I1 (`GET /api/v1/internal/departments`), CAT-I2 (`GET /api/v1/internal/plans`), or CAT-I3 (`GET /api/v1/internal/roles`, `GET /api/v1/internal/roles/:role_id`) calls returned 5xx over 5 minutes (LLD §11.5, SEV-2). Every consumer's cache-population path (Core, Group Mapping, Realm Provisioner, and Audit Log reading `audit_query_window_days`) is degraded at once.
 
-**Triage.** As for `IAMCatalogAdminHighErrorRate`, restricted to `route=~"/api/v1/internal/.*"`. These routes require the `iam-system` role, so a 401/403 storm from a misconfigured caller does not fire this alert (it counts 5xx only). Then check the consumers' own stale-if-error fallback counters.
+**Triage.** As for `IAMCatalogAdminHighErrorRate`, restricted to `route=~"/api/v1/internal/.*"`. CAT-I1/CAT-I2 require `iam-system`; CAT-I3 also requires `iam-system` only (commercial-system is not admitted on roles). A 401/403 storm from a misconfigured caller does not fire this alert (it counts 5xx only). Then check the consumers' own stale-if-error fallback counters.
 
 **Mitigate.** Restore the dependency or roll back. Consumers keep serving cached catalogs, so the impact is staleness, not outage, for up to their stale-if-error ceiling.
 
@@ -61,13 +61,15 @@ Common starting points:
 **Triage.** `histogram_quantile(0.99, sum by (le, route) (rate(platform_http_request_duration_seconds_bucket{service="iam-catalog-admin"}[5m])))` to find the route. Then check:
 - the cache hit ratio: `sum by (key) (rate(iam_catalog_admin_cache_hits_total[5m])) / (sum by (key) (rate(iam_catalog_admin_cache_hits_total[5m])) + sum by (key) (rate(iam_catalog_admin_cache_misses_total[5m])))`. Valkey timeouts are 50 ms read/write and 100 ms dial, so a slow Valkey degrades to misses;
 - slow queries (`platform_db_slow_queries_total`, `PG_SLOW_QUERY_THRESHOLD` warnings) and pool waits (`platform_db_pool_acquire_duration_seconds`);
-- SNS publish latency on CAT-1/CAT-2: `histogram_quantile(0.99, sum by (le, operation) (rate(platform_dependency_request_seconds_bucket{service="iam-catalog-admin",dependency="sns"}[5m])))`. The publish runs inside the request, bounded at 3 s; a failure is logged as `DepartmentCatalogChanged publish failed` and the write still succeeds.
+- SNS publish latency on CAT-1/CAT-2 (dept) and CAT-R1/CAT-R3 (roles): `histogram_quantile(0.99, sum by (le, operation) (rate(platform_dependency_request_seconds_bucket{service="iam-catalog-admin",dependency="sns"}[5m])))`. The publish runs inside the request, bounded at 3 s; a failure is logged as `DepartmentCatalogChanged publish failed`, `PlanCatalogChanged publish failed`, or `RoleCatalogChanged publish failed`, and the write still succeeds.
 
 ## Writes
 
 ### IAMCatalogAdminOptimisticLockConflicts
 
 **Meaning.** CAT-2, CAT-5, or CAT-5a writes to `$table` (`departments`, `plans`, or `plan_trial_profiles`) have returned `409 optimistic_lock_conflict` continuously for 15 minutes. Operator writes are rare by design, so a sustained rate means a caller retry storm or a tooling bug, not contention (LLD §20.4).
+
+Role writes (CAT-R1/CAT-R3) use last-write-wins and have no `record_version` column; they never produce a 409 optimistic_lock_conflict and are excluded from this metric and alert.
 
 **Triage.** `sum by (route, status) (rate(iam_catalog_admin_requests_total{route=~"/api/v1/operator/.*",status="409"}[5m]))`, then find the caller in the access logs (`user_id`, `path`, `trace_id`). A tool that retries with the same stale `record_version` never succeeds; it must re-read before retrying.
 
@@ -79,7 +81,7 @@ Delivery runs on platform-audit's outbox Runner (`cmd/catalog-admin-config/audit
 
 ### PlatformAuditEntriesParked (this service)
 
-**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx other than 401/403), the stored entry was invalid, or the retry budget (`AUDIT_DELIVERY_MAX_ATTEMPTS`, about 4 h of an outage) was spent. Those CAT-1/CAT-2/CAT-5/CAT-5a changes are missing from the audit trail. A 422 `UNKNOWN_ENTRY_TYPE` (skew) and 401/403 (not admitted) are **not** parked, they wait and retry.
+**Meaning.** `pending_audit_entries` holds rows parked `failed`: Audit Log's AL-5 permanently rejected them (a non-429 4xx other than 401/403), the stored entry was invalid, or the retry budget (`AUDIT_DELIVERY_MAX_ATTEMPTS`, about 4 h of an outage) was spent. Those CAT-1/CAT-2/CAT-5/CAT-5a/CAT-R1/CAT-R3 changes are missing from the audit trail. A 422 `UNKNOWN_ENTRY_TYPE` (skew) and 401/403 (not admitted) are **not** parked, they wait and retry. Role audit entry types (`config.role.created`, `config.role.updated`, `config.role.retired`) appear as `UNKNOWN_ENTRY_TYPE` on Audit Log versions older than the taxonomy that includes them — they will stay in `waiting` status until Audit Log is updated.
 
 **Triage and mitigate.** LLD §20.6, *Replaying `failed` entries*:
 1. `SELECT id, attempts, last_outcome, last_error, failed_at FROM pending_audit_entries WHERE status = 'failed';` — `last_outcome` is `rejected`, `invalid` or `retry` (budget spent).
@@ -116,9 +118,14 @@ Never `DELETE` a `failed` row unless the change is recorded in Audit Log some ot
 
 ### IAMCatalogAdminEventPublishErrors
 
-**Meaning.** `DepartmentCatalogChanged` (CAT-1/CAT-2) or `PlanCatalogChanged` (CAT-5/CAT-5a) publishes to `iam-catalog-events` have been failing for 10 minutes (`platform_messages_published_total{outcome="error"}`, counted by platform-events; `event_type` says which). The write itself committed; only the notification is lost. There is no durable retry: consumers (`iam-org-membership`, `iam-group-mapping`) pick the change up when their cache entry expires.
+**Meaning.** `DepartmentCatalogChanged` (CAT-1/CAT-2), `PlanCatalogChanged` (CAT-5/CAT-5a), or `RoleCatalogChanged` (CAT-R1/CAT-R3) publishes to `iam-catalog-events` have been failing for 10 minutes (`platform_messages_published_total{outcome="error"}`, counted by platform-events; `event_type` says which). The write itself committed; only the notification is lost. There is no durable retry: consumers (`iam-org-membership`, `iam-group-mapping`, `iam-realm-provisioner`) pick the change up when their cache entry expires.
 
-**Triage.** The service logs a WARN per failed publish (`… publish failed — consumers refresh on cache TTL instead` / `PlanCatalogChanged publish failed`) with the error; platform-events logs the SNS error too. Check, in order: SNS topic health and `CATALOG_SNS_TOPIC_ARN`; IRSA permissions (`sns:Publish`); the Glue schema registry (a codec failure is counted as an `error` outcome too, see `platform_dependency_request_seconds{dependency="codec"}`); egress on 443 (the NetworkPolicy opens it only when the topic ARN is set). Each publish is capped at 3 s, so a hung SNS call slows CAT-1/CAT-2/CAT-5 by at most that much.
+**Triage.** The service logs a WARN per failed publish:
+- `DepartmentCatalogChanged publish failed — consumers refresh on cache TTL instead`
+- `PlanCatalogChanged publish failed`
+- `RoleCatalogChanged publish failed`
+
+platform-events logs the SNS error too. Check, in order: SNS topic health and `CATALOG_SNS_TOPIC_ARN`; IRSA permissions (`sns:Publish`); the Glue schema registry (a codec failure is counted as an `error` outcome too, see `platform_dependency_request_seconds{dependency="codec"}`); egress on 443 (the NetworkPolicy opens it only when the topic ARN is set). Each publish is capped at 3 s, so a hung SNS call slows CAT-1/CAT-2/CAT-5/CAT-R1/CAT-R3 by at most that much.
 
 ## SLO burn rates
 
@@ -132,19 +139,30 @@ The SLIs come from `iam_catalog_admin_request_duration_seconds`, whose buckets s
 
 ### IAMCatalogAdminSLO2InternalLatencyFastBurn / IAMCatalogAdminSLO2InternalLatencySlowBurn
 
-**Meaning.** More than 1% of `/api/v1/internal/*` requests (CAT-I1/CAT-I2) are slower than 30 ms. Every consumer's cache population is slower at once.
+**Meaning.** More than 1% of `/api/v1/internal/*` requests (CAT-I1/CAT-I2/CAT-I3) are slower than 30 ms. Every consumer's catalog cache population is slower at once.
 
-**Triage.** Hit ratio for both `cat:departments` and `cat:plans`, then Postgres. A consumer fleet restarting with cold caches raises the request rate here sharply; compare `sum(rate(iam_catalog_admin_requests_total{route=~"/api/v1/internal/.*"}[5m]))` with its baseline.
+**Triage.** Hit ratio for `cat:departments` and `cat:plans` (roles are not cached at this service — the hit/miss counters do not apply to CAT-I3), then Postgres pool waits and slow queries. A consumer fleet restarting with cold caches raises the request rate here sharply; compare `sum(rate(iam_catalog_admin_requests_total{route=~"/api/v1/internal/.*"}[5m]))` with its baseline. For CAT-I3 (`/api/v1/internal/roles`), every request goes straight to Postgres with no cache layer — a cold consumer fleet hits the database directly.
+
+### IAMCatalogAdminSLO4TenantRoleLatencyFastBurn / IAMCatalogAdminSLO4TenantRoleLatencySlowBurn
+
+**Meaning.** More than 1% of `/api/v1/tenants/*` requests (CAT-R1/CAT-R2/CAT-R3) are slower than 100 ms. Role reads (CAT-R2) hit Postgres directly (roles are not cached at this service); role writes (CAT-R1/CAT-R3) lock the pre-image `FOR UPDATE`, write the row, enqueue an audit entry, and publish to SNS — all inside the request, bounded at 3 s for the SNS publish.
+
+**Triage.**
+1. Which route is slow: `histogram_quantile(0.99, sum by (le, route) (rate(iam_catalog_admin_request_duration_seconds_bucket{route=~"/api/v1/tenants/.*"}[5m])))`.
+2. For reads (CAT-R2 `GET /api/v1/tenants/:id/roles`): check Postgres pool waits (`platform_db_pool_acquire_duration_seconds`) and slow queries (`platform_db_slow_queries_total`). No cache layer to check.
+3. For writes (CAT-R1/CAT-R3): check lock waits (the `FOR UPDATE` pre-image read), audit enqueue latency (`platform_dependency_request_seconds{dependency="auditlog"}`), and SNS publish latency (`platform_dependency_request_seconds{dependency="sns"}`).
+
+**Mitigate.** Restore Postgres, fix the pool configuration, or restore SNS.
 
 ### IAMCatalogAdminSLO3OperatorLatencyFastBurn / IAMCatalogAdminSLO3OperatorLatencySlowBurn
 
-**Meaning.** More than 1% of `/api/v1/operator/*` requests (CAT-1/2/4/5/5a) are slower than 100 ms.
+**Meaning.** More than 1% of `/api/v1/operator/*` requests (CAT-1/2/4/5/5a) are slower than 100 ms. Role writes (CAT-R1/CAT-R3) go through `/api/v1/tenants/:id/roles` (not `/api/v1/operator/*`) and are covered by the general high-latency alert, not this SLO.
 
-**Triage.** Writes lock the pre-image `FOR UPDATE`, insert the audit row in the same transaction, and (CAT-1/CAT-2) publish to SNS inside the request. Check, in order: a retry storm (`IAMCatalogAdminOptimisticLockConflicts`), lock waits and slow queries, then SNS publish latency (`platform_dependency_request_seconds{dependency="sns"}`) and the Glue codec (`dependency="codec"`).
+**Triage.** Operator writes (departments/plans) lock the pre-image `FOR UPDATE`, insert the audit row in the same transaction, and (CAT-1/CAT-2/CAT-5) publish to SNS inside the request. Check, in order: a retry storm (`IAMCatalogAdminOptimisticLockConflicts` — departments/plans only, not roles), lock waits and slow queries, then SNS publish latency (`platform_dependency_request_seconds{dependency="sns"}`) and the Glue codec (`dependency="codec"`). Role writes (CAT-R1/CAT-R3) also lock `FOR UPDATE` and publish to SNS (bounded at 3 s); check the same signals if role-route latency is elevated.
 
 ## Schema registry (CI pipeline)
 
-These come from `schema-gov metrics`, pushed by the schema-registry workflow (Pushgateway), not from the running service. The one schema is `DepartmentCatalogChanged` in the `iam-catalog-events` registry.
+These come from `schema-gov metrics`, pushed by the schema-registry workflow (Pushgateway), not from the running service. This service registers three schemas in `iam-catalog-events`: `DepartmentCatalogChanged`, `PlanCatalogChanged`, and `RoleCatalogChanged`.
 
 ### SchemaBreakingChangeBlocked
 
@@ -160,7 +178,7 @@ These come from `schema-gov metrics`, pushed by the schema-registry workflow (Pu
 
 ### SchemaRegistrationSpike
 
-**Meaning.** One registration run processed more than 10 schemas; this service produces one. Points at a bulk import, a schema directory reset or a wrong `GLUE_REGISTRY_NAME`.
+**Meaning.** One registration run processed more than 10 schemas; this service produces three (`DepartmentCatalogChanged`, `PlanCatalogChanged`, `RoleCatalogChanged`). Points at a bulk import, a schema directory reset or a wrong `GLUE_REGISTRY_NAME`.
 
 **Mitigate.** Verify the run's target registry and inputs before the next deploy; `make schema-verify` checks this checkout's definition is registered and `AVAILABLE`.
 

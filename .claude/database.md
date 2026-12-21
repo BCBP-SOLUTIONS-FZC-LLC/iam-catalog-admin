@@ -39,13 +39,14 @@ long DDL step is not cut off), else the application DSN. `main.go`
 panics at startup if `PG_BOUNCER_MODE=true` and neither `MIGRATION_DATABASE_URL` nor
 `DATABASE_URL` is set.
 
-**Tables (3 total — the entire schema):**
+**Tables (4 total — the entire schema):**
 
 | Table | Purpose | Tenant-scoped | RLS | Deletable |
 |-------|---------|----------------|-----|-----------|
 | `departments` | Global operator-managed department catalog (LLD §5.1) | No | No | Never — hard delete is trigger-blocked (D-4/OP-3); retire via `is_active=false` |
 | `plans` | Global three-tier entitlement catalog (LLD §5.2), PK is `code` | No | No | Never — no create/delete API at all (PLAN-4); tier set is fixed to the `tenant_plan` ENUM |
-| `pending_audit_entries` | Delivery buffer for CAT-1/CAT-2/CAT-5 audit entries bound for Audit Log AL-5 (LLD §4.2, §7.6.1, CAT-D14) | No | No | Yes — `platform-audit`'s Runner deletes each row once Audit Log accepts it |
+| `roles` | Roles catalog: 6 seeded platform-default roles (tenant_id IS NULL) + tenant custom roles (tenant_id = UUID) | Application-level (tenant_id column, no RLS) | No | Never — retire via `is_active=false`; platform defaults cannot be deactivated at all |
+| `pending_audit_entries` | Delivery buffer for CAT-1/CAT-2/CAT-5/CAT-R1/CAT-R3 audit entries bound for Audit Log AL-5 (LLD §4.2, §7.6.1, CAT-D14) | No | No | Yes — `platform-audit`'s Runner deletes each row once Audit Log accepts it |
 
 There is **no `processed_events` table** (no SQS consumer to dedup for) and **no outbox table**
 (SNS publishing is fire-and-forget via AWS SDK, not via the platform-events transactional-outbox
@@ -140,6 +141,55 @@ representation is a nullable column, not a `-1` sentinel, per the source LLD's o
 `feature_set` is the **baseline** entitlement only; the effective per-tenant value
 (`FeatureSet ⊕ tenants.feature_flags` override delta) is computed exclusively in Core at I-8 read
 time (PLAN-6) — this service never reads or writes that delta.
+
+## `roles`
+
+```sql
+CREATE TABLE public.roles (
+    id              uuid        NOT NULL DEFAULT gen_random_uuid(),
+    name            text        NOT NULL,                        -- immutable after creation (DB trigger)
+    display_name    text        NOT NULL,
+    tenant_id       uuid,                                        -- NULL = platform default; non-NULL = tenant custom
+    requires_mfa    boolean     NOT NULL DEFAULT false,
+    is_active       boolean     NOT NULL DEFAULT true,
+    is_assignable   boolean     NOT NULL DEFAULT true,           -- false for the special "member" role
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+
+    CONSTRAINT roles_pkey                     PRIMARY KEY (id),
+    CONSTRAINT uq_role_name_tenant            UNIQUE (name, tenant_id),
+    CONSTRAINT roles_name_not_empty           CHECK (name <> ''),
+    CONSTRAINT roles_display_name_not_empty   CHECK (display_name <> ''),
+    CONSTRAINT roles_name_format              CHECK (name ~ '^[a-z0-9_]{1,64}$')
+);
+
+-- Platform-default role name uniqueness (UNIQUE(name,tenant_id) treats NULL!=NULL in Postgres):
+CREATE UNIQUE INDEX uq_roles_name_platform_default ON public.roles (name) WHERE tenant_id IS NULL;
+
+CREATE INDEX idx_roles_tenant_id ON public.roles (tenant_id);
+CREATE INDEX idx_roles_is_active ON public.roles (is_active);
+
+GRANT SELECT, INSERT, UPDATE ON public.roles TO catalog_admin_app;  -- No DELETE grant (retire via is_active=false)
+```
+
+**Key invariants:**
+- `name` is **immutable** after creation (`trg_role_name_immutable` trigger blocks UPDATE of `name`)
+- `tenant_id = NULL` → platform-default role, available to all tenants globally
+- `tenant_id = <uuid>` → custom role, visible only to that tenant
+- `is_assignable = false` only for the seeded `member` role (derived at read time, cannot be assigned)
+- No `record_version` — roles use last-write-wins (no optimistic locking), unlike `departments`/`plans`
+- The `touch_row()` trigger bumps `updated_at` on every change
+
+**6 seeded platform-default roles** (migration `000005_roles.up.sql`, idempotent `ON CONFLICT DO NOTHING`):
+
+| `name` | `display_name` | `requires_mfa` | `is_assignable` |
+|---|---|---|---|
+| `tenant_owner` | Tenant Owner | true | true |
+| `tenant_admin` | Tenant Admin | true | true |
+| `tender_admin` | Tender Admin | false | true |
+| `director` | Director | true | true |
+| `managing_director` | Managing Director | true | true |
+| `member` | Member | false | **false** |
 
 ## `pending_audit_entries` (migration `000001`, adopted by `platform-audit`)
 
@@ -238,7 +288,7 @@ comment states the reasoning directly: "no migrator/admin_readonly split is need
 cross-tenant data exists to read around."
 
 - `catalog_admin_app` — `LOGIN NOBYPASSRLS`. `SELECT`/`INSERT`/`UPDATE` on `departments`;
-  `SELECT`/`UPDATE` on `plans`. No `DELETE` grant on either table (defense-in-depth on top of the
+  `SELECT`/`UPDATE` on `plans`, and `SELECT`/`INSERT`/`UPDATE` on `roles` (no `DELETE` — retire via `is_active=false`). No `DELETE` grant on `departments`, `plans`, or `roles` (defense-in-depth on top of the
   trigger block). `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `pending_audit_entries` — the
   one table it may delete from, because delivered rows are removed. `SELECT` is
   broad/mesh-readable; write is gated at the **service layer** (`platform_operator` role check),
@@ -267,3 +317,5 @@ That `UPDATE` is now preceded, in the same transaction, by a `SELECT ... FOR UPD
 pre-image (`deptLockByIDFromTx`/`planLockByCodeFromTx`) — the "before" half of the audit entry's
 diff, locked so no other write can land in between. A missing row therefore `404`s at the lock
 read; the probe still resolves a version mismatch to `409`.
+
+**Roles do not use optimistic locking.** The `roles` table has no `record_version` column; `RoleRepository.Update` uses only `WHERE id = $1` (last-write-wins). Concurrent writes to the same role are serialized by the `SELECT … FOR UPDATE` pre-image lock within the transaction; the locked pre-image is used by the repo to determine the audit entry type and `wasRetired` return value, so the SNS notification type always matches the audit entry even under concurrency.

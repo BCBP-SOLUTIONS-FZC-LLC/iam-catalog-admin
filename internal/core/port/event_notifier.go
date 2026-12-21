@@ -12,6 +12,15 @@ const (
 	DepartmentReactivated DepartmentChangeType = "reactivated"
 )
 
+// RoleChangeType describes what kind of write triggered the role notification.
+type RoleChangeType string
+
+const (
+	RoleCreated RoleChangeType = "created"
+	RoleUpdated RoleChangeType = "updated"
+	RoleRetired RoleChangeType = "retired"
+)
+
 // EventNotifier is the outbound port for notifying downstream consumers that
 // the department or plan catalog has changed. Implementations publish
 // DepartmentCatalogChanged / PlanCatalogChanged events so consumers
@@ -44,4 +53,10 @@ type EventNotifier interface {
 	// Always best-effort — a notification failure must never fail the
 	// caller's response (cache TTL self-heals within 60s).
 	NotifyPlanChanged(ctx context.Context, code string, featureSet map[string]any) error
+
+	// NotifyRoleChanged fires a RoleCatalogChanged event after a successful
+	// CAT-R1 or CAT-R3 write. tenantID is nil for platform default roles.
+	// Always best-effort — a notification failure must never fail the caller's
+	// response.
+	NotifyRoleChanged(ctx context.Context, roleID, name string, tenantID *string, requiresMFA, isActive bool, changeType RoleChangeType) error
 }

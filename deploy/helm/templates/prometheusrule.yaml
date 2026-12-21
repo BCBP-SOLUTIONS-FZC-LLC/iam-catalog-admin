@@ -87,15 +87,16 @@ spec:
             description: >-
               {{ "{{ $value | humanizePercentage }}" }} of requests are returning 5xx errors.
               This exceeds the critical threshold. Escalate immediately — every
-              CAT-I1/CAT-I2 consumer (Core, Group Mapping) degrades to a stale-if-error
-              cache read while this service is down.
+              CAT-I1/CAT-I2/CAT-I3 consumer (Core, Group Mapping, Realm Provisioner)
+              degrades to a stale-if-error cache read while this service is down.
 
-        # LLD §11.5: "CAT-I1/CAT-I2 error rate > 10% over 5 minutes" (SEV-2)
-        # — distinct from the two all-route alerts above, which don't
-        # isolate the internal/bulk-read routes Core and Group Mapping
-        # depend on for cache population. Uses iam_catalog_admin_requests_total
-        # (§11.2's own route+exact-status metric), not the generic
-        # platform_http_requests_total the other alerts in this group use.
+        # LLD §11.5: "CAT-I1/CAT-I2/CAT-I3 error rate > 10% over 5 minutes" (SEV-2)
+        # — distinct from the two all-route alerts above, which don't isolate
+        # the internal/bulk-read routes Core, Group Mapping, and Realm
+        # Provisioner depend on for cache population. Covers CAT-I1 (dept),
+        # CAT-I2 (plans), and CAT-I3 (roles) via route=~"/api/v1/internal/.*".
+        # Uses iam_catalog_admin_requests_total (§11.2's own route+exact-status
+        # metric), not the generic platform_http_requests_total.
         - alert: IAMCatalogAdminInternalErrorRate
           expr: |
             sum(rate(iam_catalog_admin_requests_total{job={{ include "iam-catalog-admin.fullname" . | quote }}, route=~"/api/v1/internal/.*", status=~"5.."}[5m]))
@@ -108,12 +109,13 @@ spec:
             team: platform
           annotations:
             runbook: "docs/observability/runbooks.md#iamcatalogadmininternalerrorrate"
-            summary: iam-catalog-admin CAT-I1/CAT-I2 error rate above 10%
+            summary: iam-catalog-admin CAT-I1/CAT-I2/CAT-I3 internal error rate above 10%
             description: >-
-              {{ "{{ $value | humanizePercentage }}" }} of CAT-I1 (bulk departments)/CAT-I2
-              (bulk plans) calls are erroring over the last 5 minutes (LLD §11.5, SEV-2).
-              Every consumer's cache-population path (Core, Group Mapping) is degraded
-              simultaneously — investigate immediately, not just this service's own health.
+              {{ "{{ $value | humanizePercentage }}" }} of internal catalog reads — CAT-I1
+              (bulk departments), CAT-I2 (bulk plans), or CAT-I3 (roles) — are erroring
+              over the last 5 minutes (LLD §11.5, SEV-2). Every consumer's cache-population
+              path (Core, Group Mapping, Realm Provisioner) is degraded simultaneously —
+              investigate immediately, not just this service's own health.
 
     - name: catalog_admin_latency
       rules:

@@ -489,6 +489,10 @@ func (f *fakeEventNotifier) NotifyPlanChanged(_ context.Context, code string, _ 
 	return nil
 }
 
+func (f *fakeEventNotifier) NotifyRoleChanged(_ context.Context, _, _ string, _ *string, _, _ bool, _ port.RoleChangeType) error {
+	return nil
+}
+
 // ── CAT-5a — PatchTrialProfile service-layer validation ───────────────────
 
 func TestPlanService_PatchTrialProfile_UnknownPlan_Returns404(t *testing.T) {

@@ -3,7 +3,7 @@
 # Ported from iam-org-membership's Dockerfile — same secret-handling
 # pattern for GOPRIVATE module auth. Single binary only: this service has
 # no reconciler/batch-job binary (LLD §7 — no events, no scheduled jobs).
-FROM golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS builder
+FROM golang:1.27.5-alpine@sha256:8880bf9b77fb0f31eaf36b526f5a11eeaa808318e3d54468af6ec8771f2229fb AS builder
 
 WORKDIR /build
 

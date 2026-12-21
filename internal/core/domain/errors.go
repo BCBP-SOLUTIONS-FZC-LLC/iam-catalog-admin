@@ -23,6 +23,7 @@ var (
 	// Not-found (404 family)
 	ErrDepartmentNotFound = errors.New("department_not_found")
 	ErrPlanNotFound       = errors.New("plan_not_found")
+	ErrRoleNotFound       = errors.New("role_not_found")
 
 	// Conflict (409 family)
 	ErrConflict = errors.New("conflict")
@@ -31,6 +32,7 @@ var (
 	ErrFieldImmutable                  = errors.New("field_immutable")
 	ErrSystemNameImmutable             = errors.New("system_name_immutable")
 	ErrSystemDepartmentCannotBeRetired = errors.New("system_department_cannot_be_retired")
+	ErrPlatformRoleFieldLocked         = errors.New("platform_role_field_locked")
 
 	// Method-not-allowed (405 family)
 	ErrMethodNotAllowed = errors.New("method_not_allowed")

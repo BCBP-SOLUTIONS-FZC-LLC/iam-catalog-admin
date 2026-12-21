@@ -18,13 +18,15 @@ import (
 // human title, correct HTTP status, UPPER_SNAKE_CASE code — per RFC 9457 and
 // the IAM error registry (LLD §17).
 var (
-	ptDeptNotFound     = problem.MustType("iam-catalog", "department-not-found", "Department Not Found", 404, "DEPARTMENT_NOT_FOUND")
-	ptPlanNotFound     = problem.MustType("iam-catalog", "plan-not-found", "Plan Not Found", 404, "PLAN_NOT_FOUND")
-	ptVersionConflict  = problem.MustType("iam-catalog", "optimistic-lock-conflict", "Version Conflict", 409, "OPTIMISTIC_LOCK_CONFLICT")
-	ptFieldImmutable   = problem.MustType("iam-catalog", "field-immutable", "Field Immutable", 422, "FIELD_IMMUTABLE")
-	ptSysNameImmutable = problem.MustType("iam-catalog", "system-name-immutable", "System Name Immutable", 422, "SYSTEM_NAME_IMMUTABLE")
-	ptSysDeptRetired   = problem.MustType("iam-catalog", "system-department-retired", "System Department Cannot Be Retired", 422, "SYSTEM_DEPARTMENT_CANNOT_BE_RETIRED")
-	ptDeleteNotAllowed = problem.MustType("iam-catalog", "delete-not-allowed", "Delete Not Allowed", 405, "METHOD_NOT_ALLOWED")
+	ptDeptNotFound            = problem.MustType("iam-catalog", "department-not-found", "Department Not Found", 404, "DEPARTMENT_NOT_FOUND")
+	ptPlanNotFound            = problem.MustType("iam-catalog", "plan-not-found", "Plan Not Found", 404, "PLAN_NOT_FOUND")
+	ptRoleNotFound            = problem.MustType("iam-catalog", "role-not-found", "Role Not Found", 404, "ROLE_NOT_FOUND")
+	ptVersionConflict         = problem.MustType("iam-catalog", "optimistic-lock-conflict", "Version Conflict", 409, "OPTIMISTIC_LOCK_CONFLICT")
+	ptFieldImmutable          = problem.MustType("iam-catalog", "field-immutable", "Field Immutable", 422, "FIELD_IMMUTABLE")
+	ptSysNameImmutable        = problem.MustType("iam-catalog", "system-name-immutable", "System Name Immutable", 422, "SYSTEM_NAME_IMMUTABLE")
+	ptSysDeptRetired          = problem.MustType("iam-catalog", "system-department-retired", "System Department Cannot Be Retired", 422, "SYSTEM_DEPARTMENT_CANNOT_BE_RETIRED")
+	ptPlatformRoleFieldLocked = problem.MustType("iam-catalog", "platform-role-field-locked", "Platform Role Field Locked", 422, "PLATFORM_ROLE_FIELD_LOCKED")
+	ptDeleteNotAllowed        = problem.MustType("iam-catalog", "delete-not-allowed", "Delete Not Allowed", 405, "METHOD_NOT_ALLOWED")
 )
 
 // domainToProblem classifies any handler-layer error into an RFC 9457
@@ -67,6 +69,10 @@ func domainToProblem(err error) *problem.Error {
 			return problem.NewError(ptDeptNotFound, de.Message)
 		case errors.Is(de.Cause, domain.ErrPlanNotFound):
 			return problem.NewError(ptPlanNotFound, de.Message)
+		case errors.Is(de.Cause, domain.ErrRoleNotFound):
+			return problem.NewError(ptRoleNotFound, de.Message)
+		case errors.Is(de.Cause, domain.ErrPlatformRoleFieldLocked):
+			return problem.NewError(ptPlatformRoleFieldLocked, de.Message)
 		case errors.Is(de.Cause, domain.ErrOptimisticLockConflict):
 			v, ok := de.Details["record_version"]
 			if !ok {
@@ -107,6 +113,20 @@ func domainToProblem(err error) *problem.Error {
 	}
 
 	return problem.NewInternalError(err)
+}
+
+// wrapBindErr converts a gin/JSON binding error (from c.ShouldBindJSON) into a
+// domain validation error so domainToProblem maps it to 400. Binding errors are
+// never domain.DomainError, so without this wrapper they fall through to 500.
+// A fixed message is used (not err.Error()) to prevent raw Go internal strings
+// such as "EOF" (empty body) or long json.Unmarshal traces from leaking into
+// RFC 9457 response bodies — matching the department/plan handler pattern.
+func wrapBindErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return domain.NewError(domain.ErrValidation, "request body is missing or contains invalid JSON").
+		WithDetails(map[string]any{"field": "body"})
 }
 
 // abortWithError is the one way a handler fails a request: it renders err as

@@ -26,7 +26,7 @@ How this service implements the standard defined and enforced by [platform-ginco
 
 All four register on `gincommon.MetricsRegisterer()`, so one scrape serves every collector. Order in `main.go`: `InitTracingWithConfig` (same identity) → `ObservabilityMiddlewares` (fixes the identity) → `catmetrics.Register` → `pgmetrics.InitWithIdentity` → `events.InitMetrics` → `pgcommon.NewPool` → migrations → `audit.InitMetrics` (in `newAuditOutbox`). A metric a library cannot register is disabled and logged as a warning; an invalid identity aborts startup. `TestStandard_ProductionRegistrationOrder` (`internal/adapter/outbound/metrics/standard_test.go`) runs that order and asserts no library metric is disabled.
 
-This service has no SQS consumer, no inbox and no transactional outbox: its two events, `DepartmentCatalogChanged` (CAT-1/CAT-2) and `PlanCatalogChanged` (CAT-5), are published to SNS best-effort inside the request (capped at 3 s). platform-events still registers its consume and outbox metrics, but they never get a series here (listed at the end of the inventory's Tier 1 section).
+This service has no SQS consumer, no inbox and no transactional outbox: its three events, `DepartmentCatalogChanged` (CAT-1/CAT-2), `PlanCatalogChanged` (CAT-5/CAT-5a), and `RoleCatalogChanged` (CAT-R1/CAT-R3), are published to SNS best-effort inside the request (capped at 3 s). platform-events still registers its consume and outbox metrics, but they never get a series here (listed at the end of the inventory's Tier 1 section).
 
 ## Identity
 
@@ -45,14 +45,16 @@ Traces carry the same identity (`service.name`, `service.version`, `service.name
 |---|---|---|---|
 | 1 — platform-shared | `platform_*` | The libraries only. This service builds none | see [inventory](metric-registry.md) |
 | 2 — IAM domain-shared | `iam_*` | — | 0 |
-| 3 — service-specific | `iam_catalog_admin_*` | `gincommon.NewCounterVec` / `NewGaugeVec` / `NewGauge` / `NewHistogramVec` (`metrics.go`, `build`), which validate the `iam_catalog_admin_` prefix, suffixes and prohibited labels and inject the identity | 9 |
+| 3 — service-specific | `iam_catalog_admin_*` | `gincommon.NewCounterVec` / `NewGaugeVec` / `NewGauge` / `NewHistogramVec` (`metrics.go`, `build`), which validate the `iam_catalog_admin_` prefix, suffixes and prohibited labels and inject the identity | 6 |
 
 As in iam-org-membership, the collectors are nil until `Register`, which does nothing until `ObservabilityMiddlewares` has fixed the identity (gincommon's constructors need it to derive the allowed prefix). Call sites record through nil-safe helpers (`IncCacheHit`, `IncWrite`, `ObserveRequest`, `ObserveDependencyCall`, ...), so a code path or test binary that never initialises gincommon records nothing instead of panicking. Every test binary that reads metric values initialises gincommon with the production identity (`service="iam-catalog-admin"`) in `TestMain` first.
 
 Label **values** stay inside the registry vocabulary:
 
 - `route` is the Gin route template (`c.FullPath()`), never a raw path with an ID in it.
-- `key` ∈ `cat:departments`, `cat:plans`; `table` ∈ `departments`, `plans`; `op` ∈ `insert`, `update`.
+- `key` ∈ `cat:departments`, `cat:plans` (roles are uncached — no `cat:roles` key).
+- `table` ∈ `departments`, `plans`, `roles`, `plan_trial_profiles`; `op` ∈ `insert`, `update`.
+- `dependency`, `operation`, `outcome` follow the platform registry vocabulary (Tier 1 `platform_dependency_request_seconds`).
 
 No metric carries a high-cardinality label (`tenant_id`, `user_id`, `event_id`, ...). Known label values are pre-initialised in `Register`, so dashboards show 0 rather than no data before the first event.
 
@@ -94,8 +96,9 @@ Recording rules and burn-rate alerts in `deploy/monitoring/slo-rules.yml` (LLD �
 | SLO | SLI (recording rule) | Target | Alerts |
 |---|---|---|---|
 | SLO-1 public department reads (CAT-6/CAT-7) | `catalog_admin:slo1_public_read_latency_sli:ratio_rate_{5m,1h}`: share of `/api/v1/departments*` requests at or under `le="0.04"` in `iam_catalog_admin_request_duration_seconds` (the cache-miss bound; the 15 ms cache-hit bound is not tracked separately) | 99% | `IAMCatalogAdminSLO1PublicReadLatencyFastBurn` (14.4×, critical), `…SlowBurn` (6×, warning) |
-| SLO-2 internal bulk reads (CAT-I1/CAT-I2) | `catalog_admin:slo2_internal_latency_sli:ratio_rate_{5m,1h}`: share of `/api/v1/internal/*` at or under `le="0.03"` | 99% | `IAMCatalogAdminSLO2InternalLatencyFastBurn` (critical), `…SlowBurn` (warning) |
+| SLO-2 internal bulk reads (CAT-I1/CAT-I2/CAT-I3) | `catalog_admin:slo2_internal_latency_sli:ratio_rate_{5m,1h}`: share of `/api/v1/internal/*` at or under `le="0.03"` | 99% | `IAMCatalogAdminSLO2InternalLatencyFastBurn` (critical), `…SlowBurn` (warning) |
 | SLO-3 operator routes (CAT-1/2/4/5) | `catalog_admin:slo3_operator_latency_sli:ratio_rate_{5m,1h}`: share of `/api/v1/operator/*` at or under `le="0.1"` | 99% | `IAMCatalogAdminSLO3OperatorLatencyFastBurn`, `…SlowBurn` (both warning) |
+| SLO-4 tenant role routes (CAT-R1/R2/R3) | `catalog_admin:slo4_tenant_role_latency_sli:ratio_rate_{5m,1h}`: share of `/api/v1/tenants/*` at or under `le="0.1"` (100 ms — the write bound; reads are uncached so the write bound applies to the whole route class) | 99% | `IAMCatalogAdminSLO4TenantRoleLatencyFastBurn` (warning), `…SlowBurn` (warning) |
 | Availability | `platform_http_requests_total` 5xx ratio | 99.9% monthly | `IAMCatalogAdminHighErrorRate` / `CriticalErrorRate`, `IAMCatalogAdminInternalErrorRate` |
 
 ## HPA and release gate

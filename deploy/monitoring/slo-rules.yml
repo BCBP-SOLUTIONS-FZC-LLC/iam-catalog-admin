@@ -29,6 +29,15 @@
 #         and plan reads/writes alike — complete within 100 ms, matching
 #         §11.1's own single row for this whole route group.
 #
+#  SLO-4  Tenant role endpoint latency (CAT-R1, CAT-R2, CAT-R3)
+#         Target: 99% of /api/v1/tenants/* requests (role create, list, patch)
+#         complete within 100 ms. The route class mixes reads (CAT-R2, list)
+#         and writes (CAT-R1 create, CAT-R3 patch); the write-path bound
+#         (100 ms) is used for the entire group since the metric carries no
+#         HTTP method label and role reads are uncached (direct Postgres reads,
+#         unlike department/plan reads which are cache-fronted). CAT-R4
+#         (DELETE, always 405) completes instantly and helps the SLI.
+#
 # Recording rules pre-compute the SLI numerator/denominator so alert rules
 # can key off a scalar. Alerts follow the multi-window multi-burn-rate
 # pattern: a slow burn signals an ongoing degradation (ticket-worthy), a
@@ -121,6 +130,34 @@ groups:
           clamp_min(sum(rate(iam_catalog_admin_request_duration_seconds_count{
             job="iam-catalog-admin",
             route=~"/api/v1/operator/.*"
+          }[1h])), 0.001)
+
+      # SLO-4: tenant role routes (CAT-R1/CAT-R2/CAT-R3), 100ms threshold.
+      # /api/v1/tenants/:id/roles and /api/v1/tenants/:id/roles/:role_id
+      - record: catalog_admin:slo4_tenant_role_latency_sli:ratio_rate_5m
+        expr: |
+          sum(rate(iam_catalog_admin_request_duration_seconds_bucket{
+            job="iam-catalog-admin",
+            route=~"/api/v1/tenants/.*",
+            le="0.1"
+          }[5m]))
+          /
+          clamp_min(sum(rate(iam_catalog_admin_request_duration_seconds_count{
+            job="iam-catalog-admin",
+            route=~"/api/v1/tenants/.*"
+          }[5m])), 0.001)
+
+      - record: catalog_admin:slo4_tenant_role_latency_sli:ratio_rate_1h
+        expr: |
+          sum(rate(iam_catalog_admin_request_duration_seconds_bucket{
+            job="iam-catalog-admin",
+            route=~"/api/v1/tenants/.*",
+            le="0.1"
+          }[1h]))
+          /
+          clamp_min(sum(rate(iam_catalog_admin_request_duration_seconds_count{
+            job="iam-catalog-admin",
+            route=~"/api/v1/tenants/.*"
           }[1h])), 0.001)
 
   # ── SLO burn-rate alerts (multi-window) ─────────────────────────────────
@@ -223,3 +260,39 @@ groups:
         annotations:
           runbook: "docs/observability/runbooks.md#iamcatalogadminslo3operatorlatencyfastburn--iamcatalogadminslo3operatorlatencyslowburn"
           summary: "SLO-3 slow-burn: operator route latency below target for 15m+"
+
+      # SLO-4: fast burn (warning only — tenant role writes are infrequent;
+      # a fast burn is diagnostic of a Postgres or audit-enqueue issue, not
+      # a request-volume spike).
+      - alert: IAMCatalogAdminSLO4TenantRoleLatencyFastBurn
+        expr: |
+          (1 - catalog_admin:slo4_tenant_role_latency_sli:ratio_rate_5m) > (14.4 * (1 - 0.99))
+          and
+          (1 - catalog_admin:slo4_tenant_role_latency_sli:ratio_rate_1h) > (14.4 * (1 - 0.99))
+        for: 2m
+        labels:
+          severity: warning
+          slo: SLO-4
+          team: platform
+        annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo4tenantrolelatencyfastburn--iamcatalogadminslo4tenantrolelatencyslowburn"
+          summary: "SLO-4 fast-burn: CAT-R1/R2/R3 tenant role latency degraded"
+          description: >-
+            {{ $value | humanizePercentage }} of /api/v1/tenants/* requests
+            (role create, list, patch) are missing the 100ms target over the
+            last 5m+1h windows. Role reads hit Postgres directly (uncached);
+            role writes lock the pre-image FOR UPDATE and enqueue an audit
+            entry in the same transaction. Check Postgres pool waits
+            and slow queries first, then SNS publish latency for CAT-R1/R3.
+
+      # SLO-4: slow burn.
+      - alert: IAMCatalogAdminSLO4TenantRoleLatencySlowBurn
+        expr: (1 - catalog_admin:slo4_tenant_role_latency_sli:ratio_rate_1h) > (6 * (1 - 0.99))
+        for: 15m
+        labels:
+          severity: warning
+          slo: SLO-4
+          team: platform
+        annotations:
+          runbook: "docs/observability/runbooks.md#iamcatalogadminslo4tenantrolelatencyfastburn--iamcatalogadminslo4tenantrolelatencyslowburn"
+          summary: "SLO-4 slow-burn: tenant role route latency below target for 15m+"

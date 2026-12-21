@@ -156,3 +156,124 @@ func TestCommercialSystemActorID_LiteralUUID(t *testing.T) {
 	assert.NotEqual(t, uuid.Nil, parsed, "must not be uuid.Nil (the iam-system sentinel)")
 	assert.NotEqual(t, SystemActorID, CommercialSystemActorID, "must not collide with SystemActorID")
 }
+
+// ── Role audit functions (ADR-0009) ──────────────────────────────────────────
+
+func testRole(tenantID *uuid.UUID) *Role {
+	id := uuid.New()
+	return &Role{
+		ID:           id,
+		Name:         "director",
+		DisplayName:  "Director",
+		TenantID:     tenantID,
+		RequiresMFA:  true,
+		IsActive:     true,
+		IsAssignable: true,
+		CreatedAt:    auditT0,
+		UpdatedAt:    auditT0,
+	}
+}
+
+func TestRoleCreatedAudit_PlatformDefault(t *testing.T) {
+	r := testRole(nil) // nil = platform default
+	e := RoleCreatedAudit(r, auditReq)
+	require.NotNil(t, e)
+	assert.Equal(t, AuditEntryRoleCreated, e.EntryType)
+	assert.Equal(t, AuditSourceRoleCreated, e.SourceEventType)
+	assert.Equal(t, AuditActionCreate, e.Action)
+	assert.Equal(t, AuditSourceService, e.SourceService)
+	assert.Equal(t, AuditActor{Type: AuditActorUser, ID: operator.String()}, e.Actor)
+	assert.Equal(t, &AuditTarget{Type: "role", ID: r.ID.String()}, e.Target)
+	assert.Equal(t, auditT0, e.OccurredAt)
+	assert.Equal(t, "203.0.113.7", e.IPAddress)
+	assert.Contains(t, string(e.Metadata), `"name":"director"`)
+	assert.Contains(t, string(e.Metadata), `"tenant_id":""`)
+	assert.Contains(t, string(e.Metadata), `"requires_mfa":true`)
+	assert.Contains(t, string(e.Metadata), `"is_assignable":true`)
+}
+
+func TestRoleCreatedAudit_TenantCustom(t *testing.T) {
+	tenantID := uuid.New()
+	r := testRole(&tenantID)
+	e := RoleCreatedAudit(r, auditReq)
+	require.NotNil(t, e)
+	assert.Contains(t, string(e.Metadata), tenantID.String())
+}
+
+func TestRoleCreatedAudit_SystemActor_WhenNoOperator(t *testing.T) {
+	r := testRole(nil)
+	e := RoleCreatedAudit(r, AuditRequest{}) // zero ActorID → iam-system
+	assert.Equal(t, AuditActor{Type: AuditActorIAMSystem, ID: SystemActorID}, e.Actor)
+}
+
+func TestRoleUpdatedAudit_DisplayNameChange(t *testing.T) {
+	before := testRole(nil)
+	after := *before
+	after.DisplayName = "Lead Director"
+	after.UpdatedAt = auditT1
+
+	e := RoleUpdatedAudit(before, &after, auditReq)
+	require.NotNil(t, e)
+	assert.Equal(t, AuditEntryRoleUpdated, e.EntryType)
+	assert.Equal(t, AuditActionUpdate, e.Action)
+	assert.Equal(t, auditT1, e.OccurredAt)
+	assert.Contains(t, string(e.Metadata), `"display_name"`)
+	assert.Contains(t, string(e.Metadata), `"Director"`)
+	assert.Contains(t, string(e.Metadata), `"Lead Director"`)
+}
+
+func TestRoleUpdatedAudit_RequiresMFAChange(t *testing.T) {
+	tenantID := uuid.New()
+	before := testRole(&tenantID)
+	before.RequiresMFA = false
+	after := *before
+	after.RequiresMFA = true
+	after.UpdatedAt = auditT1
+
+	e := RoleUpdatedAudit(before, &after, auditReq)
+	require.NotNil(t, e)
+	assert.Contains(t, string(e.Metadata), `"requires_mfa"`)
+}
+
+func TestRoleUpdatedAudit_ReactivationAudited(t *testing.T) {
+	// is_active false→true (reactivation) must produce an audit entry.
+	// Previously RoleUpdatedAudit only diffed display_name and requires_mfa,
+	// leaving reactivation silently unaudited. This test ensures full parity
+	// with DepartmentUpdatedAudit's is_active tracking.
+	tenantID := uuid.New()
+	before := testRole(&tenantID)
+	before.IsActive = false
+	after := *before
+	after.IsActive = true
+	after.UpdatedAt = auditT1
+
+	e := RoleUpdatedAudit(before, &after, auditReq)
+	require.NotNil(t, e, "reactivation must generate an audit entry")
+	assert.Equal(t, AuditEntryRoleUpdated, e.EntryType)
+	assert.Contains(t, string(e.Metadata), `"is_active"`)
+	assert.Contains(t, string(e.Metadata), `"from":false`)
+	assert.Contains(t, string(e.Metadata), `"to":true`)
+}
+
+func TestRoleUpdatedAudit_NoChangeReturnsNil(t *testing.T) {
+	r := testRole(nil)
+	// Same display_name, requires_mfa, and is_active — nothing changed.
+	assert.Nil(t, RoleUpdatedAudit(r, r, auditReq))
+}
+
+func TestRoleRetiredAudit(t *testing.T) {
+	tenantID := uuid.New()
+	r := testRole(&tenantID)
+	r.IsActive = false
+	r.UpdatedAt = auditT1
+
+	e := RoleRetiredAudit(r, auditReq)
+	require.NotNil(t, e)
+	assert.Equal(t, AuditEntryRoleRetired, e.EntryType)
+	assert.Equal(t, AuditSourceRoleRetired, e.SourceEventType)
+	assert.Equal(t, AuditActionUpdate, e.Action)
+	assert.Equal(t, auditT1, e.OccurredAt)
+	assert.Equal(t, &AuditTarget{Type: "role", ID: r.ID.String()}, e.Target)
+	assert.Contains(t, string(e.Metadata), `"name":"director"`)
+	assert.Contains(t, string(e.Metadata), `"is_active":false`)
+}

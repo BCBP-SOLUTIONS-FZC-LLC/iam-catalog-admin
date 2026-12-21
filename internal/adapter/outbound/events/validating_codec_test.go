@@ -96,7 +96,7 @@ func TestNewValidatingCodec_BadSchemas(t *testing.T) {
 
 func TestProducedSchemaNames(t *testing.T) {
 	assert.ElementsMatch(t,
-		[]string{EventDepartmentCatalogChanged, EventPlanCatalogChanged},
+		[]string{EventDepartmentCatalogChanged, EventPlanCatalogChanged, EventRoleCatalogChanged},
 		ProducedSchemaNames(),
 	)
 }

@@ -2,15 +2,21 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-catalog-admin`.
 
-`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.60, `docs/lld/iam-lld-catalog-admin-config-service.md`). It owns the platform's two **global, non-tenant-scoped** reference catalogs — the department catalog (`departments`) and the plan entitlement catalog (`plans`) — extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1, the lowest-risk cut of that decomposition (neither table ever carried a `tenant_id`, neither was RLS-protected, neither participated in Core's I-8 hot-path join). It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, `platform-audit`'s outbox Runner that delivers CAT-1/CAT-2/CAT-5 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14, LLD §7.6.1), is a goroutine inside that same process.
+`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.60) and ADR-0009 (Company Defined Roles, 2026-12-21). It owns the platform's **three** reference catalogs:
 
-**Does not own:** the audit trail itself (the Audit Log Service is the system of record; this service only buffers entries in `pending_audit_entries` until delivered); the per-tenant feature-flag override delta (`tenants.feature_flags` — stays on Core's own `tenants` row; this service supplies only the baseline `plans.feature_set`, and Core merges the two at I-8 read time); pricing/billing (Billing Service); usage metering against the entitlement ceilings this service defines (Usage & Metering Service); I-8 hot-path entitlement resolution (AuthZ Enrichment, via Core — this service has no relationship with AuthZ Enrichment at all, direct or indirect); tenant-facing department/plan *management* (`GET /api/v1/tenants/:id/departments` stays in Core); credentials, MFA, JWT issuance (Keycloak, via Realm Provisioner).
+- **`departments`** — global, non-tenant-scoped operator-managed list; extracted from Org & Membership per ADR-0007 Wave 1.
+- **`plans`** — global, non-tenant-scoped three-tier entitlement catalog; extracted per ADR-0007 Wave 1.
+- **`roles`** — tenant-scoped role catalog (ADR-0009). Platform-default roles have `tenant_id IS NULL`; tenant custom roles have `tenant_id = <uuid>`. Application-level scoping only — no RLS/GUC on this table.
+
+It ships as **one binary, one process**: `cmd/catalog-admin-config` serves the entire HTTP surface — public, operator, tenant (CAT-R*), and mesh-internal — with no separate worker process, no CronJob, no second binary. Its one background task, `platform-audit`'s outbox Runner that delivers CAT-1/CAT-2/CAT-5/CAT-R1/CAT-R3 audit entries to the Audit Log Service's AL-5 ingest (CAT-D14), is a goroutine inside that same process.
+
+**Does not own:** the audit trail itself (the Audit Log Service is the system of record; this service only buffers entries in `pending_audit_entries` until delivered); the per-tenant feature-flag override delta (`tenants.feature_flags` — stays on Core's own `tenants` row; this service supplies only the baseline `plans.feature_set`, and Core merges the two at I-8 read time); role assignments (Org & Membership owns them); pricing/billing (Billing Service); usage metering against the entitlement ceilings this service defines (Usage & Metering Service); I-8 hot-path entitlement resolution (AuthZ Enrichment, via Core — this service has no relationship with AuthZ Enrichment at all, direct or indirect); tenant-facing department/plan *management* (`GET /api/v1/tenants/:id/departments` stays in Core); credentials, MFA, JWT issuance (Keycloak, via Realm Provisioner).
 
 ---
 
 ## Layer model
 
-Clean/hexagonal architecture, same convention as `iam-org-membership`, scaled down to two aggregates and no tenant context. Inner layers have **zero knowledge** of outer layers; dependencies always point inward.
+Clean/hexagonal architecture, same convention as `iam-org-membership`, scaled down to three aggregates (departments, plans, roles). `roles` is the only aggregate with a `tenant_id` column, used for application-level scoping — not for a GUC or RLS policy. Inner layers have **zero knowledge** of outer layers; dependencies always point inward.
 
 > Source: [`docs/architecture/mermaid/layer-model.mmd`](docs/architecture/mermaid/layer-model.mmd)
 
@@ -21,13 +27,13 @@ graph TD
         auditwire["audit_delivery.go\nnewAuditOutbox · platform-audit Enqueuer + Runner\nlegacy audit metrics (Observer)"]
     end
     subgraph core["Core — internal/core/"]
-        service["service/\nDepartmentService · PlanService\nbusiness rules + cat:* cache read-through"]
-        port["port/\nDepartmentRepository · PlanRepository · Cache · EventNotifier\nWithAuditRequest"]
-        domain["domain/\nDepartment · Plan · BrandingLevel · TenantPlan\nAuditEntry · AuditKey · DomainError catalogue"]
+        service["service/\nDepartmentService · PlanService · RoleService\nbusiness rules + cat:* cache read-through (roles: uncached)"]
+        port["port/\nDepartmentRepository · PlanRepository · RoleRepository · Cache · EventNotifier\nWithAuditRequest"]
+        domain["domain/\nDepartment · Plan · Role · RolePatch · BrandingLevel · TenantPlan\nAuditEntry · AuditKey · DomainError catalogue"]
     end
     subgraph adapter["Adapters — internal/adapter/"]
-        http["inbound/http/\nGin handlers · DTOs · middleware\nerror-model translation"]
-        pg["outbound/postgres/\nrepositories · in-transaction audit enqueue (audit_outbox.go)\nmigrations · MigrateSchema"]
+        http["inbound/http/\nGin handlers (dept/plan/role) · DTOs · middleware\nRequireOperatorRole · RequireTenantAdminOrOwnerRole · RequireInternalRole\nerror-model translation · wrapBindErr"]
+        pg["outbound/postgres/\nrepositories (dept/plan/role) · in-transaction audit enqueue (audit_outbox.go)\nmigrations (000001–000005) · MigrateSchema"]
         valkey["outbound/valkey/\nCache implementation"]
         events["outbound/events/\nSNSEventNotifier · NoopEventNotifier\nGlueCodec · ValidatingCodec"]
         metrics["outbound/metrics/\niam_catalog_admin_* Prometheus metrics"]
@@ -497,51 +503,51 @@ schema encodes neither.
 
 ## Event and outbox flow
 
-This service publishes two event types to SNS topic `iam-catalog-events`: `DepartmentCatalogChanged` (after every CAT-1/CAT-2 write) and `PlanCatalogChanged` (after every CAT-5 write). The publish is best-effort, fire-and-forget. It consumes zero events.
+This service publishes **three event types** to SNS topic `iam-catalog-events`:
+- `DepartmentCatalogChanged` — after every CAT-1/CAT-2 write
+- `PlanCatalogChanged` — after every CAT-5/CAT-5a write
+- `RoleCatalogChanged` — after every CAT-R1/CAT-R3 write (ADR-0009)
+
+The publish is best-effort, fire-and-forget. It consumes zero events.
 
 **Design: best-effort, fire-and-forget (no transactional outbox)**
 
-The notification is published via `platform-events.Publisher` (backed by `events.NewSNSPublisher`)
-after the DB write commits, inside `DepartmentService.notify()` →
-`SNSEventNotifier.NotifyDepartmentChanged()`. The publish runs on a context detached from the
-request's cancellation and capped at 3 s, so a client disconnect cannot drop it and a hung SNS call
-cannot hold the response. A publish error is logged (by the service and by the publisher) and never
-causes the originating CAT-1/CAT-2 response to fail. This is an **advisory cache-invalidation
-hint**, not a durable lifecycle event:
+Each notification is published via `platform-events.Publisher` (backed by `events.NewSNSPublisher`)
+after the DB write commits, inside the respective service's `notify()` method. `SNSEventNotifier`
+holds three separate publishers — one per `EventType` MessageAttribute — so SQS filter policies can
+route each event type to its own queue(s). The publish runs on a context detached from the request's
+cancellation and capped at 3 s. A publish error is logged and never causes the originating response
+to fail. This is an **advisory cache-invalidation hint**, not a durable lifecycle event:
 
 - **No at-least-once guarantee** — if the service crashes between the DB commit and the SNS publish
-  the event is lost. This is acceptable: the cache TTL (`cat:departments` 60s, `gm:departments`
-  up to 600s) self-heals consumers within ~11 minutes.
-- **No transactional outbox** — unlike sibling services that use `platform-events`' outbox pattern,
-  this service uses `platform-events.Publisher` for SNS publishing only, not the outbox.
-- **Glue-framed, like every IAM event.** The envelope's `data` is
-  `[0x03][0x00][16-byte schema version UUID]` + JSON and `dataschema` carries the version. The
-  publisher codec is `ValidatingCodec(GlueCodec)`: the payload is validated against the embedded
-  schema, and the version is resolved once at startup by definition (`GetSchemaByDefinition`, must
-  be `AVAILABLE`). Consumers use a decode-only Glue codec, the same one as for every other IAM
-  topic. A payload that fails validation is never published; the error is logged and discarded
-  like any other publish failure.
+  the event is lost. Acceptable: cache TTLs self-heal consumers within 60 s–11 minutes.
+- **No transactional outbox** — `platform-events.Publisher` is used for SNS publishing only.
+- **Glue-framed, like every IAM event.** The publisher codec is `ValidatingCodec(GlueCodec)`:
+  payload validated against the embedded schema, version resolved once at startup by definition
+  (`GetSchemaByDefinition`, must be `AVAILABLE`).
 - **Conditional activation** — `SNSEventNotifier` is wired only when `CATALOG_SNS_TOPIC_ARN` is set.
-  When unset, `NoopEventNotifier` is used — no SNS dependency exists at runtime. With the topic set,
-  `GLUE_REGISTRY_NAME` (`iam-catalog-events`) is required outside dev; an unregistered schema
-  definition fails startup.
+  With the topic set, `GLUE_REGISTRY_NAME` is required outside dev.
 
-**SNS/SQS topology:**
+**SNS/SQS topology (all three event types, one topic):**
 
 ```
-iam-catalog-admin (CAT-1/CAT-2 writes)
-      │  sns:Publish (best-effort, fire-and-forget)
+iam-catalog-admin
+      │  sns:Publish (EventType filter routes per queue)
       ▼
 iam-catalog-events (SNS topic)
       │
-      ├── catalog-orgm-q (SQS)      → iam-org-membership CatalogConsumer
-      │                                  clears om:departments immediately
+      │  EventType = DepartmentCatalogChanged
+      ├── catalog-orgm-q (SQS)            → iam-org-membership clears om:departments
+      ├── catalog-groupmap-q (SQS)        → iam-group-mapping  clears gm:departments
       │
-      └── catalog-groupmap-q (SQS)  → iam-group-mapping CatalogConsumer
-                                         clears gm:departments immediately
+      │  EventType = PlanCatalogChanged
+      ├── catalog-orgm-plans-q (SQS)      → iam-org-membership clears om:plans
+      │
+      │  EventType = RoleCatalogChanged
+      ├── catalog-orgm-q (SQS)            → iam-org-membership clears om:roles
+      ├── catalog-groupmap-roles-q (SQS)  → iam-group-mapping  clears gm:roles
+      └── catalog-realm-q (SQS)           → iam-realm-provisioner updates Keycloak requires-mfa
 ```
-
-Both queues carry filter policy `{ "EventType": ["DepartmentCatalogChanged"] }`.
 
 See `api/asyncapi.yaml` for the full event contract and `internal/adapter/outbound/events/
 sns_notifier.go` for the implementation.

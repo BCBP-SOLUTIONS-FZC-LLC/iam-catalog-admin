@@ -85,7 +85,7 @@ func TestSNSEventNotifier_NotifyDepartmentChanged_PublisherError(t *testing.T) {
 func TestSNSEventNotifier_NotifyPlanChanged_Publish(t *testing.T) {
 	deptPub := &platmock.Publisher{}
 	planPub := &platmock.Publisher{}
-	n := newSNSEventNotifierWithPublishers(deptPub, planPub)
+	n := newSNSEventNotifierWithPublishers(deptPub, planPub, &platmock.Publisher{})
 
 	featureSet := map[string]any{"analytics": true, "rate_limit": float64(100)}
 	err := n.NotifyPlanChanged(context.Background(), "starter", featureSet)
@@ -117,7 +117,7 @@ func TestSNSEventNotifier_NotifyPlanChanged_AllTiers(t *testing.T) {
 	for _, tier := range []string{"starter", "pro", "enterprise"} {
 		t.Run(tier, func(t *testing.T) {
 			planPub := &platmock.Publisher{}
-			n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, planPub)
+			n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, planPub, &platmock.Publisher{})
 
 			require.NoError(t, n.NotifyPlanChanged(context.Background(), tier, nil))
 
@@ -135,7 +135,7 @@ func TestSNSEventNotifier_NotifyPlanChanged_AllTiers(t *testing.T) {
 func TestSNSEventNotifier_NotifyPlanChanged_PublisherError(t *testing.T) {
 	planPub := &platmock.Publisher{}
 	planPub.SetError(errors.New("SNS unavailable"))
-	n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, planPub)
+	n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, planPub, &platmock.Publisher{})
 
 	err := n.NotifyPlanChanged(context.Background(), "pro", nil)
 
@@ -147,7 +147,7 @@ func TestSNSEventNotifier_NotifyPlanChanged_PublisherError(t *testing.T) {
 func TestSNSEventNotifier_DeptPublishDoesNotAffectPlanPublisher(t *testing.T) {
 	deptPub := &platmock.Publisher{}
 	planPub := &platmock.Publisher{}
-	n := newSNSEventNotifierWithPublishers(deptPub, planPub)
+	n := newSNSEventNotifierWithPublishers(deptPub, planPub, &platmock.Publisher{})
 
 	require.NoError(t, n.NotifyDepartmentChanged(context.Background(), "id", "ENG", port.DepartmentCreated))
 
@@ -162,4 +162,98 @@ func TestSNSEventNotifier_ImplementsInterface(t *testing.T) {
 func TestNewSNSEventNotifier_RequiresCodec(t *testing.T) {
 	_, err := NewSNSEventNotifier("arn:aws:sns:ap-south-1:000000000000:iam-catalog-events", nil, nil)
 	require.ErrorContains(t, err, "codec is required")
+}
+
+// ── NotifyRoleChanged ─────────────────────────────────────────────────────────
+
+func TestSNSEventNotifier_NotifyRoleChanged_Publish(t *testing.T) {
+	rolePub := &platmock.Publisher{}
+	n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, &platmock.Publisher{}, rolePub)
+
+	tenantID := "22222222-2222-2222-2222-222222222222"
+	err := n.NotifyRoleChanged(context.Background(),
+		"role-uuid-123", "director", &tenantID, true, true, port.RoleCreated)
+
+	require.NoError(t, err)
+	published := rolePub.Published()
+	require.Len(t, published, 1)
+	env := published[0]
+
+	assert.Equal(t, EventRoleCatalogChanged, env.Type)
+	assert.Equal(t, "iam-catalog-admin", env.Source)
+	assert.Equal(t, "1.0", env.SchemaVersion)
+	assert.Equal(t, "roles", env.Subject)
+	assert.NotEmpty(t, env.ID)
+	assert.False(t, env.Timestamp.IsZero())
+
+	var data roleCatalogChangedData
+	require.NoError(t, json.Unmarshal(env.Payload, &data))
+	assert.Equal(t, "role-uuid-123", data.RoleID)
+	assert.Equal(t, &tenantID, data.TenantID)
+	assert.Equal(t, "director", data.Name)
+	assert.True(t, data.RequiresMFA)
+	assert.True(t, data.IsActive)
+	assert.Equal(t, "created", data.ChangeType)
+}
+
+func TestSNSEventNotifier_NotifyRoleChanged_AllChangeTypes(t *testing.T) {
+	cases := []struct {
+		changeType     port.RoleChangeType
+		wantChangeType string
+	}{
+		{port.RoleCreated, "created"},
+		{port.RoleUpdated, "updated"},
+		{port.RoleRetired, "retired"},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.changeType), func(t *testing.T) {
+			rolePub := &platmock.Publisher{}
+			n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, &platmock.Publisher{}, rolePub)
+
+			require.NoError(t, n.NotifyRoleChanged(context.Background(), "id", "name", nil, false, true, tc.changeType))
+
+			published := rolePub.Published()
+			require.Len(t, published, 1)
+			var data roleCatalogChangedData
+			require.NoError(t, json.Unmarshal(published[0].Payload, &data))
+			assert.Equal(t, tc.wantChangeType, data.ChangeType)
+		})
+	}
+}
+
+func TestSNSEventNotifier_NotifyRoleChanged_NilTenantID_OmittedFromPayload(t *testing.T) {
+	rolePub := &platmock.Publisher{}
+	n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, &platmock.Publisher{}, rolePub)
+
+	// nil tenantID = platform-default role; must not appear in JSON payload.
+	require.NoError(t, n.NotifyRoleChanged(context.Background(), "id", "tenant_owner", nil, true, true, port.RoleCreated))
+
+	var data roleCatalogChangedData
+	require.NoError(t, json.Unmarshal(rolePub.Published()[0].Payload, &data))
+	assert.Nil(t, data.TenantID, "platform-default role must have nil tenant_id in payload")
+}
+
+func TestSNSEventNotifier_NotifyRoleChanged_PublisherError(t *testing.T) {
+	rolePub := &platmock.Publisher{}
+	rolePub.SetError(errors.New("SNS unavailable"))
+	n := newSNSEventNotifierWithPublishers(&platmock.Publisher{}, &platmock.Publisher{}, rolePub)
+
+	err := n.NotifyRoleChanged(context.Background(), "id", "name", nil, false, true, port.RoleCreated)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "publish RoleCatalogChanged")
+	assert.Contains(t, err.Error(), "SNS unavailable")
+}
+
+func TestSNSEventNotifier_RolePublishDoesNotAffectDeptOrPlanPublisher(t *testing.T) {
+	deptPub := &platmock.Publisher{}
+	planPub := &platmock.Publisher{}
+	rolePub := &platmock.Publisher{}
+	n := newSNSEventNotifierWithPublishers(deptPub, planPub, rolePub)
+
+	require.NoError(t, n.NotifyRoleChanged(context.Background(), "id", "director", nil, true, true, port.RoleUpdated))
+
+	assert.Empty(t, deptPub.Published(), "dept publisher must not be called by NotifyRoleChanged")
+	assert.Empty(t, planPub.Published(), "plan publisher must not be called by NotifyRoleChanged")
+	assert.Len(t, rolePub.Published(), 1)
 }

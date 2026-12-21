@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RoleCatalogChanged",
+  "description": "Published after every successful CAT-R1 or CAT-R3 role write.",
+  "type": "object",
+  "required": ["role_id", "name", "requires_mfa", "is_active", "change_type"],
+  "properties": {
+    "role_id":      { "type": "string", "format": "uuid" },
+    "tenant_id":    { "type": ["string", "null"], "format": "uuid" },
+    "name":         { "type": "string" },
+    "requires_mfa": { "type": "boolean" },
+    "is_active":    { "type": "boolean" },
+    "change_type":  { "type": "string", "enum": ["created", "updated", "retired"] }
+  },
+  "additionalProperties": true
+}
