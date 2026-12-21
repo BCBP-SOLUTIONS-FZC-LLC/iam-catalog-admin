@@ -230,21 +230,27 @@ networkPolicy:
     podSelector:
       app.kubernetes.io/name: prometheus
   # Pods allowed to call the API port from inside the cluster: the
-  # CAT-I1/CAT-I2 consumers. Each entry is a podSelector (matchLabels) and an
-  # optional namespaceSelector (omitted = this release's namespace). The
+  # CAT-I1/CAT-I2/CAT-I3 consumers. Each entry is a podSelector (matchLabels)
+  # and an optional namespaceSelector (omitted = this release's namespace). The
   # labels are each chart's app.kubernetes.io/name (its chart name unless
   # nameOverride is set). Add a caller here before it can reach the service.
   internalCallers:
     - podSelector:
-        app.kubernetes.io/name: iam-org-membership   # om:departments / om:plans
+        app.kubernetes.io/name: iam-org-membership   # om:departments / om:plans / om:roles (CAT-I3)
     - podSelector:
-        app.kubernetes.io/name: group-mapping        # gm:departments
+        app.kubernetes.io/name: group-mapping        # gm:departments / gm:roles (CAT-I3)
+    - podSelector:
+        app.kubernetes.io/name: iam-realm-provisioner # requires-mfa realm role updates via CAT-I3
     - podSelector:
         app.kubernetes.io/name: iam-audit-log        # plans.audit_query_window_days
     - podSelector:
         app.kubernetes.io/name: iam-delegation       # CAT-7 scope=department check (DLG-CAT-GAP-001)
     - podSelector:
         app.kubernetes.io/name: tender-service       # CAT-I1 (GET /api/v1/internal/departments)
+      namespaceSelector:
+        kubernetes.io/metadata.name: tender-app
+    - podSelector:
+        app.kubernetes.io/name: company-records      # CAT-I1 (GET /api/v1/internal/departments)
       namespaceSelector:
         kubernetes.io/metadata.name: tender-app
   additionalIngressRules: []
