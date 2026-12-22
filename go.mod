@@ -3,8 +3,8 @@ module github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin
 go 1.27.5
 
 require (
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.2
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.5.0
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.3
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.6.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.12.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.2.1
 	github.com/alicebob/miniredis/v2 v2.41.0
@@ -32,7 +32,7 @@ require (
 require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4 // indirect
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.2 // indirect
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.3 // indirect
 	github.com/KyleBanks/depth v1.2.1 // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.16 // indirect
@@ -148,12 +148,12 @@ require (
 	go.uber.org/zap v1.28.0 // indirect
 	golang.org/x/arch v0.33.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
-	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	golang.org/x/tools v0.53.0 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
 	google.golang.org/grpc v1.85.0 // indirect
