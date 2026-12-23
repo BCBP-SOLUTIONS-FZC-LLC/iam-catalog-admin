@@ -274,6 +274,11 @@ docker-up:
 docker-down:
 	docker compose down
 
+.PHONY: seed
+seed: ## Seed manual-testing data (departments + custom roles for 4 test tenants).
+      ## Service must be running: make run  OR  docker compose up catalog-admin
+	bash scripts/seed-master.sh
+
 # -----------------------------
 # GIT HOOKS
 # -----------------------------
