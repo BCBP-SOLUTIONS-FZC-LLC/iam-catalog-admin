@@ -5,7 +5,7 @@
 -- Platform default roles cannot be deactivated or have requires_mfa changed
 -- (enforced at the service layer, not here).
 
-CREATE TABLE public.roles (
+CREATE TABLE IF NOT EXISTS public.roles (
     id              uuid        NOT NULL DEFAULT gen_random_uuid(),
     name            text        NOT NULL,
     display_name    text        NOT NULL,
@@ -25,16 +25,26 @@ CREATE TABLE public.roles (
 
 -- Ensures platform-default role names (tenant_id IS NULL) are globally unique,
 -- because UNIQUE(name, tenant_id) treats NULL != NULL in Postgres.
-CREATE UNIQUE INDEX uq_roles_name_platform_default
+CREATE UNIQUE INDEX IF NOT EXISTS uq_roles_name_platform_default
     ON public.roles (name) WHERE tenant_id IS NULL;
 
-CREATE INDEX idx_roles_tenant_id ON public.roles (tenant_id);
-CREATE INDEX idx_roles_is_active ON public.roles (is_active);
+CREATE INDEX IF NOT EXISTS idx_roles_tenant_id ON public.roles (tenant_id);
+CREATE INDEX IF NOT EXISTS idx_roles_is_active ON public.roles (is_active);
 
+-- Roles have no record_version (last-write-wins, ADR-0009); use a dedicated
+-- trigger function that only advances updated_at, not touch_row().
+CREATE OR REPLACE FUNCTION public.touch_role_updated_at() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.updated_at := NOW();
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_touch_roles ON public.roles;
 CREATE TRIGGER trg_touch_roles
     BEFORE UPDATE ON public.roles
     FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*)
-    EXECUTE FUNCTION public.touch_row();
+    EXECUTE FUNCTION public.touch_role_updated_at();
 
 CREATE OR REPLACE FUNCTION public.prevent_role_name_change() RETURNS trigger
     LANGUAGE plpgsql AS $$
@@ -45,6 +55,7 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+DROP TRIGGER IF EXISTS trg_role_name_immutable ON public.roles;
 CREATE TRIGGER trg_role_name_immutable
     BEFORE UPDATE OF name ON public.roles
     FOR EACH ROW EXECUTE FUNCTION public.prevent_role_name_change();
