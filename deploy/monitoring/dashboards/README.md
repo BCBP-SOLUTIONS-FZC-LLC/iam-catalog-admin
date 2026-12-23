@@ -4,10 +4,12 @@ LLD §11.4 names three dashboards for this service. Only one of them is this
 repository's to build:
 
 - **`catalog-admin-requests-writes.json`** — shipped here. Request
-  rate/latency for CAT-1 through CAT-I2 by route, `cat:departments`/
-  `cat:plans` cache hit ratio, and optimistic-lock-conflict rate. Every
-  panel queries a metric this service emits on its own `/metrics` port
-  (`iam_catalog_admin_*`, LLD §11.2) — no cross-service dependency.
+  rate/latency for CAT-1 through CAT-I3 and CAT-R1/R2/R3 by route,
+  `cat:departments`/`cat:plans` cache hit ratio (roles are uncached —
+  no `cat:roles` panel), and optimistic-lock-conflict rate (departments/
+  plans only; roles use last-write-wins). Every panel queries a metric
+  this service emits on its own `/metrics` port (`iam_catalog_admin_*`,
+  LLD §11.2) — no cross-service dependency.
 - **Consumer Health** — not shipped here. §11.4 itself says this panel is
   "sourced from Core's and Group Mapping's own metrics, not this
   service's" (`om:departments`/`om:plans`/`gm:departments` cache-miss rate

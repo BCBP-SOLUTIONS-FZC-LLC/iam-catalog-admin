@@ -17,6 +17,14 @@ mesh-only by *auth*, not by URL namespace; the original v1.0/v1.1 LLD spec of a 
   admits only `networkPolicy.internalCallers` (plus `commercialCallers` for the plan routes).
   `iam-org-membership`'s already-built `CatalogAdminClient` calls these paths verbatim — changing
   the route now would be a breaking cross-repo contract change.
+- **Tenant routes** (`/api/v1/tenants/:id/roles`) — `tenant_admin` or `tenant_owner` role required,
+  AND the JWT's `x-tenant-id` must match the path `:id` parameter (enforced at the route-group
+  middleware AND re-checked inside every handler — the AUTH-6 defense-in-depth pattern).
+  `iam-system` and `commercial-system` service identities are explicitly rejected (403) even if
+  they carry a tenant role — mirroring the operator route guard — so no role write can be audited
+  without a human actor. The routes serve the ADR-0009 role catalog: CAT-R1 (create custom role),
+  CAT-R2 (list platform defaults + tenant's custom roles), CAT-R3 (update/retire role), CAT-R4
+  (always-405; retire via is_active=false).
 
 **Identity model:**
 - Trusts `x-user-id`, `x-tenant-id`, `x-tenant-roles` headers (injected by the gateway after JWT
@@ -47,7 +55,7 @@ overridden to return the standard JSON error envelope (`405 method_not_allowed`)
 header preserved. This is the same wire shape CAT-3 (below) uses, just with a wider trigger
 surface — any route hit with a disallowed verb, not only `DELETE /operator/departments/:id`.
 
-**Key endpoints (10 active API + 4 infra):**
+**Key endpoints (16 active API + 4 infra):**
 
 | ID | Method | Path | Auth | Notes |
 |---|---|---|---|---|
@@ -62,6 +70,11 @@ surface — any route hit with a disallowed verb, not only `DELETE /operator/dep
 | CAT-I1 | `GET` | `/internal/departments` | mesh-only (`iam-system`) | Bulk read for Core's `om:departments` / Group Mapping's `gm:departments` cache population. |
 | CAT-I2 | `GET` | `/internal/plans` | mesh-only (`iam-system` + `commercial-system`, CD-19) | Bulk read for Core's `om:plans` cache population, and Audit Log's source for `audit_query_window_days` (CAT-D15). Entitlements uses this to prime its plan cache. |
 | CAT-I2a | `GET` | `/internal/plans/:code` | mesh-only (`iam-system` + `commercial-system`, CD-19) | Single-plan read; called by Entitlements' `CatalogService.RefreshPlan` on individual cache-miss. Same `PlanResponse` shape as one item in the CAT-I2 bulk list. `404` for unrecognised `code`. |
+| CAT-R1 | `POST` | `/tenants/:id/roles` | `tenant_admin` or `tenant_owner` (JWT tenant matches path) | Create a custom role for the tenant. `name` must match `^[a-z0-9_]{1,64}$`; `"member"` and any platform-default name return `400`/`409`. |
+| CAT-R2 | `GET` | `/tenants/:id/roles` | `tenant_admin` or `tenant_owner` (JWT tenant matches path) | List platform defaults + this tenant's custom roles. `is_assignable=false` on `member`. |
+| CAT-R3 | `PATCH` | `/tenants/:id/roles/:role_id` | `tenant_admin` or `tenant_owner` (JWT tenant matches path) | Update `display_name`, `requires_mfa`, or `is_active`. Platform defaults: only `display_name` changeable; `requires_mfa`/`is_active` are locked (`422 platform_role_field_locked`). Custom roles: all three. No `record_version` — roles use last-write-wins. |
+| CAT-R4 | `DELETE` | `/tenants/:id/roles/:role_id` | `tenant_admin` or `tenant_owner` | **Always `405`** — retire via CAT-R3 `is_active=false` instead. |
+| CAT-I3 | `GET` | `/internal/roles` and `/internal/roles/:role_id` | mesh-only (`iam-system`) | Bulk or single role read. `?tenant_id=<uuid>` returns platform defaults + that tenant's custom roles; omit for platform defaults only. Consumed by iam-org-membership (`om:roles`), iam-group-mapping (`gm:roles`), iam-realm-provisioner. `commercial-system` is NOT admitted (unlike CAT-I2). |
 | — | `GET` | `/asyncapi` | none (infra) | BCBP-themed interactive HTML event catalog viewer (`asyncapi_handler.go`). Not gated by `DOCS_ENABLED`. |
 | — | `GET` | `/asyncapi.yaml` | none (infra) | Raw embedded AsyncAPI 3.0 YAML contract. Not gated by `DOCS_ENABLED`. |
 | — | `GET` | `/healthz` | none (infra) | Liveness probe — always `200 {"status":"ok"}`. |
@@ -118,7 +131,12 @@ carry **extra top-level fields**, merged flat by `errorResponseWithDetails`
 `domain.DomainError.WithDetails(map[string]any{...})` call — e.g. `optimistic_lock_conflict` adds
 `record_version`, `field_immutable`/`system_name_immutable` add `field`,
 `invalid_feature_value` adds `key`. See [development-guide.md](development-guide.md#appendix--error-codes)
-for the full table.
+for the full table. ADR-0009 role errors:
+
+| Code | HTTP | Constant | Description |
+|---|---|---|---|
+| `role-not-found` | 404 | `ROLE_NOT_FOUND` | The role UUID is unknown or belongs to a different tenant (tenant isolation hides other tenants' custom roles as 404) |
+| `platform-role-field-locked` | 422 | `PLATFORM_ROLE_FIELD_LOCKED` | Attempted to change `requires_mfa` or `is_active` on a platform-default role |
 
 `error` and `code` always carry the same value, **including when a handler overrides `code` with a
 more specific sub-code** (`invalid_uuid` over `validation_error`, `duplicate_code` over
@@ -131,6 +149,8 @@ optimistic_lock_conflict` with the row's actual current value in the `record_ver
 client can retry without a second round-trip. `record_version` is a monotonic counter bumped by
 the `touch_row()` DB trigger, not a timestamp.
 
+**Roles use last-write-wins** — the `roles` table has no `record_version` column (roles do not support optimistic locking). CAT-R3 `PATCH` succeeds against the current row state; callers should not expect a version field in the response or send one in the request. The `FOR UPDATE` lock inside `RoleRepository.Update` serializes concurrent writes to the same role within a single node's transaction; the `wasRetired` bool returned by the repo (computed from the locked pre-image) ensures the SNS event type always matches the audit entry even under concurrent updates.
+
 # Caching
 
 **Cache:** Valkey (Redis-compatible) via `go-redis/v9`. **Advisory-only** (LLD §8, CAT-FAIL-1):
@@ -141,6 +161,7 @@ every miss, timeout, or outage falls through to Postgres, which is the sole sour
 |-----|-------|-----|-----------------|
 | `cat:departments` | Full department catalog (JSON array, unfiltered — `active_only` applied in-memory after the read) | 60 s (`CATALOG_TTL_SECONDS`, default 60) | Any successful CAT-1 or CAT-2 write |
 | `cat:plans` | Full plan catalog (JSON array) | 60 s | Any successful CAT-5 write |
+| — | Roles are **not cached** at this service — `RoleService` is the source of truth (downstream services cache CAT-I3 results in `om:roles`/`gm:roles` with their own 600 s TTL). `RoleCatalogChanged` events (not cache keys) are the cache-invalidation signal. |
 
 Both keys cache the **whole catalog** as a single JSON blob shared by the public list, the
 operator list, and the internal bulk read — there is no per-`active_only` or per-row cache
@@ -178,6 +199,8 @@ implemented in this repository; documented here only for the full propagation pi
 | `om:plans` | Core | 600 s | CAT-I2 |
 | `gm:departments` | Group Mapping Service | 600 s | CAT-I1 |
 | `om:departments:stale` / `om:plans:stale` / `gm:departments:stale` | same as above | 24 h | Refreshed opportunistically on every successful CAT-I1/CAT-I2 call; served **only** when the primary key has expired **and** the live call to this service fails |
+| `om:roles` | Core | 600 s | CAT-I3 |
+| `gm:roles` | Group Mapping | 600 s | CAT-I3 |
 
 **Cross-service propagation — Gap-12 fix and om:plans gap applied, infra pending:**
 When `CATALOG_SNS_TOPIC_ARN` is set and the SNS/SQS infra is provisioned:
@@ -243,6 +266,20 @@ failures are logged (via `s.logger`) but never fail the HTTP response.
 { "code": "starter" | "pro" | "enterprise", "change_type": "updated" }
 ```
 
+### `RoleCatalogChanged`
+
+- **`RoleCatalogChanged`** (`EventRoleCatalogChanged`, `internal/adapter/outbound/events/sns_notifier.go` → `NotifyRoleChanged`): published after every successful CAT-R1 or CAT-R3 write. Three SQS queues subscribe:
+  - `catalog-orgm-q` → iam-org-membership clears `om:roles`
+  - `catalog-groupmap-roles-q` → iam-group-mapping clears `gm:roles`
+  - `catalog-realm-q` → iam-realm-provisioner updates Keycloak `requires-mfa` realm role (when `requires_mfa` changes on a platform-default role)
+
+  Payload (`schemas/role_catalog_changed.json`, `additionalProperties: true`):
+  ```json
+  { "role_id": "uuid", "tenant_id": "uuid or null", "name": "director",
+    "requires_mfa": true, "is_active": true, "change_type": "created|updated|retired" }
+  ```
+  `tenant_id` is null for platform-default roles; consumers should propagate null-tenant-id events to all tenants' caches.
+
 ### Shared envelope and codec
 
 Both events use the same CloudEvents 1.0 envelope shape:
@@ -290,10 +327,14 @@ These are **not** SNS events — `DepartmentCatalogChanged` above is a cache hin
 | CAT-2 rename/retire | `config.department.updated` | `DepartmentUpdated` | `{type: "department", id}` |
 | CAT-5 plan patch | `config.plan.updated` | `PlanUpdated` | `{type: "plan", id: <code>}` |
 | CAT-5a trial-profile patch | `config.plan.trial_profile.updated` | `TrialProfileUpdated` | `{type: "plan_trial_profile", id: <code>:<profile>}` |
+| CAT-R1 create | `config.role.created` | `RoleCreated` | `{type: "role", id}` |
+| CAT-R3 update (non-retire) | `config.role.updated` | `RoleUpdated` | `{type: "role", id}` |
+| CAT-R3 retire (`is_active=false`) | `config.role.retired` | `RoleRetired` | `{type: "role", id}` |
 
 `config.plan.trial_profile.updated` is in Audit Log's taxonomy since iam-audit-log v0.2.0
 (platform-audit v0.1.2 pins it), so it is no longer declared pending; `RequireKnownTypes` and
-`make audit-typecheck` check it like the other three.
+`make audit-typecheck` check it like the other three. `config.role.created`, `config.role.updated`,
+and `config.role.retired` are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).
 
 - **Enqueue:** the repository write transaction also inserts a `pending_audit_entries` row through
   `platform-audit`'s `auditoutbox.Enqueuer` (`enqueueAudit`, `postgres/audit_outbox.go`;

@@ -8,8 +8,8 @@
 #   4 SQS queues — catalog-orgm-q + DLQ, catalog-groupmap-q + DLQ
 #   2 SNS→SQS subscriptions — each filtered to EventType=DepartmentCatalogChanged
 #   1 Glue registry — iam-catalog-events
-#   2 Glue schemas  — DepartmentCatalogChanged and PlanCatalogChanged, registered from the same
-#                     JSON Schema file events.GlueCodec ships
+#   3 Glue schemas  — DepartmentCatalogChanged, PlanCatalogChanged, and RoleCatalogChanged,
+#                     registered from the JSON Schema files events.GlueCodec ships
 #                     (internal/adapter/outbound/events/schemas/, mounted
 #                     read-only at /etc/floci/init/schemas), so the app runs
 #                     locally with the real Glue wire format when
@@ -137,14 +137,22 @@ aws glue create-schema \
   --compatibility BACKWARD \
   --schema-definition "file://${SCHEMAS_DIR}/department_catalog_changed.json" >/dev/null
 # PlanCatalogChanged (CAT-5): without it an app started with
-# GLUE_REGISTRY_NAME set fails GlueCodec's startup lookup. Registered last —
-# the compose healthcheck waits for it.
+# GLUE_REGISTRY_NAME set fails GlueCodec's startup lookup.
 aws glue create-schema \
   --registry-id "RegistryName=iam-catalog-events" \
   --schema-name PlanCatalogChanged \
   --data-format JSON \
   --compatibility BACKWARD \
   --schema-definition "file://${SCHEMAS_DIR}/plan_catalog_changed.json" >/dev/null
+# RoleCatalogChanged (CAT-R1/R3, ADR-0009): without it an app started with
+# GLUE_REGISTRY_NAME set fails GlueCodec's startup lookup. Registered last —
+# the compose healthcheck waits for it.
+aws glue create-schema \
+  --registry-id "RegistryName=iam-catalog-events" \
+  --schema-name RoleCatalogChanged \
+  --data-format JSON \
+  --compatibility BACKWARD \
+  --schema-definition "file://${SCHEMAS_DIR}/role_catalog_changed.json" >/dev/null
 
 # ────────────────────────────────────────────────────────────────────────
 # Summary
@@ -159,4 +167,4 @@ echo "Floci init complete."
 echo "  SNS topics:        ${topic_count} (expected 1)"
 echo "  SQS queues+DLQs:   ${queue_count} (expected 4 = 2 pairs)"
 echo "  SNS subscriptions: ${sub_count} (expected 2)"
-echo "  Glue schemas:      ${schema_count} (expected 2)"
+echo "  Glue schemas:      ${schema_count} (expected 3)"

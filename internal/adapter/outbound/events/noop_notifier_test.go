@@ -24,3 +24,11 @@ func TestNoopEventNotifier_PlanNeverErrors(t *testing.T) {
 		assert.NoError(t, n.NotifyPlanChanged(context.Background(), tier, nil))
 	}
 }
+
+// The dev/pre-infra default never fails the CAT-R1/R3 write it follows.
+func TestNoopEventNotifier_RoleNeverErrors(t *testing.T) {
+	var n port.EventNotifier = NewNoopEventNotifier()
+	for _, ct := range []port.RoleChangeType{port.RoleCreated, port.RoleUpdated, port.RoleRetired} {
+		assert.NoError(t, n.NotifyRoleChanged(context.Background(), "id", "role_name", nil, false, true, ct))
+	}
+}

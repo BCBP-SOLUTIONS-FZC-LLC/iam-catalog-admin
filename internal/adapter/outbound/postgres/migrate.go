@@ -29,8 +29,9 @@ func MigrateSchema(ctx context.Context, dsn string, logger domain.Logger) error 
 	return nil
 }
 
-// RunMigrations applies this service's domain migrations (departments,
-// plans, triggers, roles/grants). Uses the direct (non-PgBouncer) DSN
+// RunMigrations applies this service's domain migrations in version order
+// (departments, plans, roles catalog, DB triggers and grants) via
+// platform-pgcommon's migrate.Runner. Uses the direct (non-PgBouncer) DSN
 // because pg_advisory_lock is session-scoped. logger is optional — pass nil
 // to run silently (as tests do); the composition root passes
 // NewDomainLogger(log) so each applied migration step is logged through the

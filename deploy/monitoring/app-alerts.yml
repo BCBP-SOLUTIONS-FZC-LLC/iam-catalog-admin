@@ -77,11 +77,11 @@ groups:
             Escalate immediately — every CAT-I1/CAT-I2 consumer (Core, Group Mapping)
             degrades to a stale-if-error cache read while this service is down.
 
-      # LLD §11.5: "CAT-I1/CAT-I2 error rate > 10% over 5 minutes" (SEV-2) —
+      # LLD §11.5: "CAT-I1/CAT-I2/CAT-I3 error rate > 10% over 5 minutes" (SEV-2) —
       # distinct from the two all-route alerts above, which don't isolate
-      # the internal/bulk-read routes Core and Group Mapping depend on for
-      # cache population. Uses iam_catalog_admin_requests_total (§11.2's own
-      # route+exact-status metric), not the generic platform_http_requests_total.
+      # the internal/bulk-read routes Core, Group Mapping, and Realm Provisioner
+      # depend on for cache population. Uses iam_catalog_admin_requests_total
+      # (§11.2's own route+exact-status metric), not the generic platform_http_requests_total.
       - alert: IAMCatalogAdminInternalErrorRate
         expr: |
           sum(rate(iam_catalog_admin_requests_total{job="iam-catalog-admin", route=~"/api/v1/internal/.*", status=~"5.."}[5m]))
@@ -94,12 +94,13 @@ groups:
           team: platform
         annotations:
           runbook: "docs/observability/runbooks.md#iamcatalogadmininternalerrorrate"
-          summary: iam-catalog-admin CAT-I1/CAT-I2 error rate above 10%
+          summary: iam-catalog-admin CAT-I1/CAT-I2/CAT-I3 internal error rate above 10%
           description: >-
-            {{ $value | humanizePercentage }} of CAT-I1 (bulk departments)/CAT-I2
-            (bulk plans) calls are erroring over the last 5 minutes (LLD §11.5, SEV-2).
-            Every consumer's cache-population path (Core, Group Mapping) is degraded
-            simultaneously — investigate immediately, not just this service's own health.
+            {{ $value | humanizePercentage }} of internal catalog reads — CAT-I1
+            (bulk departments), CAT-I2 (bulk plans), or CAT-I3 (roles by ID or
+            by tenant) — are erroring over the last 5 minutes (LLD §11.5, SEV-2).
+            Every consumer's cache-population path (Core, Group Mapping, Realm
+            Provisioner) is degraded simultaneously — investigate immediately.
 
   - name: catalog_admin_latency
     rules:
@@ -165,17 +166,18 @@ groups:
 
   - name: catalog_admin_event_publish
     rules:
-      # Alerts when SNS publish errors for DepartmentCatalogChanged or
-      # PlanCatalogChanged are sustained. A missed notification is self-healing
-      # via the cat:* TTL (60 s), but a sustained error rate means downstream
-      # consumers (iam-org-membership, iam-group-mapping) may be serving stale
-      # department or plan data for longer than the acceptable window.
-      # Unlike audit delivery (platform-audit), event publish has no durable retry — a failed
-      # publish is simply lost and the cache self-heals on TTL expiry.
+      # Alerts when SNS publish errors for any of the three catalog change events
+      # (DepartmentCatalogChanged, PlanCatalogChanged, RoleCatalogChanged) are
+      # sustained. A missed notification is self-healing via the cache TTL, but
+      # a sustained error rate means downstream consumers may be serving stale
+      # catalog data for longer than the acceptable window.
+      # Unlike audit delivery (platform-audit), event publish has no durable retry — a
+      # failed publish is simply lost and the cache self-heals on TTL expiry.
       #
       # platform-events' SNS publisher counts every attempt on
       # platform_messages_published_total{topic, event_type, outcome} (the
-      # service keeps no copy of it).
+      # service keeps no copy of it). The event_type label discriminates
+      # DepartmentCatalogChanged, PlanCatalogChanged, and RoleCatalogChanged.
       - alert: IAMCatalogAdminEventPublishErrors
         expr: |
           sum by (domain, service, environment, event_type) (rate(platform_messages_published_total{job="iam-catalog-admin", outcome="error"}[5m])) > 0
@@ -185,12 +187,11 @@ groups:
           team: platform
         annotations:
           runbook: "docs/observability/runbooks.md#iamcatalogadmineventpublisherrors"
-          summary: iam-catalog-admin SNS event publish failures sustained for 10 minutes
+          summary: "iam-catalog-admin SNS {{ $labels.event_type }} publish failures sustained for 10 minutes"
           description: >-
-            DepartmentCatalogChanged or PlanCatalogChanged publish calls are failing
-            (rate > 0 for 10 min). Check SNS topic health, IRSA permissions, and
-            CATALOG_SNS_TOPIC_ARN configuration. Cache consumers self-heal on TTL
-            expiry (max 60 s cat:* + 600 s consumer TTL) but operator and plan
-            changes will not be immediately reflected in iam-org-membership or
-            iam-group-mapping until the SNS publisher recovers.
-            Label event_type discriminates DepartmentCatalogChanged vs PlanCatalogChanged.
+            {{ $labels.event_type }} publish calls are failing (rate > 0 for 10 min).
+            Check SNS topic health, IRSA permissions, CATALOG_SNS_TOPIC_ARN, and the
+            Glue schema registry. Cache consumers self-heal on TTL expiry: for department/
+            plan changes (60 s cat:* + 600 s consumer TTL); for role changes (600 s
+            consumer TTL — roles are not cached at this service). The event_type label
+            identifies which of the three catalog events is failing.

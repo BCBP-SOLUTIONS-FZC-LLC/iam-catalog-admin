@@ -31,6 +31,10 @@ func (c *planChangedCapture) NotifyPlanChanged(_ context.Context, code string, f
 	return nil
 }
 
+func (c *planChangedCapture) NotifyRoleChanged(_ context.Context, _, _ string, _ *string, _, _ bool, _ port.RoleChangeType) error {
+	return nil
+}
+
 func newPlanSvc() *service.PlanService {
 	return service.NewPlanService(newFakePlanRepo(), newFakeCache())
 }

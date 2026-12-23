@@ -114,6 +114,56 @@ func TestParseUUIDParam(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestRequireInternalRole_NoContext_Returns403(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/internal/departments", nil)
+	w := runMiddleware(RequireInternalRole(), req)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.Contains(t, w.Body.String(), "INSUFFICIENT_ROLE")
+}
+
+func TestRequireInternalRole_CommercialSystemOnNonPlanRoute_Returns403(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/internal/departments", nil)
+	req = req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{
+		UserID:   uuid.MustParse(domain.CommercialSystemActorID),
+		TenantID: uuid.New(),
+		Roles:    []string{"commercial-system"},
+	}))
+	req.RequestURI = "/api/v1/internal/departments"
+	w := runMiddleware(RequireInternalRole(), req)
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.Contains(t, w.Body.String(), "INSUFFICIENT_ROLE")
+}
+
+func TestRequireInternalCaller_NoContext_ReturnsMissingIdentity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+
+	err := requireInternalCaller(c)
+	require.Error(t, err)
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrMissingIdentity.Error(), de.Code)
+}
+
+func TestWrapBindErr_NilReturnsNil(t *testing.T) {
+	assert.Nil(t, wrapBindErr(nil))
+}
+
+func TestRequireTenantAdminOrOwner_NoContext_ReturnsMissingIdentity(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+
+	err := requireTenantAdminOrOwner(c, uuid.New())
+	require.Error(t, err)
+	var de *domain.DomainError
+	require.ErrorAs(t, err, &de)
+	assert.Equal(t, domain.ErrMissingIdentity.Error(), de.Code)
+}
+
 func TestRequireOperator_NoIdentityContext(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
@@ -138,4 +188,39 @@ func TestRequireSystem_NoIdentityContext(t *testing.T) {
 	var de *domain.DomainError
 	require.ErrorAs(t, err, &de)
 	assert.Equal(t, domain.ErrMissingIdentity.Error(), de.Code)
+}
+
+// TestRequireTenantAdminOrOwner_RejectsServiceIdentity mirrors the operator
+// route test: service identities (iam-system → uuid.Nil, commercial-system →
+// its fixed UUID) must be refused even when they carry tenant_admin/tenant_owner
+// roles, so no role write can be made without an attributable human actor.
+func TestRequireTenantAdminOrOwner_RejectsServiceIdentity(t *testing.T) {
+	tenantID := uuid.New()
+	for name, id := range map[string]uuid.UUID{
+		"iam-system":        uuid.Nil,
+		"commercial-system": uuid.MustParse(domain.CommercialSystemActorID),
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			sys := req.WithContext(requestctx.WithContext(req.Context(), &requestctx.RequestContext{
+				UserID:   id,
+				TenantID: tenantID,
+				Roles:    []string{"tenant_admin", name},
+			}))
+
+			// Group-level gate.
+			w := runMiddleware(RequireTenantAdminOrOwnerRole(), sys)
+			assert.Equal(t, http.StatusForbidden, w.Code)
+			assert.Contains(t, w.Body.String(), "service identities are for internal reads only")
+			assert.Contains(t, w.Body.String(), "INSUFFICIENT_ROLE")
+
+			// In-handler defense-in-depth re-check.
+			gin.SetMode(gin.TestMode)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = sys
+			err := requireTenantAdminOrOwner(c, tenantID)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, domain.ErrInsufficientRole)
+		})
+	}
 }

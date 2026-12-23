@@ -40,10 +40,19 @@ jobs:
     with:
       ref: ${{ github.event.inputs.tag || github.ref }}
 
+  # OWASP Dependency-Check on go.mod — same gate as ci.yml, also required on
+  # release to ensure no newly disclosed CVSS >= 7 CVEs ship in a tagged release.
+  validate-dependencies:
+    name: Validate / Dependencies
+    uses: ./.github/workflows/validate-dependencies.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+    secrets: inherit
+
   build:
     name: Build
     runs-on: ubuntu-latest
-    needs: [validate-test, validate-quality]
+    needs: [validate-test, validate-quality, validate-dependencies]
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1

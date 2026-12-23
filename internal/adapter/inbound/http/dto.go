@@ -2,6 +2,55 @@ package http
 
 import "github.com/google/uuid"
 
+// ── Roles (CAT-R1, CAT-R2, CAT-R3, CAT-R4, CAT-I3) ──────────────────────────
+
+// RoleCreateRequest is CAT-R1's request body.
+type RoleCreateRequest struct {
+	Name        string `json:"name" binding:"required"`
+	DisplayName string `json:"display_name" binding:"required"`
+	RequiresMFA bool   `json:"requires_mfa"`
+}
+
+// RolePatchRequest is CAT-R3's request body. All fields optional.
+type RolePatchRequest struct {
+	DisplayName *string `json:"display_name,omitempty"`
+	RequiresMFA *bool   `json:"requires_mfa,omitempty"`
+	IsActive    *bool   `json:"is_active,omitempty"`
+}
+
+// RoleResponse is the wire shape for CAT-R2 (tenant-facing).
+type RoleResponse struct {
+	ID                uuid.UUID  `json:"id"`
+	Name              string     `json:"name"`
+	DisplayName       string     `json:"display_name"`
+	TenantID          *uuid.UUID `json:"tenant_id"`
+	RequiresMFA       bool       `json:"requires_mfa"`
+	IsActive          bool       `json:"is_active"`
+	IsAssignable      bool       `json:"is_assignable"`
+	IsPlatformDefault bool       `json:"is_platform_default"`
+}
+
+// RoleListResponse wraps CAT-R2's list payload.
+type RoleListResponse struct {
+	Roles []RoleResponse `json:"roles"`
+}
+
+// InternalRoleResponse is the wire shape for CAT-I3 (mesh-only).
+type InternalRoleResponse struct {
+	ID           uuid.UUID  `json:"id"`
+	Name         string     `json:"name"`
+	DisplayName  string     `json:"display_name"`
+	TenantID     *uuid.UUID `json:"tenant_id"`
+	RequiresMFA  bool       `json:"requires_mfa"`
+	IsActive     bool       `json:"is_active"`
+	IsAssignable bool       `json:"is_assignable"`
+}
+
+// InternalRolesResponse is CAT-I3's bulk-read response shape.
+type InternalRolesResponse struct {
+	Roles []InternalRoleResponse `json:"roles"`
+}
+
 // ── Departments (CAT-1, CAT-2, CAT-6, CAT-7) ─────────────────────────────
 
 // DepartmentCreateRequest is CAT-1's request body.

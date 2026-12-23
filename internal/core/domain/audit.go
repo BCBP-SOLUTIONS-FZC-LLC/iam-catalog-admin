@@ -276,6 +276,67 @@ func TrialProfileUpdatedAudit(before, after *TrialProfile, req AuditRequest) *Au
 		})
 }
 
+// Role audit constants (CAT-R1/CAT-R3, ADR-0009 hand-off).
+const (
+	AuditEntryRoleCreated = "config.role.created"
+	AuditEntryRoleUpdated = "config.role.updated"
+	AuditEntryRoleRetired = "config.role.retired"
+
+	AuditSourceRoleCreated = "RoleCreated"
+	AuditSourceRoleUpdated = "RoleUpdated"
+	AuditSourceRoleRetired = "RoleRetired"
+)
+
+// RoleCreatedAudit is CAT-R1's audit entry.
+func RoleCreatedAudit(after *Role, req AuditRequest) *AuditEntry {
+	tenantIDStr := ""
+	if after.TenantID != nil {
+		tenantIDStr = after.TenantID.String()
+	}
+	return newAuditEntry(AuditEntryRoleCreated, AuditSourceRoleCreated, AuditActionCreate,
+		AuditTarget{Type: "role", ID: after.ID.String()}, after.CreatedAt, req,
+		map[string]any{
+			"name":          after.Name,
+			"display_name":  after.DisplayName,
+			"tenant_id":     tenantIDStr,
+			"requires_mfa":  after.RequiresMFA,
+			"is_active":     after.IsActive,
+			"is_assignable": after.IsAssignable,
+		})
+}
+
+// RoleUpdatedAudit is CAT-R3's entry for non-retire updates (including
+// reactivation: is_active false→true). Returns nil when nothing changed.
+// Mirrors DepartmentUpdatedAudit's full-field diff so every mutable field
+// transition — including reactivation — appears in the audit trail.
+func RoleUpdatedAudit(before, after *Role, req AuditRequest) *AuditEntry {
+	changes := map[string]any{}
+	if before.DisplayName != after.DisplayName {
+		changes["display_name"] = change{before.DisplayName, after.DisplayName}
+	}
+	if before.RequiresMFA != after.RequiresMFA {
+		changes["requires_mfa"] = change{before.RequiresMFA, after.RequiresMFA}
+	}
+	// is_active false→true (reactivation) must be audited. is_active true→false
+	// is handled by RoleRetiredAudit; both directions are now fully covered.
+	if before.IsActive != after.IsActive {
+		changes["is_active"] = change{before.IsActive, after.IsActive}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	return newAuditEntry(AuditEntryRoleUpdated, AuditSourceRoleUpdated, AuditActionUpdate,
+		AuditTarget{Type: "role", ID: after.ID.String()}, after.UpdatedAt, req,
+		map[string]any{"name": after.Name, "changes": changes})
+}
+
+// RoleRetiredAudit is CAT-R3's entry when is_active transitions to false.
+func RoleRetiredAudit(after *Role, req AuditRequest) *AuditEntry {
+	return newAuditEntry(AuditEntryRoleRetired, AuditSourceRoleRetired, AuditActionUpdate,
+		AuditTarget{Type: "role", ID: after.ID.String()}, after.UpdatedAt, req,
+		map[string]any{"name": after.Name, "is_active": false})
+}
+
 // derefInt maps a nullable int limit to its JSON value: nil (unlimited) or the cap.
 func derefInt(p *int) any {
 	if p == nil {

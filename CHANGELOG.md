@@ -13,6 +13,30 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Added — Company Defined Roles (ADR-0009 Option C, 2026-12-21)
+
+Role catalog API and event pipeline implementing ADR-0009 "Company Defined Roles":
+
+- **Database:** `roles` table (migration `000005_roles.up.sql`) with 6 seeded platform-default
+  roles (`tenant_owner`, `tenant_admin`, `tender_admin`, `director`, `managing_director`,
+  `member`) and tenant-custom role support. `name` immutable after creation (DB trigger).
+  `member` is non-assignable (`is_assignable=false`).
+- **API — tenant-facing:** `POST /api/v1/tenants/:id/roles` (CAT-R1 create),
+  `GET /api/v1/tenants/:id/roles` (CAT-R2 list), `PATCH /api/v1/tenants/:id/roles/:role_id`
+  (CAT-R3 update/retire), `DELETE … ` always 405 (CAT-R4). Requires `tenant_admin` or
+  `tenant_owner` role with JWT tenant matching path.
+- **API — internal mesh:** `GET /api/v1/internal/roles[/:role_id]` (CAT-I3, `iam-system` only).
+  Returns platform defaults + optionally a tenant's custom roles.
+- **Events:** `RoleCatalogChanged` published best-effort to `iam-catalog-events` SNS after every
+  successful CAT-R1/CAT-R3 write, routed to `catalog-orgm-q` (iam-org-membership clears
+  `om:roles`), `catalog-groupmap-roles-q` (iam-group-mapping clears `gm:roles`), and
+  `catalog-realm-q` (iam-realm-provisioner updates Keycloak `requires-mfa` realm role).
+- **Audit:** `config.role.created`, `config.role.updated`, `config.role.retired` entries
+  enqueued in the same transaction as every write (platform-audit outbox, CAT-D14).
+- **Observability:** SLO-4 (`/api/v1/tenants/*`, 100 ms, warning-only) added to
+  `slo-rules.yml`; `IAMCatalogAdminInternalErrorRate` updated to include CAT-I3;
+  `iam_catalog_admin_writes_total` pre-initialised for `roles/insert` and `roles/update`.
+
 ### Changed — Tender Service admitted on CAT-I1 (Gap 8, 2026-12-07)
 
 `tender-service` (namespace `tender-app`) added to the NetworkPolicy `internalCallers` list so it

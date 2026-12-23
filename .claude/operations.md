@@ -58,10 +58,17 @@ depth. The one exception is `pending_audit_entries` (`SELECT`/`INSERT`/`UPDATE`/
 `auditoutbox.CheckEnqueueAccess` fails
 startup if the app role can't insert.
 
-**Audit trail (CAT-D14, CAT-Q7 resolved):** every CAT-1/CAT-2/CAT-5 write is recorded in the Audit
-Log Service via AL-5, enqueued in the write's own transaction and delivered in the background —
-see [flows-and-concurrency.md](flows-and-concurrency.md#audit-delivery-background-lld-761-cat-d14).
-Structured request logging is no longer the only record.
+**Tenant role write authorization (ADR-0009):** CAT-R1/R2/R3/R4 routes require `tenant_admin` or
+`tenant_owner` role AND the JWT's `x-tenant-id` matching the path `:id` parameter. `iam-system` and
+`commercial-system` service identities are explicitly rejected (403) even if they carry a tenant
+role — mirroring the operator route guard — so no role write is audited without a human actor.
+Platform-default roles (`tenant_id IS NULL`) allow only `display_name` changes from tenant routes;
+`requires_mfa` and `is_active` are locked (`422 platform_role_field_locked`).
+
+**Audit trail (CAT-D14, CAT-Q7 resolved):** every CAT-1/CAT-2/CAT-5/CAT-R1/CAT-R3 write is
+recorded in the Audit Log Service via AL-5, enqueued in the write's own transaction and delivered
+in the background — see [flows-and-concurrency.md](flows-and-concurrency.md). Structured request
+logging is no longer the only record.
 
 **CI verifies `NOBYPASSRLS` directly against a real Postgres** —
 `TestRoles_AppRoleHasNoBYPASSRLS` (`test/e2e/roles_test.go`).
@@ -85,9 +92,16 @@ which previously said no PII passes through).
 | `GET /departments[/:id]` (CAT-6/7), cache miss | 40 ms p99 |
 | `GET /internal/departments` (CAT-I1) | ≤30 ms p99 |
 | `GET /internal/plans` (CAT-I2) | ≤30 ms p99 |
+| `GET /internal/roles[/:role_id]` (CAT-I3) | ≤30 ms p99 (direct Postgres, no cache) |
 | `POST /operator/departments` (CAT-1) / `PATCH .../:id` (CAT-2) | 100 ms p99 |
 | `GET`/`PATCH /operator/plans[/:code]` (CAT-4/5) | 100 ms p99 |
+| `POST`/`GET`/`PATCH /tenants/:id/roles[/:role_id]` (CAT-R1/R2/R3) | 100 ms p99 (no cache; writes include FOR UPDATE + audit enqueue + SNS) |
 | Availability | 99.9% monthly |
+
+SLO-1 through SLO-3 are tracked by `deploy/monitoring/slo-rules.yml` burn-rate alerts.
+**SLO-4** (`/api/v1/tenants/*`, 100 ms, warning-only) covers the tenant role routes — both reads
+(CAT-R2, uncached Postgres reads) and writes (CAT-R1/R3, FOR UPDATE + audit enqueue + SNS publish
+bounded at 3 s).
 
 These figures are this LLD's own proposal (no direct precedent in the source LLD for the
 operator-facing endpoints) and are tracked as an open confirmation item (CAT-Q5, LLD §19) rather
@@ -112,13 +126,12 @@ compatibility period (never deployed), like the platform libraries' own legacy n
   answer "what fraction of requests were under 40ms" or be aggregated across routes/pods, which
   `deploy/monitoring/slo-rules.yml`'s multi-window burn-rate alerts need. Feeds the SLOs above and
   that file directly.
-- `iam_catalog_admin_writes_total{table, op}` — `departments`/`plans` inserts and updates,
-  incremented once per write, only inside the repository's `withPool` callback
-  (`DepartmentRepository.Insert`/`Update`, `PlanRepository.Update`) after the write and its audit
-  enqueue succeed; no handler increments it (see
-  [flows-and-concurrency.md](flows-and-concurrency.md)). The earlier handler-plus-repository
-  double-count is gone. The increment runs just before commit, so a rare commit failure is still
-  counted.
+- `iam_catalog_admin_writes_total{table, op}` — `departments`/`plans`/`roles` inserts and updates
+  (`table` ∈ `departments`, `plans`, `plan_trial_profiles`, `roles`; `op` ∈ `insert`, `update`),
+  incremented once per write inside the repository's `withPool` callback after the write and its
+  audit enqueue succeed. No handler increments it. The increment runs just before commit, so a rare
+  commit failure is still counted. Pre-initialised for all bounded label values in `registerOnto`
+  so dashboards show 0 (not "no data") before the first write.
 - `iam_catalog_admin_cache_hits_total{key}` / `iam_catalog_admin_cache_misses_total{key}` — this
   service's own `cat:departments`/`cat:plans` cache, instrumented at the Valkey adapter layer (not
   the core service layer, to keep the hexagonal boundary intact). Shipped as two counters, not a

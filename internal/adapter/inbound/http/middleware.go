@@ -251,3 +251,43 @@ func requireInternalCaller(c *gin.Context) error {
 	}
 	return nil
 }
+
+// RequireTenantAdminOrOwnerRole gates /api/v1/tenants/* to callers with the
+// tenant_admin or tenant_owner role. Service identities (iam-system,
+// commercial-system) are explicitly rejected — mirroring RequireOperatorRole's
+// pattern — so a misconfigured gateway cannot produce an unattributable write.
+// Each handler also re-checks with requireTenantAdminOrOwner (defense-in-depth).
+func RequireTenantAdminOrOwnerRole() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rc, ok := requestctx.FromContext(c.Request.Context())
+		if !ok || (!rc.HasRole("tenant_admin") && !rc.HasRole("tenant_owner")) {
+			gincommon.AbortWithProblem(c, problem.NewForbiddenError("tenant routes require tenant_admin or tenant_owner role").WithCode("INSUFFICIENT_ROLE"))
+			return
+		}
+		if isServiceIdentity(rc) {
+			gincommon.AbortWithProblem(c, problem.NewForbiddenError(serviceIdentityOnOperatorRoute).WithCode("INSUFFICIENT_ROLE"))
+			return
+		}
+		c.Next()
+	}
+}
+
+// requireTenantAdminOrOwner is the defense-in-depth gate re-checked inside
+// CAT-R1/R2/R3 handlers. It validates the role, rejects service identities,
+// and verifies the caller's JWT tenant matches the path :id.
+func requireTenantAdminOrOwner(c *gin.Context, tenantID uuid.UUID) error {
+	rc, ok := requestctx.FromContext(c.Request.Context())
+	if !ok {
+		return domain.NewError(domain.ErrMissingIdentity, "missing identity")
+	}
+	if !rc.HasRole("tenant_admin") && !rc.HasRole("tenant_owner") {
+		return domain.NewError(domain.ErrInsufficientRole, "tenant_admin or tenant_owner required")
+	}
+	if isServiceIdentity(rc) {
+		return domain.NewError(domain.ErrInsufficientRole, serviceIdentityOnOperatorRoute)
+	}
+	if rc.TenantID != tenantID {
+		return domain.NewError(domain.ErrInsufficientRole, "tenant_id in JWT does not match the path parameter")
+	}
+	return nil
+}

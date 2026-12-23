@@ -5,12 +5,13 @@ import (
 	"fmt"
 )
 
-// EventDepartmentCatalogChanged and EventPlanCatalogChanged are the two event
-// types produced by this service, and their Glue schema names in the
-// iam-catalog-events registry.
+// EventDepartmentCatalogChanged, EventPlanCatalogChanged, and
+// EventRoleCatalogChanged are the event types produced by this service,
+// and their Glue schema names in the iam-catalog-events registry.
 const (
 	EventDepartmentCatalogChanged = "DepartmentCatalogChanged"
 	EventPlanCatalogChanged       = "PlanCatalogChanged"
+	EventRoleCatalogChanged       = "RoleCatalogChanged"
 )
 
 // schemasFS embeds the JSON Schema Draft-07 files schema-gov extract derives
@@ -24,6 +25,7 @@ var schemasFS embed.FS
 var schemaFiles = map[string]string{
 	EventDepartmentCatalogChanged: "schemas/department_catalog_changed.json",
 	EventPlanCatalogChanged:       "schemas/plan_catalog_changed.json",
+	EventRoleCatalogChanged:       "schemas/role_catalog_changed.json",
 }
 
 // ProducedSchemas returns the raw JSON Schema bytes for every produced event,

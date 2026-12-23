@@ -219,6 +219,10 @@ func (*errNotifier) NotifyPlanChanged(_ context.Context, _ string, _ map[string]
 	return errors.New("sns unavailable")
 }
 
+func (*errNotifier) NotifyRoleChanged(_ context.Context, _, _ string, _ *string, _, _ bool, _ port.RoleChangeType) error {
+	return errors.New("sns unavailable")
+}
+
 var _ port.EventNotifier = (*errNotifier)(nil)
 
 // ── WithLogger / WithEventNotifier builder coverage ───────────────────

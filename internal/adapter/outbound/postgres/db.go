@@ -1,12 +1,14 @@
 // Package postgres implements the outbound repository ports backed by
 // PostgreSQL through platform-pgcommon. Unlike iam-org-membership, this
-// service has no RLS GUC to bridge (LLD §10 — neither departments nor plans
-// carries a tenant_id) and no TxRunner/event-injection seam: withPool wraps
-// each repository call in its own transaction via pgcommon.RunInTx. The one
-// multi-statement case (CAT-FAIL-3, amended by CAT-D14) stays inside a
-// single repository call: a CAT-1/CAT-2/CAT-5 write row-locks its pre-image,
-// writes the row, and enqueues its pending_audit_entries row, all in that
-// call's own transaction.
+// service has no RLS GUC to bridge (LLD §10 — departments and plans carry no
+// tenant_id; the roles table carries tenant_id for application-level scoping
+// only, not to drive a PostgreSQL Row-Level Security policy or a GUC) and no
+// TxRunner/event-injection seam: withPool wraps each repository call in its
+// own transaction via pgcommon.RunInTx. The one multi-statement case
+// (CAT-FAIL-3, amended by CAT-D14) stays inside a single repository call: a
+// CAT-1/CAT-2/CAT-5/CAT-R1/CAT-R3 write row-locks its pre-image, writes the
+// row, and enqueues its pending_audit_entries row, all in that call's own
+// transaction.
 package postgres
 
 import (

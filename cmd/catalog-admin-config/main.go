@@ -1,11 +1,12 @@
 // Package main is the composition root for the Catalog / Admin Config
 // Service (LLD §3). This service is a leaf: no outbound synchronous call to
 // any other IAM service on a request path, no transactional outbox, no SQS
-// consumer (LLD §7, CAT-EVT-1/2), and no RLS/tenant-context GUC (LLD §10 — neither departments nor plans
-// carries a tenant_id). The startup sequence otherwise mirrors
-// iam-org-membership's cmd/server/main.go so the two services share
-// on-call ergonomics (same health/readyz/metrics shape, same middleware
-// stack, same shutdown order).
+// consumer (LLD §7, CAT-EVT-1/2), and no RLS/tenant-context GUC (LLD §10 —
+// departments and plans carry no tenant_id; the roles table carries tenant_id
+// for application-level scoping only, not for a GUC-based RLS policy). The
+// startup sequence otherwise mirrors iam-org-membership's cmd/server/main.go
+// so the two services share on-call ergonomics (same health/readyz/metrics
+// shape, same middleware stack, same shutdown order).
 package main
 
 import (
@@ -231,6 +232,7 @@ func main() {
 	}
 	deptRepo := pgadapter.NewDepartmentRepository(pool).WithAuditEnqueuer(auditOB.enq)
 	planRepo := pgadapter.NewPlanRepository(pool).WithAuditEnqueuer(auditOB.enq)
+	roleRepo := pgadapter.NewRoleRepository(pool).WithAuditEnqueuer(auditOB.enq)
 
 	// CATALOG_TTL_SECONDS externalizes the cat:departments/cat:plans cache
 	// TTL (LLD §12) — previously a compiled constant in both services. A
@@ -282,6 +284,9 @@ func main() {
 		WithCacheTTL(catalogTTL).
 		WithEventNotifier(notifier).
 		WithLogger(log)
+	roleSvc := service.NewRoleService(roleRepo).
+		WithEventNotifier(notifier).
+		WithLogger(log)
 
 	// CAT-Q7/CAT-D14: deliver the audit entries the repositories enqueue
 	// to Audit Log's AL-5 ingest. Background only; stopped at shutdown.
@@ -290,6 +295,7 @@ func main() {
 	deptH := httpadapter.NewDepartmentHandler(deptSvc)
 	planH := httpadapter.NewPlanHandler(planSvc)
 	internalH := httpadapter.NewInternalHandler(deptSvc, planSvc)
+	roleH := httpadapter.NewRoleHandler(roleSvc)
 
 	// ── 6. Router — all routing/middleware wiring lives in the inbound
 	// HTTP adapter (internal/adapter/inbound/http/router.go), not here.
@@ -306,6 +312,7 @@ func main() {
 		DepartmentHandler: deptH,
 		PlanHandler:       planH,
 		InternalHandler:   internalH,
+		RoleHandler:       roleH,
 
 		Postgres: pingerFunc(func(ctx context.Context) error {
 			if hs := pool.Health(ctx); !hs.Healthy {

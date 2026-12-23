@@ -30,3 +30,7 @@ func newDeptRepo(pool *pgcommon.Pool) *pgadapter.DepartmentRepository {
 func newPlanRepo(pool *pgcommon.Pool) *pgadapter.PlanRepository {
 	return pgadapter.NewPlanRepository(pool).WithAuditEnqueuer(strictEnqueuer)
 }
+
+func newRoleRepo(pool *pgcommon.Pool) *pgadapter.RoleRepository {
+	return pgadapter.NewRoleRepository(pool).WithAuditEnqueuer(strictEnqueuer)
+}

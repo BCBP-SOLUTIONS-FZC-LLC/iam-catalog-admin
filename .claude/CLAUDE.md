@@ -6,52 +6,58 @@ Service** (`iam-catalog-admin`), a Go microservice in the IAM subsystem.
 ## What This Repo Is
 
 `iam-catalog-admin` is a **private Go service** (module:
-`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) that is the authoritative system
-of record for the platform's two **global, non-tenant-scoped** reference catalogs:
+`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.27.5) that is the authoritative system
+of record for the platform's **three** reference catalogs:
 
-- **`departments`** — the operator-managed list of departments a tenant may activate (10 seeded
+- **`departments`** — the global, non-tenant-scoped operator-managed list of departments (10 seeded
   system departments — Engineering, Design, Procurement, Finance, Legal, Tender / BD, Contracts,
   Planning, HSE, QA / QC — plus operator-added entries).
-- **`plans`** — the three-tier (`starter`/`pro`/`enterprise`) baseline entitlement catalog every
-  tenant's *effective* feature set is computed against. This service owns the baseline only; Core
-  Org & Membership (`iam-org-membership`) owns the per-tenant override delta
-  (`tenants.feature_flags`) and performs the merge at its own I-8 read time.
+- **`plans`** — the global, non-tenant-scoped three-tier (`starter`/`pro`/`enterprise`) baseline
+  entitlement catalog. This service owns the baseline only; Core Org & Membership
+  (`iam-org-membership`) owns the per-tenant override delta (`tenants.feature_flags`) and performs
+  the merge at its own I-8 read time.
+- **`roles`** — the tenant-scoped roles catalog (ADR-0009 Option C). Platform-default roles have
+  `tenant_id IS NULL` (available to all tenants); tenant custom roles have a specific `tenant_id`.
+  Six platform defaults are seeded: `tenant_owner`, `tenant_admin`, `tender_admin`, `director`,
+  `managing_director`, `member` (non-assignable). Tenant admins/owners manage custom roles via
+  CAT-R1/R2/R3/R4; in-mesh services read via CAT-I3.
 
-Extracted from `iam-org-membership` per ADR-0007 Wave 1. **The migration is complete** — this
-service is Core's sole system of record for both tables; Core's local `departments`/`plans` tables
-and O-1/O-2/O-3/O-5/O-6 handlers have been dropped entirely (LLD §12).
+The `departments` and `plans` catalogs were extracted from `iam-org-membership` per ADR-0007 Wave 1
+(migration complete — Core's local copies dropped, LLD §12). The `roles` catalog was added per
+ADR-0009 (implemented 2026-12-21).
 
 **This is a leaf service on the request path** (LLD §4): no request waits on a call to any other
-IAM service, no transactional event outbox, no SQS consumer, no RLS/tenant-context GUC, no tenant
-PII. Writes are rare and operator-driven; reads are cached and always allowed to be briefly stale
-(LLD §8, §11). A successful department write (CAT-1/CAT-2) publishes a `DepartmentCatalogChanged`
-event best-effort to `iam-catalog-events` (SNS) via `SNSEventNotifier` with
-`ValidatingCodec(GlueCodec)`. When `CATALOG_SNS_TOPIC_ARN` is unset, `NoopEventNotifier` is used;
-when it's set, `GLUE_REGISTRY_NAME` is required outside dev.
+IAM service, no transactional event outbox, no SQS consumer, no RLS/tenant-context GUC (the roles
+table has `tenant_id` for application-level scoping only, not for a GUC policy), no tenant PII.
+Department/plan writes are rare and operator-driven; role writes are tenant admin-driven. Reads are
+cached (departments/plans) or served direct from Postgres (roles — no cache at this layer).
+Successful writes publish best-effort events to `iam-catalog-events` (SNS) via `SNSEventNotifier`
+with `ValidatingCodec(GlueCodec)`: `DepartmentCatalogChanged` (CAT-1/2), `PlanCatalogChanged`
+(CAT-5/5a), `RoleCatalogChanged` (CAT-R1/R3). When `CATALOG_SNS_TOPIC_ARN` is unset,
+`NoopEventNotifier` is used; when set, `GLUE_REGISTRY_NAME` is required outside dev.
 
-**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** on **`platform-audit` v0.1.1**, outbox mode
-(as-built adopter, `iam-adopters.md` §5.2). Every CAT-1/CAT-2/CAT-5/CAT-5a write enqueues an AL-5
-entry through `auditoutbox.Enqueuer` into `pending_audit_entries` **in the same transaction** as
-the write; `auditoutbox.Runner` (one per pod, on the app pool — the table has no RLS) delivers to
-Audit Log's `POST /api/v1/internal/audit-entries` — the service's one outbound IAM call, never on a
-request path. Key = `domain.AuditKey` = `uuidv5(table:id:record_version:updated_at)`, sent verbatim
-with `IDFromKey` (row id == key, as before the library); `tenant_id` = `audit.PlatformTenantID`,
-written at enqueue. **Release N (expand):** `MigrateSchema` runs `AdoptAsBuilt` + `ApplySchema`
-at startup, leaving a compatibility trigger for old pods; release N+1 adds
-`auditoutbox.FinishAdoption` after `AdoptAsBuilt` (which stays: a fresh database gets the
-as-built table from `000001`). With `AUDIT_LOG_BASE_URL` unset,
+**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** on **`platform-audit` v0.1.2**, outbox mode
+(as-built adopter, `iam-adopters.md` §5.2). Every CAT-1/CAT-2/CAT-5/CAT-5a/CAT-R1/CAT-R3 write
+enqueues an AL-5 entry through `auditoutbox.Enqueuer` into `pending_audit_entries` **in the same
+transaction** as the write; `auditoutbox.Runner` (one per pod, on the app pool — the table has no
+RLS) delivers to Audit Log's `POST /api/v1/internal/audit-entries` — the service's one outbound
+IAM call, never on a request path. Key = `domain.AuditKey` = `uuidv5(table:id:record_version:updated_at)`
+for departments/plans; for roles (which have no `record_version`) the key uses `1` as a fixed
+version — the `FOR UPDATE` lock serializes updates so `updated_at` alone provides uniqueness.
+`tenant_id` = `audit.PlatformTenantID`, written at enqueue. With `AUDIT_LOG_BASE_URL` unset,
 delivery is off and entries accumulate durably. `pending_audit_entries` is a delivery buffer,
-**not** an audit store. All four entry types, including CAT-5a's `config.plan.trial_profile.updated`,
-are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).
+**not** an audit store. All seven entry types — including `config.role.created/updated/retired`
+(CAT-R1/R3, ADR-0009) — are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).
 
-**Does NOT own:** the per-tenant feature-flag override delta (Core owns it), any tenant data, or
-the audit trail itself (Audit Log is its system of record).
+**Does NOT own:** the per-tenant feature-flag override delta (Core owns it), role assignments
+(Org & Membership owns them), or the audit trail itself (Audit Log is the system of record).
 
 **Source of truth for:** `GET /api/v1/internal/departments` (CAT-I1),
-`GET /api/v1/internal/plans` (CAT-I2 — bulk), and
-`GET /api/v1/internal/plans/:code` (CAT-I2a — single, CD-19) — consumed by Core Org & Membership,
-Group Mapping Service, and Entitlements (`commercial-system`). The Audit Log Service also reads
-CAT-I2 for `plans.audit_query_window_days` (CAT-D15).
+`GET /api/v1/internal/plans` (CAT-I2 — bulk), `GET /api/v1/internal/plans/:code` (CAT-I2a —
+single, CD-19), and `GET /api/v1/internal/roles[/:role_id]` (CAT-I3 — bulk or single, ADR-0009).
+Consumed by Core Org & Membership, Group Mapping Service, Realm Provisioner, and Entitlements
+(`commercial-system` for plans only). The Audit Log Service also reads CAT-I2 for
+`plans.audit_query_window_days` (CAT-D15).
 
 ## Common Commands
 
@@ -121,8 +127,8 @@ except the three platform-audit Runner tests (`TestAudit_DeliveryEndToEnd`,
 
 ## Architecture
 
-Hexagonal / ports-and-adapters, same layering as `iam-org-membership` scaled down to two
-aggregates. Enforced in CI via `go-arch-lint` (`.go-arch-lint.yml`).
+Hexagonal / ports-and-adapters, same layering as `iam-org-membership` scaled down to three
+aggregates (departments, plans, roles). Enforced in CI via `go-arch-lint` (`.go-arch-lint.yml`).
 
 ```
 iam-catalog-admin/
@@ -138,36 +144,42 @@ iam-catalog-admin/
 │   │   ├── domain/                    # entities, value objects, domain errors (no external deps)
 │   │   │   ├── department.go          # Department; ValidateDepartmentCode, NormalizeDisplayName
 │   │   │   ├── plan.go                # TenantPlan/BrandingLevel enums, Plan, PlanPatch
+│   │   │   ├── role.go                # Role, RolePatch, ValidateRoleName, reservedRoleNames (ADR-0009)
 │   │   │   ├── audit.go               # AL-5 AuditEntry, AuditKey (uuidv5), before/after diff builders
 │   │   │   └── errors.go              # sentinel errors, DomainError, NewError, WithDetails
 │   │   ├── port/                      # interfaces required by the core
-│   │   │   ├── department_repository.go  plan_repository.go
+│   │   │   ├── department_repository.go  plan_repository.go  role_repository.go
 │   │   │   ├── cache.go               # Cache — advisory-only (CAT-FAIL-1); nil is a valid config
 │   │   │   ├── event_notifier.go      audit.go  logger.go
 │   │   └── service/
 │   │       ├── department_service.go  # CAT-1/2/3/6/7 + CAT-I1; cat:departments cache
 │   │       ├── plan_service.go        # CAT-4/5 + CAT-I2; cat:plans cache
+│   │       ├── role_service.go        # CAT-R1/R2/R3/R4 + CAT-I3; no cache (ADR-0009)
 │   │       └── cache_invalidation.go  # invalidateCatalogKey — delayed double delete
 │   └── adapter/
 │       ├── inbound/http/              # Gin handlers, DTOs, middleware
 │       │   ├── department_handler.go  plan_handler.go  internal_handler.go
+│       │   ├── role_handler.go        # CAT-R1/R2/R3/R4 + CAT-I3 (ADR-0009)
 │       │   ├── asyncapi_handler.go    router.go  middleware.go
 │       │   ├── dto.go  errors.go  swagger_initializer.go  swagger_theme.go
 │       └── outbound/
 │           ├── postgres/              # repository impls + migrations/
 │           │   ├── department_repository.go  plan_repository.go
+│           │   ├── role_repository.go # RoleRepository — List/FindByID/ExistsPlatformDefault/Insert/Update (ADR-0009)
 │           │   ├── db.go              # MigrationDSNFromEnv, withPool, wrapConnErr
 │           │   ├── logger.go
 │           │   ├── migrate.go         # MigrateSchema = RunMigrations + AdoptAuditOutbox (AdoptAsBuilt, ApplySchema)
 │           │   ├── audit_outbox.go    # enqueueAudit → auditoutbox.Enqueuer; AuditEnqueueConfig (IDFromKey)
 │           │   └── migrations/        # 000001_init_schema (consolidated: schema, audit outbox,
 │           │                          #   trial profiles, triggers, grants, seed)
+│           │                          # 000005_roles.up.sql (roles table, 6 platform defaults, ADR-0009)
 │           ├── valkey/cache.go        # DepartmentsKey/PlansKey; hit/miss metrics; tight timeouts
 │           ├── metrics/metrics.go     # iam_catalog_admin_* Tier 3 constructors; nil-safe helpers
 │           └── events/
 │               ├── noop_notifier.go  sns_notifier.go  glue_codec.go
 │               ├── validating_codec.go  schemas.go
 │               └── schemas/           # department_catalog_changed.json  plan_catalog_changed.json
+│                                      # role_catalog_changed.json  (ADR-0009)
 ├── pkg/
 │   ├── requestctx/context.go          # RequestContext; HasRole, IsOperator, IsSystem
 │   └── pgstate/pgstate.go             # IsOperatorOrSystemError — SQLSTATE class 57/58 helper
@@ -185,10 +197,10 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.6.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.0.2
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.3.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.9.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.2.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.4.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.2
 )
 ```
 
@@ -197,14 +209,14 @@ require (
   `MetricsHandler`, `NewSpanTracer`, `InjectTraceContext`, `Config.RequestTimeout`.
   Owns RFC 9457 Problem Details (`pkg/problem`): `AbortWithProblem`, `ClassifyError`,
   `ShouldBindJSON`. `Config.Domain` and `Config.Environment` are required fields.
-- **`platform-pgcommon/v2` v2.0.2** — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`,
+- **`platform-pgcommon/v2` v2.2.1** — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`,
   migrations (`pkg/migrate.Runner`), `RunInTx`, constraint helpers (`IsUniqueViolation`, etc.),
   `pgmetrics.InitWithIdentity`. `pgcommon.Config.Tracer` wired via `gincommon.NewSpanTracer`.
-- **`platform-events/v2` v2.3.0** — SNS publishing via `events.NewSNSPublisher` + `events.WithCodec`.
-  Two publishers per notifier (one per `EventType` attribute) so SQS filter policies can route each
-  to its own queue. `aws-sdk-go-v2/service/glue` for startup schema lookup. No transactional outbox,
-  no SQS consumer. `iam-keycloakclient` is not a dependency.
-- **`platform-audit` v0.1.1** — AL-5 delivery: `auditoutbox` (Enqueuer, Runner, `AdoptAsBuilt`,
+- **`platform-events/v2` v2.4.0** — SNS publishing via `events.NewSNSPublisher` + `events.WithCodec`.
+  Three publishers per notifier (one per `EventType` attribute — dept, plan, role) so SQS filter
+  policies can route each to its own queue. `aws-sdk-go-v2/service/glue` for startup schema lookup.
+  No transactional outbox, no SQS consumer. `iam-keycloakclient` is not a dependency.
+- **`platform-audit` v0.1.2** — AL-5 delivery: `auditoutbox` (Enqueuer, Runner, `AdoptAsBuilt`,
   `ApplySchema`, `CheckEnqueueAccess`, `Requeue`/`Discard`/`Resolve`), `config.FromLookup` for
   every `AUDIT_*` variable (malformed → startup fails), `audit.InitMetrics` (`platform_audit_*`),
   `audittest` in tests. `audittypecheck` is a `go.mod` tool (`make audit-typecheck`).
@@ -252,13 +264,26 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
   would otherwise silently drop them).
 
 - **`internal/adapter/inbound/http/middleware.go`**: Defense-in-depth — role gates are enforced at
-  route-group level *and* re-checked inside each handler. Both operator gates also reject the
-  `iam-system` and `commercial-system` service identities (those are for CAT-I1/CAT-I2/CAT-I2a
-  internal reads only, so no write is audited without a human actor).
+  route-group level *and* re-checked inside each handler. All operator **and tenant** gates reject
+  the `iam-system` and `commercial-system` service identities (those are for CAT-I1/CAT-I2/CAT-I2a/
+  CAT-I3 internal reads only, so no write is audited without a human actor).
   `RequireInternalRole` uses an explicit allowlist (`commercialSystemPlanRoutes` map) to admit
   `commercial-system` on exactly `GET /api/v1/internal/plans` (CAT-I2) and
-  `GET /api/v1/internal/plans/:code` (CAT-I2a) — any other internal route returns `403` for
-  `commercial-system`, even future routes added later.
+  `GET /api/v1/internal/plans/:code` (CAT-I2a) — any other internal route (including CAT-I3 roles)
+  returns `403` for `commercial-system`, even future routes added later.
+  `RequireTenantAdminOrOwnerRole` additionally validates that the JWT's `x-tenant-id` matches the
+  path `:id` parameter (enforced at middleware AND handler levels).
+
+- **`internal/core/service/role_service.go`**: Roles use **last-write-wins** (no `record_version`).
+  `Patch()` calls `s.repo.FindByID()` for the tenant-scoping and platform-default field-locking
+  checks, then `s.repo.Update()`. The repo's `Update()` returns `(role, wasRetired, err)` where
+  `wasRetired` is computed from the locked pre-image inside the transaction — the service uses this
+  value for the SNS notification type, so event type always matches the audit entry even under
+  concurrent updates to the same role.
+
+- **`internal/adapter/inbound/http/errors.go`**: `wrapBindErr()` converts all `c.ShouldBindJSON`
+  errors to `domain.ErrValidation` with a fixed message — not `err.Error()`. This prevents raw
+  Go internal strings like `"EOF"` (empty body) from leaking into RFC 9457 response bodies.
 
 - **`internal/core/service/cache_invalidation.go`**: `invalidateCatalogKey` deletes the `cat:*`
   key immediately and again 2 s later on a detached context (delayed double delete), so a racing
@@ -293,7 +318,7 @@ dependency, which is how Clean Architecture is supposed to work at the compositi
 
 Detailed reference docs in `.claude/`:
 - [Database Schema](database.md) — tables, roles/grants, migrations, triggers
-- [API, Caching & Events](api-and-events.md) — endpoints, cache keys, `DepartmentCatalogChanged` SNS event contract
+- [API, Caching & Events](api-and-events.md) — endpoints (dept/plan/role), cache keys, `DepartmentCatalogChanged`/`PlanCatalogChanged`/`RoleCatalogChanged` SNS event contracts
 - [Request Flows & Concurrency](flows-and-concurrency.md) — write flows, optimistic locking, the Wave-1 migration history
 - [Operations](operations.md) — security, observability, configuration, CI/CD
 - [Development Guide](development-guide.md) — design decisions, extending, workflow, troubleshooting, error codes

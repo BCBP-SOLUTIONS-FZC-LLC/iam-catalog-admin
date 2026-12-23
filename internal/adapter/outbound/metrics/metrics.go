@@ -22,7 +22,6 @@
 package metrics
 
 import (
-	"errors"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -31,20 +30,14 @@ import (
 )
 
 var (
-	// ── Tier 1: platform_* — registry-owned, platform-shared ─────────────
-	//
-	// DependencyRequestSeconds is the registry's
-	// platform_dependency_request_seconds{dependency, operation, outcome}:
-	// client-observed wall time of one outbound call. platform-events owns
-	// the collector (it records its SNS publish and Glue codec calls on it);
-	// this service adds its AL-5 deliveries (dependency="auditlog",
-	// operation="write_entry") on the same collector — built from the
-	// registry entry via gincommon.NewSharedHistogramVec, or adopted when
-	// platform-events registered it first — so name, help, labels and
-	// buckets match the rest of the fleet.
-	DependencyRequestSeconds *prometheus.HistogramVec
-
 	// ── Tier 3: iam_catalog_admin_* — service-specific metrics ────────────
+	//
+	// NOTE: platform_dependency_request_seconds (Tier 1) is intentionally NOT
+	// adopted here. platform-events owns its first registration; platform-audit
+	// adopts via AlreadyRegisteredError. Explicit adoption here caused a help-string
+	// conflict when gincommon's internal wording diverged from platform-events' and
+	// platform-audit's versions. All other IAM services (org-membership, group-mapping,
+	// user-profile, etc.) follow this same pattern — no explicit adoption.
 	//
 	// CacheHits counts cat:departments/cat:plans cache hits, labelled by key.
 	// LLD §11.2: "cat:departments/cat:plans cache hit ratio" is derived from
@@ -55,25 +48,29 @@ var (
 	// Valkey being down — CAT-FAIL-1 treats both as a fall-through to
 	// Postgres, not an error).
 	CacheMisses *prometheus.CounterVec
-	// WritesTotal counts departments/plans/trial-profile inserts and updates,
+	// WritesTotal counts departments/plans/roles/trial-profile inserts and updates,
 	// labelled by table and op (LLD §11.2's iam_catalog_admin_writes_total{table,op}).
+	// table ∈ departments, plans, plan_trial_profiles, roles.
 	WritesTotal *prometheus.CounterVec
 	// OptimisticLockConflicts counts CAT-2/CAT-5/CAT-5a 409 optimistic_lock_conflict
-	// occurrences, labelled by table (departments, plans, plan_trial_profiles). A
-	// sustained nonzero rate feeds the §11.5 alert ("sustained > 0 for > 15 minutes")
+	// occurrences, labelled by table, for the tables that use record-version–based
+	// optimistic locking (departments, plans, plan_trial_profiles). Roles use
+	// last-write-wins (no record_version column) and are intentionally excluded.
+	// A sustained nonzero rate feeds the §11.5 alert ("sustained > 0 for > 15 minutes")
 	// — writes are rare enough that any sustained rate is diagnostic of a caller retry-storm or tooling bug.
 	OptimisticLockConflicts *prometheus.CounterVec
 	// RequestsTotal is LLD §11.2's iam_catalog_admin_requests_total{route,status}
-	// — every CAT-1 through CAT-I2 call's terminal outcome, labelled by the
+	// — every CAT-1 through CAT-I3 call's terminal outcome, labelled by the
 	// matched route template and the exact HTTP status code.
 	RequestsTotal *prometheus.CounterVec
 	// RequestDuration is LLD §11.2's
 	// iam_catalog_admin_request_duration_seconds{route} — feeds the §11.1 SLOs
-	// directly. A Histogram (not a Summary, CAT-D13): Summary quantiles can't be
-	// aggregated across pods and expose no per-request good/bad ratio; the _bucket
-	// series a Histogram provides is what slo-rules.yml's burn-rate alerts need.
-	// Bucket boundaries land exactly on §11.1's SLO thresholds (15ms/30ms/40ms/
-	// 100ms) so burn-rate `le` selectors are exact, not interpolated.
+	// directly. Covers CAT-1 through CAT-I3. A Histogram (not a Summary, CAT-D13):
+	// Summary quantiles can't be aggregated across pods and expose no per-request
+	// good/bad ratio; the _bucket series a Histogram provides is what
+	// slo-rules.yml's burn-rate alerts need. Bucket boundaries land exactly on
+	// §11.1's SLO thresholds (15ms/30ms/40ms/100ms) so burn-rate `le` selectors
+	// are exact, not interpolated.
 	RequestDuration *prometheus.HistogramVec
 )
 
@@ -85,8 +82,6 @@ var (
 // must already be set (gincommon.ObservabilityMiddlewares). Until Register
 // runs the vars are nil and the recording helpers below are no-ops.
 func build(reg prometheus.Registerer) {
-	DependencyRequestSeconds = mustShared(gincommon.NewSharedHistogramVec(reg, "platform_dependency_request_seconds"))
-
 	CacheHits = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_cache_hits_total",
 		"Cache hits against this service's own cat:* keys, labelled by key.",
 		"key"))
@@ -94,16 +89,16 @@ func build(reg prometheus.Registerer) {
 		"Cache misses against this service's own cat:* keys, labelled by key.",
 		"key"))
 	WritesTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_writes_total",
-		"Departments/plans inserts and updates, labelled by table and op.",
+		"Departments, plans, roles, and plan_trial_profiles inserts and updates, labelled by table and op.",
 		"table", "op"))
 	OptimisticLockConflicts = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_optimistic_lock_conflicts_total",
-		"CAT-2/CAT-5 409 optimistic_lock_conflict occurrences, labelled by table.",
+		"CAT-2/CAT-5/CAT-5a 409 optimistic_lock_conflict occurrences for tables with record-version–based optimistic locking (departments, plans, plan_trial_profiles). Roles are excluded — they use last-write-wins.",
 		"table"))
 	RequestsTotal = must(gincommon.NewCounterVec(reg, "iam_catalog_admin_requests_total",
-		"CAT-1 through CAT-I2 terminal outcomes, labelled by route and exact HTTP status code.",
+		"CAT-1 through CAT-I3 terminal outcomes, labelled by route and exact HTTP status code.",
 		"route", "status"))
 	RequestDuration = must(gincommon.NewHistogramVec(reg, "iam_catalog_admin_request_duration_seconds",
-		"CAT-1 through CAT-I2 request latency in seconds, labelled by route. Feeds the §11.1 SLOs.",
+		"CAT-1 through CAT-I3 request latency in seconds, labelled by route. Feeds the §11.1 SLOs.",
 		[]float64{0.005, 0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5},
 		"route"))
 }
@@ -115,22 +110,6 @@ func must[C any](c C, err error) C {
 		panic("metrics: register service collector: " + err.Error())
 	}
 	return c
-}
-
-// mustShared returns the registry collector gincommon built, or — when an
-// identical collector is already registered (platform-events registered it
-// first) — the existing one. Any other error panics, like MustRegister.
-func mustShared[C prometheus.Collector](c C, err error) C {
-	if err == nil {
-		return c
-	}
-	var are prometheus.AlreadyRegisteredError
-	if errors.As(err, &are) {
-		if existing, ok := are.ExistingCollector.(C); ok {
-			return existing
-		}
-	}
-	panic("metrics: register shared platform collector: " + err.Error())
 }
 
 var (
@@ -175,6 +154,11 @@ func registerOnto(reg prometheus.Registerer) {
 	WritesTotal.WithLabelValues("departments", "update")
 	WritesTotal.WithLabelValues("plans", "update")
 	WritesTotal.WithLabelValues("plan_trial_profiles", "update")
+	// Roles use last-write-wins (no record_version), so no OptimisticLockConflicts
+	// pre-init. Write counters pre-initialised so dashboards show 0, not "no data",
+	// before the first CAT-R1/CAT-R3 write.
+	WritesTotal.WithLabelValues("roles", "insert")
+	WritesTotal.WithLabelValues("roles", "update")
 }
 
 // ── Recording helpers — nil-safe, so code paths and tests that run before
@@ -194,14 +178,16 @@ func IncCacheMiss(key string) {
 	}
 }
 
-// IncWrite counts a departments/plans insert or update.
+// IncWrite counts a departments/plans/roles insert or update.
 func IncWrite(table, op string) {
 	if WritesTotal != nil {
 		WritesTotal.WithLabelValues(table, op).Inc()
 	}
 }
 
-// IncOptimisticLockConflict counts a CAT-2/CAT-5/CAT-5a 409 optimistic_lock_conflict.
+// IncOptimisticLockConflict counts a CAT-2/CAT-5/CAT-5a 409 optimistic_lock_conflict
+// for tables that use record-version–based locking (departments, plans,
+// plan_trial_profiles). Do NOT call this for roles — they use last-write-wins.
 func IncOptimisticLockConflict(table string) {
 	if OptimisticLockConflicts != nil {
 		OptimisticLockConflicts.WithLabelValues(table).Inc()
@@ -215,27 +201,5 @@ func ObserveRequest(route, status string, seconds float64) {
 	}
 	if RequestDuration != nil {
 		RequestDuration.WithLabelValues(route).Observe(seconds)
-	}
-}
-
-// Dependency call outcomes on platform_dependency_request_seconds, from the
-// registry's fixed `outcome` vocabulary.
-const (
-	// DependencyOutcomeSuccess: the dependency did what was asked.
-	DependencyOutcomeSuccess = "success"
-	// DependencyOutcomeFailure: the dependency rejected the request for a
-	// business reason (a non-retryable 4xx).
-	DependencyOutcomeFailure = "failure"
-	// DependencyOutcomeError: transport fault, 429 or 5xx (retryable).
-	DependencyOutcomeError = "error"
-)
-
-// ObserveDependencyCall records one outbound call on
-// platform_dependency_request_seconds. dependency is the logical service name
-// (e.g. "auditlog"), operation the call (e.g. "write_entry") and outcome one
-// of the DependencyOutcome* values.
-func ObserveDependencyCall(dependency, operation, outcome string, seconds float64) {
-	if DependencyRequestSeconds != nil {
-		DependencyRequestSeconds.WithLabelValues(dependency, operation, outcome).Observe(seconds)
 	}
 }
