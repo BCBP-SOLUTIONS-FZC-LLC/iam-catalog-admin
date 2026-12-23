@@ -22,6 +22,8 @@ SRC="${SCHEMA_SRC:-internal/adapter/outbound/events/schemas}"
 name_for() {
   case "$1" in
     department_catalog_changed) echo DepartmentCatalogChanged ;;
+    plan_catalog_changed)       echo PlanCatalogChanged ;;
+    role_catalog_changed)       echo RoleCatalogChanged ;;
     *)                          echo "" ;;
   esac
 }
