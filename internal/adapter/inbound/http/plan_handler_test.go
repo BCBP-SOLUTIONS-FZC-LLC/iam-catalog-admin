@@ -136,6 +136,59 @@ func TestPlanHandler_Patch_OptimisticLockConflict(t *testing.T) {
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", er["errorCode"])
 }
 
+func TestPlanHandler_Patch_NullLLMTokenQuota_Returns200(t *testing.T) {
+	h := NewPlanHandler(newTestPlanService())
+	body := []byte(`{"llm_token_quota_monthly":null,"record_version":1}`)
+	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/plans/starter", body, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
+	h.Patch(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestPlanHandler_Patch_ValidLLMTokenQuota_Returns200(t *testing.T) {
+	h := NewPlanHandler(newTestPlanService())
+	body := []byte(`{"llm_token_quota_monthly":5000,"record_version":1}`)
+	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/plans/starter", body, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
+	h.Patch(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestPlanHandler_PatchTrialProfile_MalformedJSON_Returns400(t *testing.T) {
+	h := NewPlanHandler(newTestPlanService())
+	c, w := newTestContext(t, http.MethodPatch, "/", []byte(`{bad json`), []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}, {Key: "profile", Value: "trial_specific"}})
+	h.PatchTrialProfile(c)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestPlanHandler_PatchTrialProfile_InvalidWorkflowLimit_Returns400(t *testing.T) {
+	h := NewPlanHandler(newTestPlanService())
+	body := []byte(`{"workflow_template_limit":"bad","record_version":1}`)
+	c, w := newTestContext(t, http.MethodPatch, "/", body, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}, {Key: "profile", Value: "trial_specific"}})
+	h.PatchTrialProfile(c)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestPlanHandler_Patch_ValidApiRateLimitRps_Returns200(t *testing.T) {
+	h := NewPlanHandler(newTestPlanService())
+	body := []byte(`{"api_rate_limit_rps":100,"record_version":1}`)
+	c, w := newTestContext(t, http.MethodPatch, "/api/v1/operator/plans/starter", body, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}})
+	h.Patch(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestPlanHandler_PatchTrialProfile_NullLLMQuota_Returns200(t *testing.T) {
+	h := NewPlanHandler(newTestPlanService())
+	body := []byte(`{"llm_token_quota_monthly":null,"record_version":1}`)
+	c, w := newTestContext(t, http.MethodPatch, "/", body, []string{"platform_operator"})
+	setParams(c, gin.Params{{Key: "code", Value: "starter"}, {Key: "profile", Value: "trial_specific"}})
+	h.PatchTrialProfile(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
 func TestPlanHandler_Patch_NonScalarFeatureSetValue_Returns400InvalidFeatureValue(t *testing.T) {
 	h := NewPlanHandler(newTestPlanService())
 	body := []byte(`{"feature_set":{"nested":{"a":1}},"record_version":1}`)

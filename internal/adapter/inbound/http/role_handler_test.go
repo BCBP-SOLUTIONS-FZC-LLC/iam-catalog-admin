@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -173,6 +174,18 @@ func TestRoleHandler_List_ReturnsRolesArray_200(t *testing.T) {
 	assert.True(t, resp.Roles[0].IsPlatformDefault)
 }
 
+func TestRoleHandler_List_ServiceError_500(t *testing.T) {
+	repo := newFakeRoleRepo()
+	repo.listErr = errors.New("db unavailable")
+	h := NewRoleHandler(newTestRoleServiceWithRepo(repo))
+
+	tenantID := uuid.New()
+	c, w := newTestContextWithTenantID(t, http.MethodGet, "/", nil, []string{"tenant_admin"}, tenantID)
+	setParams(c, gin.Params{{Key: "id", Value: tenantID.String()}})
+	h.List(c)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+}
+
 // ── CAT-R3 PATCH /api/v1/tenants/:id/roles/:role_id ──────────────────────────
 
 func TestRoleHandler_Patch_NoRoles_Returns403(t *testing.T) {
@@ -265,6 +278,25 @@ func TestRoleHandler_Patch_RoleNotFound_404(t *testing.T) {
 	assert.Equal(t, "ROLE_NOT_FOUND", decodeErrorCode(t, w.Body.Bytes()))
 }
 
+func TestRoleHandler_Patch_MalformedJSON_400(t *testing.T) {
+	h, _ := newRoleHandlerForTest()
+	tenantID := uuid.New()
+	c, w := newTestContextWithTenantID(t, http.MethodPatch, "/", []byte(`{bad json`), []string{"tenant_admin"}, tenantID)
+	setParams(c, gin.Params{{Key: "id", Value: tenantID.String()}, {Key: "role_id", Value: uuid.New().String()}})
+	h.Patch(c)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestRoleHandler_Patch_InvalidTenantUUID_400(t *testing.T) {
+	h, _ := newRoleHandlerForTest()
+	tenantID := uuid.New()
+	body, _ := json.Marshal(RolePatchRequest{DisplayName: strPtr("New Name")})
+	c, w := newTestContextWithTenantID(t, http.MethodPatch, "/", body, []string{"tenant_admin"}, tenantID)
+	setParams(c, gin.Params{{Key: "id", Value: "not-a-uuid"}, {Key: "role_id", Value: uuid.New().String()}})
+	h.Patch(c)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
 // ── CAT-R4 DELETE /api/v1/tenants/:id/roles/:role_id ─────────────────────────
 
 func TestRoleHandler_DeleteBlocked_Always405(t *testing.T) {
@@ -329,6 +361,16 @@ func TestRoleHandler_InternalList_WithTenantIDParam_200(t *testing.T) {
 	var resp InternalRolesResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Len(t, resp.Roles, 2) // platform default + custom
+}
+
+func TestRoleHandler_InternalList_ServiceError_500(t *testing.T) {
+	repo := newFakeRoleRepo()
+	repo.listErr = errors.New("db unavailable")
+	h := NewRoleHandler(newTestRoleServiceWithRepo(repo))
+
+	c, w := newTestContext(t, http.MethodGet, "/", nil, []string{"iam-system"})
+	h.InternalList(c)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
 // ── CAT-I3 GET /api/v1/internal/roles/:role_id ───────────────────────────────

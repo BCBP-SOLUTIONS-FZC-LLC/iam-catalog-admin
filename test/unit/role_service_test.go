@@ -22,6 +22,7 @@ import (
 // fakeRoleRepo is an in-memory port.RoleRepository.
 type fakeRoleRepo struct {
 	rows      map[uuid.UUID]domain.Role
+	existsErr error
 	insertErr error
 	updateErr error
 }
@@ -52,6 +53,9 @@ func (f *fakeRoleRepo) FindByID(_ context.Context, id uuid.UUID) (*domain.Role, 
 }
 
 func (f *fakeRoleRepo) ExistsPlatformDefault(_ context.Context, name string) (bool, error) {
+	if f.existsErr != nil {
+		return false, f.existsErr
+	}
 	for _, r := range f.rows {
 		if r.TenantID == nil && r.Name == name {
 			return true, nil
@@ -543,4 +547,104 @@ func TestRoleService_MemberIsReservedByDomainAndSeed(t *testing.T) {
 	// the reserved-name check runs before ExistsPlatformDefault.
 	assert.Equal(t, domain.ErrValidation.Error(), roleErrCode(t, err),
 		"reserved-name check must preempt the platform-default DB query")
+}
+
+// TestRoleService_Create_NormalizeDisplayNameError covers the NormalizeDisplayName
+// error branch in Create when the display_name is blank after trimming.
+func TestRoleService_Create_NormalizeDisplayNameError(t *testing.T) {
+	svc := newRoleSvc()
+	tenantID := uuid.New()
+	_, err := svc.Create(context.Background(), tenantID, "custom_vp", "   ", false)
+	require.Error(t, err)
+	assert.Equal(t, domain.ErrValidation.Error(), roleErrCode(t, err))
+}
+
+// TestRoleService_Patch_UpdateError covers the repo.Update error branch in Patch.
+func TestRoleService_Patch_UpdateError(t *testing.T) {
+	repo := newFakeRoleRepo()
+	tenantID := uuid.New()
+	roleID := uuid.New()
+	repo.rows[roleID] = domain.Role{
+		ID: roleID, Name: "custom_vp", DisplayName: "VP",
+		TenantID: &tenantID, IsActive: true, IsAssignable: true,
+	}
+	repo.updateErr = errors.New("db error")
+	svc := newRoleSvcWithRepo(repo)
+
+	dn := "New Name"
+	_, err := svc.Patch(context.Background(), tenantID, roleID, &domain.RolePatch{DisplayName: &dn})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "db error")
+}
+
+// TestRoleService_Create_ExistsPlatformDefaultError covers the repo error
+// branch in Create when ExistsPlatformDefault returns an unexpected error.
+func TestRoleService_Create_ExistsPlatformDefaultError(t *testing.T) {
+	repo := newFakeRoleRepo()
+	repo.existsErr = errors.New("db error")
+	svc := newRoleSvcWithRepo(repo)
+	tenantID := uuid.New()
+	_, err := svc.Create(context.Background(), tenantID, "custom_vp", "Custom VP", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "db error")
+}
+
+// TestRoleService_Patch_NormalizeDisplayNameError covers the NormalizeDisplayName
+// error branch in Patch when the supplied display_name is blank after trimming.
+func TestRoleService_Patch_NormalizeDisplayNameError(t *testing.T) {
+	repo := newFakeRoleRepo()
+	tenantID := uuid.New()
+	roleID := uuid.New()
+	repo.rows[roleID] = domain.Role{
+		ID: roleID, Name: "custom_vp", DisplayName: "Custom VP",
+		TenantID: &tenantID, IsActive: true, IsAssignable: true,
+	}
+	svc := newRoleSvcWithRepo(repo)
+
+	blank := "   " // normalises to empty string → validation error
+	patch := &domain.RolePatch{DisplayName: &blank}
+	_, err := svc.Patch(context.Background(), tenantID, roleID, patch)
+	require.Error(t, err)
+	assert.Equal(t, domain.ErrValidation.Error(), roleErrCode(t, err))
+}
+
+// ── notify: logger.Warn branch ────────────────────────────────────────────
+
+// roleErrNotifier always returns an error from NotifyRoleChanged so the
+// logger branch inside RoleService.notify is reachable.
+type roleErrNotifier struct{}
+
+func (e *roleErrNotifier) NotifyDepartmentChanged(_ context.Context, _, _ string, _ port.DepartmentChangeType) error {
+	return nil
+}
+func (e *roleErrNotifier) NotifyPlanChanged(_ context.Context, _ string, _ map[string]any) error {
+	return nil
+}
+func (e *roleErrNotifier) NotifyRoleChanged(_ context.Context, _, _ string, _ *string, _, _ bool, _ port.RoleChangeType) error {
+	return errors.New("sns unavailable")
+}
+
+var _ port.EventNotifier = (*roleErrNotifier)(nil)
+
+// roleWarnLogger captures Warn calls for assertion.
+type roleWarnLogger struct{ warnCalls int }
+
+func (l *roleWarnLogger) Warn(_ string, _ map[string]interface{}) { l.warnCalls++ }
+
+var _ port.Logger = (*roleWarnLogger)(nil)
+
+// TestRoleService_Notify_LogsWarnOnPublishError verifies that when the event
+// notifier returns an error, the service logs a warning via the logger rather
+// than propagating the error to the caller (best-effort publish, CAT-FAIL-2).
+func TestRoleService_Notify_LogsWarnOnPublishError(t *testing.T) {
+	repo := newFakeRoleRepo()
+	logger := &roleWarnLogger{}
+	svc := service.NewRoleService(repo).
+		WithEventNotifier(&roleErrNotifier{}).
+		WithLogger(logger)
+
+	tenantID := uuid.New()
+	_, err := svc.Create(context.Background(), tenantID, "custom_vp", "Custom VP", false)
+	require.NoError(t, err, "publish failure must not propagate to caller")
+	assert.Equal(t, 1, logger.warnCalls, "logger.Warn must be called once on publish failure")
 }

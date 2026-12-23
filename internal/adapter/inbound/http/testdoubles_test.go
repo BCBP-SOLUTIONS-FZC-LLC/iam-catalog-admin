@@ -222,6 +222,7 @@ func newTestPlanServiceWithRepo(repo *fakePlanRepo) *service.PlanService {
 
 type fakeRoleRepo struct {
 	rows      map[uuid.UUID]domain.Role
+	listErr   error
 	insertErr error
 	updateErr error
 }
@@ -231,6 +232,9 @@ func newFakeRoleRepo() *fakeRoleRepo {
 }
 
 func (f *fakeRoleRepo) List(_ context.Context, tenantID *uuid.UUID) ([]domain.Role, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	var out []domain.Role
 	for _, r := range f.rows {
 		if r.TenantID == nil {
