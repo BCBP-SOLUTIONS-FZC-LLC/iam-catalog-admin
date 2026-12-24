@@ -36,7 +36,7 @@ with `ValidatingCodec(GlueCodec)`: `DepartmentCatalogChanged` (CAT-1/2), `PlanCa
 (CAT-5/5a), `RoleCatalogChanged` (CAT-R1/R3). When `CATALOG_SNS_TOPIC_ARN` is unset,
 `NoopEventNotifier` is used; when set, `GLUE_REGISTRY_NAME` is required outside dev.
 
-**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** on **`platform-audit` v0.1.2**, outbox mode
+**Audit (CAT-Q7, resolved — LLD §7.6.1, CAT-D14):** on **`platform-audit` v0.1.4**, outbox mode
 (as-built adopter, `iam-adopters.md` §5.2). Every CAT-1/CAT-2/CAT-5/CAT-5a/CAT-R1/CAT-R3 write
 enqueues an AL-5 entry through `auditoutbox.Enqueuer` into `pending_audit_entries` **in the same
 transaction** as the write; `auditoutbox.Runner` (one per pod, on the app pool — the table has no
@@ -47,7 +47,7 @@ version — the `FOR UPDATE` lock serializes updates so `updated_at` alone provi
 `tenant_id` = `audit.PlatformTenantID`, written at enqueue. With `AUDIT_LOG_BASE_URL` unset,
 delivery is off and entries accumulate durably. `pending_audit_entries` is a delivery buffer,
 **not** an audit store. All seven entry types — including `config.role.created/updated/retired`
-(CAT-R1/R3, ADR-0009) — are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.2).
+(CAT-R1/R3, ADR-0009) — are in Audit Log's taxonomy (iam-audit-log v0.2.0, platform-audit v0.1.4).
 
 **Does NOT own:** the per-tenant feature-flag override delta (Core owns it), role assignments
 (Org & Membership owns them), or the audit trail itself (Audit Log is the system of record).
@@ -197,14 +197,14 @@ iam-catalog-admin/
 
 ```go
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.9.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2  v2.13.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2   v2.2.1
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.4.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.2
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2     v2.7.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit         v0.1.4
 )
 ```
 
-- **`platform-gincommon/v2` v2.6.0** — HTTP middleware, logging, tracing (OTel OTLP),
+- **`platform-gincommon/v2` v2.13.0** — HTTP middleware, logging, tracing (OTel OTLP),
   `ObservabilityMiddlewares`, `ProtectedMiddlewares`, `HealthHandler`, `MetricsRegisterer`,
   `MetricsHandler`, `NewSpanTracer`, `InjectTraceContext`, `Config.RequestTimeout`.
   Owns RFC 9457 Problem Details (`pkg/problem`): `AbortWithProblem`, `ClassifyError`,
@@ -212,11 +212,11 @@ require (
 - **`platform-pgcommon/v2` v2.2.1** — PostgreSQL pool (`pgx/v5`) via `pgcommon.ConfigFromEnv()`,
   migrations (`pkg/migrate.Runner`), `RunInTx`, constraint helpers (`IsUniqueViolation`, etc.),
   `pgmetrics.InitWithIdentity`. `pgcommon.Config.Tracer` wired via `gincommon.NewSpanTracer`.
-- **`platform-events/v2` v2.4.0** — SNS publishing via `events.NewSNSPublisher` + `events.WithCodec`.
+- **`platform-events/v2` v2.7.0** — SNS publishing via `events.NewSNSPublisher` + `events.WithCodec`.
   Three publishers per notifier (one per `EventType` attribute — dept, plan, role) so SQS filter
   policies can route each to its own queue. `aws-sdk-go-v2/service/glue` for startup schema lookup.
   No transactional outbox, no SQS consumer. `iam-keycloakclient` is not a dependency.
-- **`platform-audit` v0.1.2** — AL-5 delivery: `auditoutbox` (Enqueuer, Runner, `AdoptAsBuilt`,
+- **`platform-audit` v0.1.4** — AL-5 delivery: `auditoutbox` (Enqueuer, Runner, `AdoptAsBuilt`,
   `ApplySchema`, `CheckEnqueueAccess`, `Requeue`/`Discard`/`Resolve`), `config.FromLookup` for
   every `AUDIT_*` variable (malformed → startup fails), `audit.InitMetrics` (`platform_audit_*`),
   `audittest` in tests. `audittypecheck` is a `go.mod` tool (`make audit-typecheck`).
