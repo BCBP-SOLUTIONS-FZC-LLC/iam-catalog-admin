@@ -5,8 +5,13 @@
 #
 # Creates:
 #   1 SNS topic  — iam-catalog-events
-#   4 SQS queues — catalog-orgm-q + DLQ, catalog-groupmap-q + DLQ
-#   2 SNS→SQS subscriptions — each filtered to EventType=DepartmentCatalogChanged
+#   8 SQS queues — catalog-orgm-q + DLQ, catalog-groupmap-q + DLQ,
+#                  catalog-groupmap-roles-q + DLQ, catalog-realm-q + DLQ
+#   4 SNS→SQS subscriptions — event-type filtered per consumer:
+#     catalog-orgm-q           ← DepartmentCatalogChanged + PlanCatalogChanged + RoleCatalogChanged
+#     catalog-groupmap-q       ← DepartmentCatalogChanged
+#     catalog-groupmap-roles-q ← RoleCatalogChanged
+#     catalog-realm-q          ← RoleCatalogChanged
 #   1 Glue registry — iam-catalog-events
 #   3 Glue schemas  — DepartmentCatalogChanged, PlanCatalogChanged, and RoleCatalogChanged,
 #                     registered from the JSON Schema files events.GlueCodec ships
@@ -102,25 +107,41 @@ aws sns create-topic --name iam-catalog-events >/dev/null
 # SQS queues — one per downstream consumer (+ DLQ each)
 # ────────────────────────────────────────────────────────────────────────
 
-# iam-org-membership: clears om:departments immediately on receipt
+# iam-org-membership: handles DepartmentCatalogChanged, PlanCatalogChanged,
+# and RoleCatalogChanged on a single queue (catalog_consumer.go).
 create_queue_with_dlq catalog-orgm-q
 
-# iam-group-mapping: clears gm:departments immediately on receipt
-# (consumer not yet implemented — Gap-14; queue provisioned so local dev
-# can observe the full fan-out without waiting for the consumer to ship)
+# iam-group-mapping: clears gm:departments on DepartmentCatalogChanged.
 create_queue_with_dlq catalog-groupmap-q
 
+# iam-group-mapping: clears gm:roles on RoleCatalogChanged (ADR-0009).
+create_queue_with_dlq catalog-groupmap-roles-q
+
+# iam-realm-provisioner: updates Keycloak requires-mfa on RoleCatalogChanged.
+create_queue_with_dlq catalog-realm-q
+
 # ────────────────────────────────────────────────────────────────────────
-# SNS→SQS subscriptions — DepartmentCatalogChanged events only
+# SNS→SQS subscriptions — per-consumer event-type filters
 # ────────────────────────────────────────────────────────────────────────
 
 # Filter policy matches the `EventType` MessageAttribute set by SNSEventNotifier
 # (internal/adapter/outbound/events/sns_notifier.go).
-subscribe_queue iam-catalog-events catalog-orgm-q \
-  '{"EventType": ["DepartmentCatalogChanged"]}'
 
+# iam-org-membership receives all three catalog event types on one queue.
+subscribe_queue iam-catalog-events catalog-orgm-q \
+  '{"EventType": ["DepartmentCatalogChanged", "PlanCatalogChanged", "RoleCatalogChanged"]}'
+
+# iam-group-mapping department consumer (gm:departments cache invalidation).
 subscribe_queue iam-catalog-events catalog-groupmap-q \
   '{"EventType": ["DepartmentCatalogChanged"]}'
+
+# iam-group-mapping role consumer (gm:roles cache invalidation, ADR-0009).
+subscribe_queue iam-catalog-events catalog-groupmap-roles-q \
+  '{"EventType": ["RoleCatalogChanged"]}'
+
+# iam-realm-provisioner role consumer (Keycloak requires-mfa sync, ADR-0009).
+subscribe_queue iam-catalog-events catalog-realm-q \
+  '{"EventType": ["RoleCatalogChanged"]}'
 
 # ────────────────────────────────────────────────────────────────────────
 # Glue Schema Registry — last, so the compose healthcheck (get-schema) only
@@ -165,6 +186,6 @@ schema_count=$(aws glue list-schemas --registry-id RegistryName=iam-catalog-even
 
 echo "Floci init complete."
 echo "  SNS topics:        ${topic_count} (expected 1)"
-echo "  SQS queues+DLQs:   ${queue_count} (expected 4 = 2 pairs)"
-echo "  SNS subscriptions: ${sub_count} (expected 2)"
+echo "  SQS queues+DLQs:   ${queue_count} (expected 8 = 4 pairs)"
+echo "  SNS subscriptions: ${sub_count} (expected 4)"
 echo "  Glue schemas:      ${schema_count} (expected 3)"

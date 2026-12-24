@@ -72,7 +72,7 @@ info:
           ├── catalog-groupmap-q (SQS)        → iam-group-mapping  clears gm:departments
           │
           │  EventType = PlanCatalogChanged
-          ├── catalog-orgm-plans-q (SQS)      → iam-org-membership clears om:plans
+          ├── catalog-orgm-q (SQS)            → iam-org-membership clears om:plans
           │
           │  EventType = RoleCatalogChanged
           ├── catalog-orgm-q (SQS)            → iam-org-membership clears om:roles
@@ -81,9 +81,9 @@ info:
                                                   Keycloak requires-mfa realm role
     ```
 
-    `catalog-orgm-q` receives both `DepartmentCatalogChanged` and
-    `RoleCatalogChanged` via a combined filter policy
-    `{ "EventType": ["DepartmentCatalogChanged", "RoleCatalogChanged"] }`;
+    `catalog-orgm-q` receives `DepartmentCatalogChanged`, `PlanCatalogChanged`,
+    and `RoleCatalogChanged` via a combined filter policy
+    `{ "EventType": ["DepartmentCatalogChanged", "PlanCatalogChanged", "RoleCatalogChanged"] }`;
     each queue's filter policy is owned by the consuming service's
     infrastructure definition.
 

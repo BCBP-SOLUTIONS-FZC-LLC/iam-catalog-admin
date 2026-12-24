@@ -1,17 +1,17 @@
 # Terraform — iam-catalog-events SNS topic + downstream SQS queues
 #
-# Gap-12 fix: provisions the messaging infrastructure for the
-# DepartmentCatalogChanged event so iam-catalog-admin can notify downstream
-# consumers (iam-org-membership, iam-group-mapping) immediately after a
-# department write instead of relying on TTL expiry (~10 min worst case).
+# Provisions the full messaging topology for all three catalog event types:
+#   DepartmentCatalogChanged — CAT-1/2 dept writes
+#   PlanCatalogChanged       — CAT-5/5a plan writes
+#   RoleCatalogChanged       — CAT-R1/R3 role writes (ADR-0009)
 #
 # Apply order:
 #   1. SNS topic (iam-catalog-events)
-#   2. SQS queues + DLQs (catalog-orgm-q, catalog-groupmap-q)
-#   3. SNS subscriptions (topic → each queue with filter)
+#   2. SQS queues + DLQs (all four consumer queues)
+#   3. SNS subscriptions (topic → each queue with per-consumer filter)
 #   4. Queue policies (allow SNS to publish)
 #   5. Glue Schema Registry (iam-catalog-events); schema-registry.yml
-#      registers DepartmentCatalogChanged into it
+#      registers all three schemas into it
 #   6. Set CATALOG_SNS_TOPIC_ARN and GLUE_REGISTRY_NAME in iam-catalog-admin
 #      Helm values
 #
@@ -24,16 +24,16 @@ resource "aws_sns_topic" "iam_catalog_events" {
   name = "iam-catalog-events"
   tags = {
     service = "iam-catalog-admin"
-    purpose = "DepartmentCatalogChanged event notifications (Gap-12)"
+    purpose = "DepartmentCatalogChanged, PlanCatalogChanged, RoleCatalogChanged"
   }
 }
 
 # ── 2. SQS Queues + DLQs ─────────────────────────────────────────────────
 
-# Queue for iam-org-membership
+# iam-org-membership: single queue for all three catalog event types
 resource "aws_sqs_queue" "catalog_orgm_dlq" {
-  name                       = "catalog-orgm-q-dlq"
-  message_retention_seconds  = 345600   # 4 days
+  name                      = "catalog-orgm-q-dlq"
+  message_retention_seconds = 345600 # 4 days
 }
 
 resource "aws_sqs_queue" "catalog_orgm_q" {
@@ -45,10 +45,10 @@ resource "aws_sqs_queue" "catalog_orgm_q" {
   })
 }
 
-# Queue for iam-group-mapping (consumer implemented in group-mapping Sep-19)
+# iam-group-mapping: department cache invalidation (gm:departments)
 resource "aws_sqs_queue" "catalog_groupmap_dlq" {
-  name                       = "catalog-groupmap-q-dlq"
-  message_retention_seconds  = 345600   # 4 days
+  name                      = "catalog-groupmap-q-dlq"
+  message_retention_seconds = 345600 # 4 days
 }
 
 resource "aws_sqs_queue" "catalog_groupmap_q" {
@@ -60,37 +60,94 @@ resource "aws_sqs_queue" "catalog_groupmap_q" {
   })
 }
 
-# ── 3. SNS Subscriptions ──────────────────────────────────────────────────
+# iam-group-mapping: role cache invalidation (gm:roles, ADR-0009)
+resource "aws_sqs_queue" "catalog_groupmap_roles_dlq" {
+  name                      = "catalog-groupmap-roles-q-dlq"
+  message_retention_seconds = 345600 # 4 days
+}
 
-# iam-catalog-events → catalog-orgm-q (iam-org-membership)
-resource "aws_sns_topic_subscription" "catalog_orgm" {
-  topic_arn            = aws_sns_topic.iam_catalog_events.arn
-  protocol             = "sqs"
-  endpoint             = aws_sqs_queue.catalog_orgm_q.arn
-  filter_policy        = jsonencode({
-    EventType = ["DepartmentCatalogChanged"]
+resource "aws_sqs_queue" "catalog_groupmap_roles_q" {
+  name                       = "catalog-groupmap-roles-q"
+  visibility_timeout_seconds = 30
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.catalog_groupmap_roles_dlq.arn
+    maxReceiveCount     = 5
   })
-  # Raw delivery is required: the platform-events SQS consumer parses the
-  # message body as the event envelope and does not unwrap an SNS
-  # notification wrapper, so `false` would fail every message downstream.
+}
+
+# iam-realm-provisioner: Keycloak requires-mfa sync on role changes (ADR-0009)
+resource "aws_sqs_queue" "catalog_realm_dlq" {
+  name                      = "catalog-realm-q-dlq"
+  message_retention_seconds = 345600 # 4 days
+}
+
+resource "aws_sqs_queue" "catalog_realm_q" {
+  name                       = "catalog-realm-q"
+  visibility_timeout_seconds = 30
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.catalog_realm_dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+# ── 3. SNS Subscriptions ──────────────────────────────────────────────────
+# Raw delivery is required: the platform-events SQS consumer parses the
+# message body as the event envelope and does not unwrap an SNS wrapper.
+
+# iam-org-membership: all three catalog event types on one queue
+resource "aws_sns_topic_subscription" "catalog_orgm" {
+  topic_arn = aws_sns_topic.iam_catalog_events.arn
+  protocol  = "sqs"
+  endpoint  = aws_sqs_queue.catalog_orgm_q.arn
+  filter_policy = jsonencode({
+    EventType = ["DepartmentCatalogChanged", "PlanCatalogChanged", "RoleCatalogChanged"]
+  })
   raw_message_delivery = true
 }
 
-# iam-catalog-events → catalog-groupmap-q (iam-group-mapping)
+# iam-group-mapping: department cache invalidation
 resource "aws_sns_topic_subscription" "catalog_groupmap" {
-  topic_arn            = aws_sns_topic.iam_catalog_events.arn
-  protocol             = "sqs"
-  endpoint             = aws_sqs_queue.catalog_groupmap_q.arn
-  filter_policy        = jsonencode({
+  topic_arn = aws_sns_topic.iam_catalog_events.arn
+  protocol  = "sqs"
+  endpoint  = aws_sqs_queue.catalog_groupmap_q.arn
+  filter_policy = jsonencode({
     EventType = ["DepartmentCatalogChanged"]
   })
-  # Raw delivery is required: the platform-events SQS consumer parses the
-  # message body as the event envelope and does not unwrap an SNS
-  # notification wrapper, so `false` would fail every message downstream.
+  raw_message_delivery = true
+}
+
+# iam-group-mapping: role cache invalidation (ADR-0009)
+resource "aws_sns_topic_subscription" "catalog_groupmap_roles" {
+  topic_arn = aws_sns_topic.iam_catalog_events.arn
+  protocol  = "sqs"
+  endpoint  = aws_sqs_queue.catalog_groupmap_roles_q.arn
+  filter_policy = jsonencode({
+    EventType = ["RoleCatalogChanged"]
+  })
+  raw_message_delivery = true
+}
+
+# iam-realm-provisioner: Keycloak requires-mfa sync (ADR-0009)
+resource "aws_sns_topic_subscription" "catalog_realm" {
+  topic_arn = aws_sns_topic.iam_catalog_events.arn
+  protocol  = "sqs"
+  endpoint  = aws_sqs_queue.catalog_realm_q.arn
+  filter_policy = jsonencode({
+    EventType = ["RoleCatalogChanged"]
+  })
   raw_message_delivery = true
 }
 
 # ── 4. SQS Queue Policies ────────────────────────────────────────────────
+
+locals {
+  all_consumer_queue_arns = [
+    aws_sqs_queue.catalog_orgm_q.arn,
+    aws_sqs_queue.catalog_groupmap_q.arn,
+    aws_sqs_queue.catalog_groupmap_roles_q.arn,
+    aws_sqs_queue.catalog_realm_q.arn,
+  ]
+}
 
 data "aws_iam_policy_document" "catalog_orgm_q_policy" {
   statement {
@@ -138,14 +195,59 @@ resource "aws_sqs_queue_policy" "catalog_groupmap_q" {
   policy    = data.aws_iam_policy_document.catalog_groupmap_q_policy.json
 }
 
+data "aws_iam_policy_document" "catalog_groupmap_roles_q_policy" {
+  statement {
+    sid    = "AllowSNSFromCatalogEvents"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.catalog_groupmap_roles_q.arn]
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_sns_topic.iam_catalog_events.arn]
+    }
+  }
+}
+
+resource "aws_sqs_queue_policy" "catalog_groupmap_roles_q" {
+  queue_url = aws_sqs_queue.catalog_groupmap_roles_q.url
+  policy    = data.aws_iam_policy_document.catalog_groupmap_roles_q_policy.json
+}
+
+data "aws_iam_policy_document" "catalog_realm_q_policy" {
+  statement {
+    sid    = "AllowSNSFromCatalogEvents"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.catalog_realm_q.arn]
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_sns_topic.iam_catalog_events.arn]
+    }
+  }
+}
+
+resource "aws_sqs_queue_policy" "catalog_realm_q" {
+  queue_url = aws_sqs_queue.catalog_realm_q.url
+  policy    = data.aws_iam_policy_document.catalog_realm_q_policy.json
+}
+
 # ── 5. Glue Schema Registry ───────────────────────────────────────────────
-# Single-producer registry: DepartmentCatalogChanged is Glue-framed like
-# every other IAM event. The schema itself is registered by
-# .github/workflows/schema-registry.yml (schema-gov register), not Terraform.
+# All three schemas are registered by .github/workflows/schema-registry.yml
+# (schema-gov register), not Terraform. Only the registry itself lives here.
 
 resource "aws_glue_registry" "iam_catalog_events" {
   registry_name = "iam-catalog-events"
-  description   = "iam-catalog-admin produced event schemas (DepartmentCatalogChanged)"
+  description   = "iam-catalog-admin produced event schemas (DepartmentCatalogChanged, PlanCatalogChanged, RoleCatalogChanged)"
   tags = {
     service = "iam-catalog-admin"
   }
@@ -174,12 +276,12 @@ resource "aws_glue_registry" "iam_catalog_events" {
 # ── Outputs ───────────────────────────────────────────────────────────────
 
 output "iam_catalog_events_topic_arn" {
-  description = "Set this as CATALOG_SNS_TOPIC_ARN in iam-catalog-admin Helm values to activate real event publishing"
+  description = "Set as CATALOG_SNS_TOPIC_ARN in iam-catalog-admin Helm values"
   value       = aws_sns_topic.iam_catalog_events.arn
 }
 
 output "iam_catalog_events_registry_name" {
-  description = "Set this as GLUE_REGISTRY_NAME in iam-catalog-admin Helm values (required with CATALOG_SNS_TOPIC_ARN in production/staging)"
+  description = "Set as GLUE_REGISTRY_NAME in iam-catalog-admin Helm values"
   value       = aws_glue_registry.iam_catalog_events.registry_name
 }
 
@@ -189,6 +291,16 @@ output "catalog_orgm_q_url" {
 }
 
 output "catalog_groupmap_q_url" {
-  description = "Set as CATALOG_SQS_QUEUE_URL in iam-group-mapping Helm values"
+  description = "Set as CATALOG_SQS_QUEUE_URL in iam-group-mapping Helm values (DepartmentCatalogChanged)"
   value       = aws_sqs_queue.catalog_groupmap_q.url
+}
+
+output "catalog_groupmap_roles_q_url" {
+  description = "Set as CATALOG_ROLES_SQS_QUEUE_URL in iam-group-mapping Helm values (RoleCatalogChanged)"
+  value       = aws_sqs_queue.catalog_groupmap_roles_q.url
+}
+
+output "catalog_realm_q_url" {
+  description = "Set as CATALOG_SQS_QUEUE_URL in iam-realm-provisioner Helm values (RoleCatalogChanged)"
+  value       = aws_sqs_queue.catalog_realm_q.url
 }

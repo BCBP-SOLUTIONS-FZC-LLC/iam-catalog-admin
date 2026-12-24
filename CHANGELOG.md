@@ -13,6 +13,40 @@ history (§ "Revision history").
 
 ## [Unreleased]
 
+### Fixed — Cross-service compatibility audit (2026-12-23)
+
+Fixes identified during compatibility audit against `iam-org-membership`,
+`iam-group-mapping`, and `iam-realm-provisioner`:
+
+- **`RoleCatalogChanged` payload:** Removed `omitempty` from `tenant_id` in
+  `roleCatalogChangedData` (`sns_notifier.go`). Platform-default role changes now
+  publish `"tenant_id": null` explicitly instead of omitting the field, allowing
+  consumers to distinguish "platform default changed" from a malformed event.
+  Consumers using `*string` or `*uuid.UUID` decode correctly; the JSON schema already
+  declared `tenant_id` as `type ["string","null"]`.
+- **Migration `000005_roles.up.sql`:** Platform-default role seed now uses fixed
+  deterministic UUIDs (`00000001-0001-0001-0001-00000000000N`, N=1–6) instead of
+  `gen_random_uuid()`. Stable across every environment; matches the fixed-UUID scheme
+  already used by `iam-group-mapping/deploy/local/postgres-init/04-catalog-roles.sh`.
+  Safe to change — the `:main` image predating migration 000005 was never deployed.
+- **Messaging topology — `scripts/init-floci.sh`:** Added `catalog-groupmap-roles-q`
+  + DLQ and `catalog-realm-q` + DLQ. Updated `catalog-orgm-q` subscription filter
+  from `DepartmentCatalogChanged` only to all three event types
+  (`DepartmentCatalogChanged`, `PlanCatalogChanged`, `RoleCatalogChanged`). Added
+  subscriptions for the two new queues with `RoleCatalogChanged` filter. Summary
+  counts updated: 8 queues (4 pairs), 4 subscriptions.
+- **Messaging topology — `deploy/messaging/sns_infrastructure.tf.example`:** Same
+  additions as `init-floci.sh` — two new queue pairs, two new subscriptions, two new
+  queue policies, two new Terraform outputs (`catalog_groupmap_roles_q_url`,
+  `catalog_realm_q_url`). All consumer queues now documented with correct event-type
+  filter policies.
+- **`deploy/messaging/README.md`:** Updated architecture diagram, status table, local
+  dev resource table, and "What Infra Must Do" checklist to reflect the full 4-queue
+  topology.
+- **`sns_notifier.go` comment:** Corrected stale `catalog-orgm-plans-q` reference
+  (never existed) to `catalog-orgm-q` — all three event types go to the same
+  org-membership queue.
+
 ### Added — Company Defined Roles (ADR-0009 Option C, 2026-12-21)
 
 Role catalog API and event pipeline implementing ADR-0009 "Company Defined Roles":
