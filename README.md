@@ -1,40 +1,40 @@
 # iam-catalog-admin
 
-Catalog / Admin Config Service — the authoritative system of record for the platform's two
-**global, non-tenant-scoped** reference catalogs: the department catalog and the plan entitlement
-catalog. Extracted from Org & Membership (`iam-org-membership`) per ADR-0007 Wave 1 — the
-lowest-risk cut of that decomposition, since neither table ever carried a `tenant_id`, was
-RLS-protected, or participated in Core's I-8 hot-path SQL join.
+Catalog / Admin Config Service — the authoritative system of record for the platform's **three**
+reference catalogs: `departments` (global, non-tenant-scoped), `plans` (global, non-tenant-scoped),
+and `roles` (tenant-scoped, ADR-0009). Departments and plans were extracted from Org & Membership
+(`iam-org-membership`) per ADR-0007 Wave 1; roles were added per ADR-0009 (implemented 2026-12-21).
 
 **Repository:** `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`
-**Module:** Go 1.26.11 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
-**Design:** Refines ADR-0007's decomposition rationale; LLD **v1.60** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The seven-phase Wave-1 rollout this extraction followed is complete (LLD §19) — this repo is `iam-org-membership`'s sole system of record for both tables, with no local fallback on its side.
+**Module:** Go 1.27.5 · private module · deployed as a single binary from one image (`cmd/catalog-admin-config`)
+**Design:** Refines ADR-0007 (departments/plans) and ADR-0009 (roles); LLD **v1.64** (`docs/lld/iam-lld-catalog-admin-config-service.md`). The Wave-1 rollout is complete — this repo is `iam-org-membership`'s sole system of record for all three catalogs.
 
 ---
 
 ## Mental model
 
-Two tables, no tenants. `departments` is the operator-managed list of departments a
-tenant may activate (Engineering, Design, Procurement, Finance, Legal, Tender / BD, Contracts,
-Planning, HSE, QA / QC, plus operator-added entries). `plans` is the per-tier baseline entitlement catalog (`starter`/`pro`/`enterprise`) that
-every tenant's *effective* feature set is computed against — this service owns the baseline only;
-Core Org & Membership owns the per-tenant override delta (`tenants.feature_flags`) and performs the
-merge at its own I-8 read time. This service never sees tenant data and is not on any hot path —
-writes are rare and operator-driven; reads are cached and served from a snapshot that is always
-allowed to be briefly stale (LLD §6, §9). A successful CAT-1/CAT-2 write publishes a
-`DepartmentCatalogChanged` event and a successful CAT-5 write publishes a `PlanCatalogChanged`
-event to `iam-catalog-events` (SNS) best-effort, dropping worst-case downstream propagation from
-~11 minutes to <1 second when consumers are subscribed (Gap-12 / om:plans gap).
-Every CAT-1/CAT-2/CAT-5 write is also audited in the Audit Log Service: the write's own
-transaction enqueues the entry into `pending_audit_entries`, and `platform-audit`'s outbox Runner
-delivers it to Audit Log's AL-5 direct-write ingest — never on the request path, so a down Audit Log never
-fails or slows a write (CAT-D14, LLD §7.6.1).
+Three catalogs. `departments` is the operator-managed list of departments a tenant may activate
+(Engineering, Design, Procurement, Finance, Legal, Tender / BD, Contracts, Planning, HSE, QA / QC,
+plus operator-added entries). `plans` is the per-tier baseline entitlement catalog
+(`starter`/`pro`/`enterprise`) — this service owns the baseline only; Core Org & Membership owns
+the per-tenant override delta (`tenants.feature_flags`) and performs the merge at its own I-8 read
+time. `roles` (ADR-0009) is the tenant-scoped role catalog — platform-default roles (`tenant_owner`,
+`tenant_admin`, `tender_admin`, `director`, `managing_director`, `member`) have `tenant_id IS NULL`;
+tenant admins manage custom roles via CAT-R1/R3. This service never sees tenant PII and is not on
+any hot path — writes are rare and operator/admin-driven; department and plan reads are cached.
+Every successful write publishes a best-effort cache-invalidation event to `iam-catalog-events` (SNS):
+`DepartmentCatalogChanged` (CAT-1/2), `PlanCatalogChanged` (CAT-5/5a), `RoleCatalogChanged`
+(CAT-R1/R3), dropping worst-case downstream propagation from ~11 minutes to <1 second.
+Every CAT-1/CAT-2/CAT-5/CAT-R1/CAT-R3 write is audited: the write's own transaction enqueues the
+entry into `pending_audit_entries`, and `platform-audit`'s outbox Runner delivers it to Audit Log's
+AL-5 direct-write ingest — never on the request path (CAT-D14, LLD §7.6.1).
 
 | This service owns | It does NOT own |
 |---|---|
 | `departments` — the global department catalog, operator-managed lifecycle (create, rename, retire; never hard-deleted) | Credentials, MFA, JWT issuance (Keycloak) |
 | `plans` — the three-tier baseline entitlement catalog (limits, SSO flag, branding level, `feature_set`) | The per-tenant feature-flag override delta (`tenants.feature_flags` — Core Org & Membership) |
-| `pending_audit_entries` — a transient delivery buffer for CAT-1/2/5 audit entries (deleted on delivery) | The audit trail itself (Audit Log Service — system of record for the entries) |
+| `roles` — the tenant-scoped role catalog (ADR-0009): 6 platform defaults + tenant custom roles | Role assignments (Org & Membership owns them) |
+| `pending_audit_entries` — a transient delivery buffer for CAT-1/2/5/R1/R3 audit entries (deleted on delivery) | The audit trail itself (Audit Log Service — system of record for the entries) |
 | — | Pricing / billing data (Billing Service) |
 | — | Usage metering against the entitlement ceilings this service defines (Usage & Metering Service) |
 | — | The I-8 hot-path entitlement merge itself (AuthZ Enrichment, via Core) |
@@ -181,12 +181,12 @@ iam-catalog-admin/
 │       └── outbound/
 │           ├── postgres/              # Repository impls (+ in-transaction audit enqueue via platform-audit, audit_outbox.go) + migrations 000001_init_schema (full schema + all plan columns + corrected seed values) (also the pending_audit_entries buffer and plan_trial_profiles with the ENT-D6 seed)
 │           ├── valkey/                # Cache adapter (go-redis/v9) — advisory only
-│           ├── events/                # SNSEventNotifier (two publishers: dept + plan) / NoopEventNotifier, GlueCodec + ValidatingCodec, embedded schemas (department_catalog_changed.json, plan_catalog_changed.json)
+│           ├── events/                # SNSEventNotifier (three publishers: dept + plan + role) / NoopEventNotifier, GlueCodec + ValidatingCodec, embedded schemas (department_catalog_changed.json, plan_catalog_changed.json, role_catalog_changed.json)
 │           └── metrics/               # iam_catalog_admin_* metrics, built with gincommon's Tier 3 constructors
 ├── pkg/requestctx/                    # Typed RequestContext{UserID, TenantID, Roles}
 ├── pkg/pgstate/                       # SQLSTATE class helpers shared by the HTTP and postgres adapters
 ├── docs/
-│   ├── lld/                           # LLD v1.60 — §16 Decision Register + open-question register, §17 error taxonomy
+│   ├── lld/                           # LLD v1.64 — §16 Decision Register + open-question register, §17 error taxonomy
 │   ├── observability/                 # Observability Standard: identity/tiers/CI, generated metric inventory, renamed metrics, alert runbooks
 │   ├── architecture/                  # Mermaid diagrams inlined in ARCHITECTURE.md
 │   └── swagger/                       # Generated REST contract (make swag) — not hand-authored
@@ -235,12 +235,12 @@ cache (`cat:departments`/`cat:plans`, 60s TTL) fronts Postgres for the two publi
 
 | Library | Version | Purpose |
 |---|---|---|
-| `platform-gincommon/v2` | v2.6.0 | HTTP middleware (incl. the 30 s request timeout), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), metrics (`MetricsHandler`, Tier 3 constructors, `NewSharedHistogramVec`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), the observability registry and `metricslint` |
-| `platform-pgcommon/v2` | v2.0.2 | pgx/v5 pool, migrations, statement/lock timeouts (`SET LOCAL` per transaction), structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsQueryCanceled`/`IsSystemError`/`IsLockNotAvailable`/`SQLState`), `platform_db_*` metrics — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
-| `platform-events/v2` | v2.3.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Two publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged`) so SQS filter policies can route each independently. Owns `platform_messages_published_total` and `platform_dependency_request_seconds` |
-| `platform-audit` | v0.1.1 | AL-5 audit delivery in outbox mode: `auditoutbox.Enqueuer` (in-transaction enqueue), `auditoutbox.Runner` (leased claim, retry/backoff, parking), the `pending_audit_entries` schema adoption, `AUDIT_*` config (`config.FromLookup`), `platform_audit_*` metrics and the `audittypecheck` lint |
+| `platform-gincommon/v2` | v2.12.0 | HTTP middleware (incl. the 30 s request timeout), Zap logging, OTel tracing (`InitTracingWithConfig`, `NewSpanTracer`), metrics (`MetricsHandler`, Tier 3 constructors, `NewSharedHistogramVec`), RFC 9457 Problem Details (`pkg/problem`, `gincommon.AbortWithProblem`), the observability registry and `metricslint` |
+| `platform-pgcommon/v2` | v2.2.1 | pgx/v5 pool, migrations, statement/lock timeouts (`SET LOCAL` per transaction), structured error helpers (`IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsQueryCanceled`/`IsSystemError`/`IsLockNotAvailable`/`SQLState`), `platform_db_*` metrics — used **without** the `GUCProvider` option, since there is no RLS/tenant GUC to bridge |
+| `platform-events/v2` | v2.6.0 | SNS publishing via `events.NewSNSPublisher` + `config.LoadSNS()`, with a `WithCodec` Glue codec (no outbox, no SQS consumer). Three publishers: one per event type (`DepartmentCatalogChanged` / `PlanCatalogChanged` / `RoleCatalogChanged`) so SQS filter policies can route each independently. Owns `platform_messages_published_total` and `platform_dependency_request_seconds` |
+| `platform-audit` | v0.1.3 | AL-5 audit delivery in outbox mode: `auditoutbox.Enqueuer` (in-transaction enqueue), `auditoutbox.Runner` (leased claim, retry/backoff, parking), the `pending_audit_entries` schema adoption, `AUDIT_*` config (`config.FromLookup`), `platform_audit_*` metrics and the `audittypecheck` lint |
 
-**Direct dependency: `platform-events/v2` v2.3.0** — SNS publishing goes through
+**Direct dependency: `platform-events/v2` v2.6.0** — SNS publishing goes through
 `platform-events.Publisher` (`events.NewSNSPublisher`). There's no transactional outbox and no SQS
 consumer. The payload is **Glue-framed like every IAM event**: `events.WithCodec(ValidatingCodec(GlueCodec))`
 validates it against the embedded schema and prepends the Glue header, with the version resolved
@@ -303,7 +303,7 @@ P-6.
 
 ### Prerequisites
 
-- Go 1.26.11+ (must match `go.mod`)
+- Go 1.27.5+ (must match `go.mod`)
 - Docker (for Postgres + Valkey — `make docker-up`, and for the testcontainers-backed
   `test-postgres`/`test-e2e` tiers)
 - `GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/*` for the private `platform-*` modules
@@ -592,7 +592,7 @@ reconcile, unlike `iam-org-membership`'s `cmd/reconciler`. The audit delivery lo
 make build   # bin/catalog-admin-config
 ```
 
-Three-stage `Dockerfile`, every base image pinned to a SHA digest: a `golang:1.26.11-alpine`
+Three-stage `Dockerfile`, every base image pinned to a SHA digest: a `golang:1.27.5-alpine`
 builder; a `debian:bookworm-slim` `certs` stage, whose patched CA bundle (ca-certificates
 deb12u2, DLA-4845-1) replaces distroless's until distroless ships it; and the
 `gcr.io/distroless/static-debian12:nonroot` runtime (no shell, non-root UID 65532), into which
@@ -793,7 +793,7 @@ the same tier the equivalent existing test lives in (see **Testing** above) befo
 | [`VERSIONING.md`](VERSIONING.md) | SemVer scope, release process, compatibility matrix |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |
 | [`docs/observability/`](docs/observability/README.md) | Observability Standard implementation: identity, metric tiers, generated metric inventory, renamed metrics, alert runbooks |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.60 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD v1.64 — §16 Decision Register + open-question register, §17 error taxonomy, §19 migration strategy |
 
 ---
 

@@ -88,7 +88,7 @@ func run(m *testing.M) int {
 		return 1
 	}
 	binaryPath = bin
-	adminDSN = envOr("E2E_PG_ADMIN_URL", "postgres://catalog_admin_app:changeme@localhost:5535/catalog_admin?sslmode=disable")
+	adminDSN = envOr("E2E_PG_ADMIN_URL", "postgres://postgres:changeme@localhost:5535/catalog_admin?sslmode=disable")
 	valkeyURL = envOr("E2E_VALKEY_URL", "redis://localhost:6381/9")
 	awsEndpoint = envOr("E2E_AWS_ENDPOINT_URL", "http://localhost:4568")
 

@@ -18,10 +18,10 @@ import (
 // Downstream consumers subscribe to the topic via SQS (EventType filter):
 //
 //	DepartmentCatalogChanged:
-//	- iam-org-membership    → catalog-orgm-q           → clears om:departments (Gap-12 fix)
+//	- iam-org-membership    → catalog-orgm-q            → clears om:departments
 //	- iam-group-mapping     → catalog-groupmap-q        → clears gm:departments
 //	PlanCatalogChanged:
-//	- iam-org-membership    → catalog-orgm-plans-q      → clears om:plans (om:plans gap closed)
+//	- iam-org-membership    → catalog-orgm-q            → clears om:plans (same queue, all three types)
 //	RoleCatalogChanged:
 //	- iam-org-membership    → catalog-orgm-q            → clears om:roles
 //	- iam-group-mapping     → catalog-groupmap-roles-q  → clears gm:roles
@@ -167,9 +167,12 @@ func (n *SNSEventNotifier) NotifyDepartmentChanged(ctx context.Context, departme
 }
 
 // roleCatalogChangedData is the payload embedded in RoleCatalogChanged.
+// TenantID is null (not absent) for platform-default role changes so consumers
+// can distinguish "platform default changed" from a malformed event. The JSON
+// schema declares tenant_id as type ["string","null"], so null is always valid.
 type roleCatalogChangedData struct {
 	RoleID      string  `json:"role_id"`
-	TenantID    *string `json:"tenant_id,omitempty"`
+	TenantID    *string `json:"tenant_id"`
 	Name        string  `json:"name"`
 	RequiresMFA bool    `json:"requires_mfa"`
 	IsActive    bool    `json:"is_active"`

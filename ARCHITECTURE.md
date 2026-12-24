@@ -2,7 +2,7 @@
 
 This document describes the internal structure, dependency rules, and runtime data flows of `iam-catalog-admin`.
 
-`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.26.11) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.60) and ADR-0009 (Company Defined Roles, 2026-12-21). It owns the platform's **three** reference catalogs:
+`iam-catalog-admin` is a **private Go service** (`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-catalog-admin`, Go 1.27.5) deployed as a containerised microservice (HPA 2–4 replicas), refining the platform's decomposition ADR-0007 (LLD v1.64) and ADR-0009 (Company Defined Roles, 2026-12-21). It owns the platform's **three** reference catalogs:
 
 - **`departments`** — global, non-tenant-scoped operator-managed list; extracted from Org & Membership per ADR-0007 Wave 1.
 - **`plans`** — global, non-tenant-scoped three-tier entitlement catalog; extracted per ADR-0007 Wave 1.
@@ -303,7 +303,7 @@ repository port or service signature changed.
 
 ## Audit delivery
 
-Delivery is `platform-audit` v0.1.1 in outbox mode (iam-adopters §5.2). `newAuditOutbox`
+Delivery is `platform-audit` v0.1.3 in outbox mode (iam-adopters §5.2). `newAuditOutbox`
 (`cmd/catalog-admin-config/audit_delivery.go`) builds one `auditoutbox.Enqueuer`, injected into
 both repositories (`WithAuditEnqueuer`), and one `auditoutbox.Runner` per pod on the app pool —
 `pending_audit_entries` has no RLS, so that pool sees every row. The Runner delivers rows to Audit
@@ -368,7 +368,7 @@ sequenceDiagram
   `catalog-admin-config audit-admin` (requeue / discard / resolve over `auditoutbox`'s audited helpers).
 - **Taxonomy** — all four entry types, including CAT-5a's `config.plan.trial_profile.updated`
   (iam-audit-log v0.2.0), are in Audit Log's taxonomy; `test/unit/audit_types_test.go` and
-  `make audit-typecheck` check them against the copy platform-audit v0.1.2 pins.
+  `make audit-typecheck` check them against the copy platform-audit v0.1.3 pins.
 - **Metadata cap** — `capMetadata` keeps each entry's `metadata` within AL-5's 8 KiB limit: an
   oversized entry (a large `feature_set` replacement, a very long name) records `truncated: true`
   plus the sorted `changed_fields` (or only `changed_field_count`) instead of before/after values,
@@ -980,7 +980,7 @@ lifecycle").
 | [`.claude/operations.md`](.claude/operations.md) | Security, observability, configuration, CI/CD |
 | [`.claude/development-guide.md`](.claude/development-guide.md) | Design decisions, extending, workflow, troubleshooting, error codes |
 | [`docs/architecture/README.md`](docs/architecture/README.md) | Standalone Mermaid diagram set index (the `.mmd` files embedded above) |
-| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.60) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
+| [`docs/lld/iam-lld-catalog-admin-config-service.md`](docs/lld/iam-lld-catalog-admin-config-service.md) | Full LLD (v1.64) — §16 Decision Register + open-question sign-off register, §17 error taxonomy, §19 migration strategy |
 | [`docs/observability/`](docs/observability/README.md) | Observability Standard implementation (identity, tiers, CI checks, SLOs), generated metric inventory, renamed metrics, one runbook per alert |
 | [`README.md`](README.md) | API overview, local dev, environment variables |
 | [`CACHE_DESIGN.md`](CACHE_DESIGN.md) | Cache keys, TTLs, invalidation |
