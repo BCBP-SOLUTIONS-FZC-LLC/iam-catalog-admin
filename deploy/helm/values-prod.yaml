@@ -20,3 +20,4 @@ commercialCallers:
       - observability         # Prometheus (scrapes /metrics on the separate metrics port;
                               # listed here as belt-and-suspenders; the metrics port has its
                               # own NetworkPolicy rule on the dedicated metricsPort)
+      - tender-app            # Tender Service (CAT-I3 GET /api/v1/internal/roles)
