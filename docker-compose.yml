@@ -71,11 +71,15 @@ services:
         condition: service_healthy
 
   # ── This service (local build — includes the new roles feature) ────────────
+  # NOTE: build manually first (needs --secret for GOPRIVATE modules):
+  #   export GO_PRIVATE_TOKEN=$(gh auth token) && echo "$GO_PRIVATE_TOKEN" > /tmp/go_token
+  #   docker build --secret id=go_private_token,src=/tmp/go_token \
+  #     --platform linux/arm64 -t iam-catalog-admin:local . && rm /tmp/go_token
+  # Revert to build: context: . once :main is published with the roles feature.
 
   catalog-admin:
-    build:
-      context: .
-    platform: linux/amd64
+    image: iam-catalog-admin:local
+    platform: linux/arm64
     container_name: cat-admin
     ports:
       - "8081:8081"
