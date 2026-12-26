@@ -19,9 +19,11 @@ import (
 
 // ── Seed data ─────────────────────────────────────────────────────────────────
 
-// TestRoleRepository_SeedData_SixPlatformDefaults verifies that
-// 000005_roles.up.sql seeds exactly the 6 platform-default roles.
-func TestRoleRepository_SeedData_SixPlatformDefaults(t *testing.T) {
+// TestRoleRepository_SeedData_FourPlatformDefaults verifies that
+// 000005_roles.up.sql seeds exactly the 4 platform-default roles.
+// director and managing_director are not seeded; tenants create them as
+// custom roles via CAT-R1 if needed.
+func TestRoleRepository_SeedData_FourPlatformDefaults(t *testing.T) {
 	t.Parallel()
 	pool, _ := setupTestDB(t)
 	repo := newRoleRepo(pool)
@@ -29,7 +31,7 @@ func TestRoleRepository_SeedData_SixPlatformDefaults(t *testing.T) {
 
 	roles, err := repo.List(ctx, nil) // nil = platform defaults only
 	require.NoError(t, err)
-	require.Len(t, roles, 6, "migration must seed exactly 6 platform-default roles")
+	require.Len(t, roles, 4, "migration must seed exactly 4 platform-default roles")
 
 	names := make(map[string]domain.Role, len(roles))
 	for _, r := range roles {
@@ -37,14 +39,14 @@ func TestRoleRepository_SeedData_SixPlatformDefaults(t *testing.T) {
 		assert.True(t, r.IsPlatformDefault(), "seeded role %q must have nil tenant_id", r.Name)
 	}
 
-	for _, want := range []string{"tenant_owner", "tenant_admin", "tender_admin", "director", "managing_director", "member"} {
+	for _, want := range []string{"tenant_owner", "tenant_admin", "tender_admin", "member"} {
 		_, ok := names[want]
 		assert.True(t, ok, "platform default %q must be seeded", want)
 	}
 
 	// member must be non-assignable; all others must be assignable.
 	assert.False(t, names["member"].IsAssignable, "member must have is_assignable=false")
-	for _, name := range []string{"tenant_owner", "tenant_admin", "tender_admin", "director", "managing_director"} {
+	for _, name := range []string{"tenant_owner", "tenant_admin", "tender_admin"} {
 		assert.True(t, names[name].IsAssignable, "%q must have is_assignable=true", name)
 	}
 }
@@ -66,8 +68,6 @@ func TestRoleRepository_SeedData_MFARequirements(t *testing.T) {
 	}
 	assert.True(t, byName["tenant_owner"].RequiresMFA)
 	assert.True(t, byName["tenant_admin"].RequiresMFA)
-	assert.True(t, byName["director"].RequiresMFA)
-	assert.True(t, byName["managing_director"].RequiresMFA)
 	assert.False(t, byName["tender_admin"].RequiresMFA)
 	assert.False(t, byName["member"].RequiresMFA)
 }

@@ -68,10 +68,8 @@ GRANT SELECT, INSERT, UPDATE ON public.roles TO catalog_admin_app;
 -- runtime lookup. Consumer-side local dev seeds (e.g. group-mapping's
 -- deploy/local/postgres-init/04-catalog-roles.sh) use the same scheme.
 INSERT INTO public.roles (id, name, display_name, tenant_id, requires_mfa, is_assignable) VALUES
-    ('00000001-0001-0001-0001-000000000001', 'tenant_owner',      'Tenant Owner',      NULL, true,  true),
-    ('00000001-0001-0001-0001-000000000002', 'tenant_admin',      'Tenant Admin',      NULL, true,  true),
-    ('00000001-0001-0001-0001-000000000003', 'tender_admin',      'Tender Admin',      NULL, false, true),
-    ('00000001-0001-0001-0001-000000000004', 'director',          'Director',          NULL, true,  true),
-    ('00000001-0001-0001-0001-000000000005', 'managing_director', 'Managing Director', NULL, true,  true),
-    ('00000001-0001-0001-0001-000000000006', 'member',            'Member',            NULL, false, false)
+    ('00000001-0001-0001-0001-000000000001', 'tenant_owner', 'Tenant Owner', NULL, true,  true),
+    ('00000001-0001-0001-0001-000000000002', 'tenant_admin', 'Tenant Admin', NULL, true,  true),
+    ('00000001-0001-0001-0001-000000000003', 'tender_admin', 'Tender Admin', NULL, false, true),
+    ('00000001-0001-0001-0001-000000000006', 'member',       'Member',       NULL, false, false)
 ON CONFLICT (name) WHERE tenant_id IS NULL DO NOTHING;
